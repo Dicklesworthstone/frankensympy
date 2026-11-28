@@ -28,6 +28,8 @@ use thiserror::Error;
 
 mod half_line;
 pub use half_line::{HalfLineKernel, OrdinaryHalfLineTransform, metered_half_line_transform};
+mod hankel;
+pub use hankel::{OrdinaryHankelTransform, metered_hankel_transform};
 
 const MAX_NODES: usize = 4096;
 const MAX_DEPTH: usize = 64;
@@ -274,6 +276,16 @@ fn preflight<M: BudgetMeter>(
     frequency: &Symbol,
     work: &mut Work<'_, M>,
 ) -> Result<()> {
+    preflight_with_power_bound(source, variable, frequency, MAX_POWER, work)
+}
+
+fn preflight_with_power_bound<M: BudgetMeter>(
+    source: &Expr,
+    variable: &Symbol,
+    frequency: &Symbol,
+    max_power: u64,
+    work: &mut Work<'_, M>,
+) -> Result<()> {
     let mut names = variable.name.len().saturating_add(frequency.name.len());
     if names > MAX_NAMES {
         return Err(FourierError::Refused("variable names exceed their bound"));
@@ -331,7 +343,7 @@ fn preflight<M: BudgetMeter>(
                 if let Expr::Integer(power) = exponent.as_ref() {
                     if power
                         .to_i64()
-                        .is_none_or(|power| power.unsigned_abs() > MAX_POWER)
+                        .is_none_or(|power| power.unsigned_abs() > max_power)
                     {
                         return Err(FourierError::Refused("original integer power bound"));
                     }
