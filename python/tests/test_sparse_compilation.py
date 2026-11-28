@@ -54,6 +54,9 @@ def test_full_public_axes_compile_and_evaluate_without_dense_derivative_storage(
     assert program.native_system.residuals(point) == expected
     assert program.evaluate_sparse(*point) == (expected, [1] * RESIDUALS)
     assert program.native_system.evaluate_sparse(point) == (expected, [1] * RESIDUALS)
+    assert program.jacobian_column_colors == (0,) * VARIABLES
+    assert program.jacobian_color_count == 1
+    assert program.evaluate_compressed(*point) == (expected, [[1]] * RESIDUALS)
 
 
 def test_full_public_axes_apply_both_products_in_typed_column_order(large_system):

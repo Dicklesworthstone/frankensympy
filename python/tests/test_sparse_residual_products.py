@@ -30,6 +30,74 @@ def test_rectangular_sparse_values_and_both_products_have_independent_expected_v
     assert program.native_system.proofs_verified == 5
 
 
+def test_color_compressed_rows_decode_by_pattern_across_typed_axes_and_replay():
+    x = s.Symbol("colored_axis")
+    y = s.Symbol("colored_axis", positive=True)
+    z = s.Dummy("colored_axis")
+    source = [x*x+y, z*z+y, 7]
+    args = ((x, z), y)
+    program = s.compile_residual_system(source, args)
+    restored = s.load_residual_system(program.to_bytes(), residuals=source, args=args)
+    for system in (program, restored):
+        colors = system.jacobian_column_colors
+        assert type(colors) is tuple and colors[0] == colors[1] != colors[2]
+        assert colors == program.jacobian_column_colors and system.jacobian_color_count == 2
+        values, rows = system.evaluate_compressed((2, 3), 4)
+        assert values == [8, 13, 7]
+        assert rows[0][colors[0]] == 4 and rows[1][colors[1]] == 6
+        assert rows[0][colors[2]] == rows[1][colors[2]] == 1
+        assert rows[2] == [0, 0]
+        dense = [[0] * 3 for _ in rows]
+        for r, c in system.jacobian_pattern:
+            dense[r][c] = rows[r][colors[c]]
+        assert dense == [[4, 0, 1], [0, 6, 1], [0, 0, 0]]
+        assert system.native_system.evaluate_compressed([2, 3, 4]) == (values, rows)
+
+
+def test_compressed_rows_keep_original_and_derivative_domains_with_one_cumulative_budget():
+    x = s.Symbol("colored_domain")
+    empty_pattern = s.compile_residual_system([s.log(-1, evaluate=False)], x)
+    assert empty_pattern.jacobian_pattern == ()
+    with pytest.raises(ValueError):
+        empty_pattern.evaluate_compressed(1)
+    system = s.compile_residual_system([s.sqrt(x)], x)
+    budget = s.EvaluationBudget(max_steps=1_000_000)
+    with pytest.raises(ValueError):
+        system.evaluate_compressed(0, budget=budget)
+    after_failure = budget.remaining_steps
+    assert 0 < after_failure < 1_000_000
+    assert system.evaluate_compressed(4, budget=budget) == ([2], [[0.25]])
+    assert budget.remaining_steps < after_failure
+    budget.cancel()
+    with pytest.raises(s.EvaluationCancelled):
+        system.evaluate_compressed(4, budget=budget)
+    with pytest.raises(s.EvaluationBudgetExceeded):
+        system.evaluate_compressed(4, budget=s.EvaluationBudget(max_steps=1))
+
+
+def test_compressed_output_checks_its_own_rectangle_before_arguments_or_budget():
+    variables = s.symbols("colored_limit_0:64")
+    # The first row forces every pair of columns to conflict. Constant rows
+    # are cheap to differentiate, but their requested color slots still count.
+    system = s.compile_residual_system([s.Add(*variables)] + [7]*1024, variables)
+    assert system.jacobian_color_count == 64
+    budget = s.EvaluationBudget(max_steps=0)
+    with pytest.raises(ValueError, match="65536"):
+        system.evaluate_compressed(object(), budget=budget)
+    with pytest.raises(ValueError, match="65536"):
+        system.native_system.evaluate_compressed(object(), budget=budget)
+    assert budget.remaining_steps == 0
+
+
+def test_compressed_empty_axes_preserve_the_requested_rows():
+    no_columns = s.compile_residual_system([5, 6], ())
+    assert no_columns.jacobian_color_count == 0 and no_columns.jacobian_column_colors == ()
+    assert no_columns.evaluate_compressed() == ([5, 6], [[], []])
+    x = s.Symbol("colored_empty")
+    no_rows = s.compile_residual_system([], x)
+    assert no_rows.evaluate_compressed(1) == ([], [])
+
+
 def test_structural_pattern_keeps_derivatives_that_vanish_only_at_the_evaluation_point():
     x, y = s.symbols("sparse_zero_x sparse_zero_y")
     program = s.compile_residual_system([x*y, x*x, y], (x, y))

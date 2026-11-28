@@ -2792,6 +2792,33 @@ impl PyVerifiedResidualSystem {
         Ok(result)
     }
 
+    /// Return residuals and one checked derivative per occupied (row, color).
+    #[pyo3(signature = (values, *, budget=None))]
+    fn evaluate_compressed<'py>(
+        &self,
+        values: &Bound<'py, PyAny>,
+        budget: Option<PyRef<'_, PyEvaluationBudget>>,
+    ) -> PyResult<Bound<'py, PyTuple>> {
+        self.system
+            .compressed_jacobian_len()
+            .map_err(crate::to_value_error)?;
+        let py = values.py();
+        let inputs = input_values_metered(values, self.system.num_vars(), budget.as_deref())?;
+        let result = with_evaluation_meter(py, budget.as_deref(), |meter| {
+            let result = self.system.try_eval_compressed_with_meter(&inputs, meter)?;
+            let rows = jacobian_rows(
+                &result.jacobian,
+                self.system.num_residuals(),
+                self.system.sparse_jacobian().num_colors,
+                meter,
+            )?;
+            Ok::<_, ResidualEvaluationError>((result.residuals, rows))
+        })?;
+        let result = result.into_pyobject(py)?;
+        with_evaluation_meter_attached(budget.as_deref(), |meter| meter.checkpoint())?;
+        Ok(result)
+    }
+
     /// Evaluate J(x) times a direction, retaining source and derivative domain checks.
     #[pyo3(signature = (values, direction, *, budget=None))]
     fn jacobian_vector_product<'py>(
@@ -2919,6 +2946,16 @@ impl PyVerifiedResidualSystem {
     #[getter]
     fn jacobian_pattern(&self) -> Vec<(usize, usize)> {
         self.system.jacobian_pattern().to_vec()
+    }
+
+    #[getter]
+    fn jacobian_column_colors(&self) -> Vec<usize> {
+        self.system.sparse_jacobian().column_colors.clone()
+    }
+
+    #[getter]
+    fn jacobian_color_count(&self) -> usize {
+        self.system.sparse_jacobian().num_colors
     }
 
     /// Counts symbolic derivative proofs; numerical rounding is not certified.

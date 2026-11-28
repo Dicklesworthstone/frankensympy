@@ -1098,6 +1098,16 @@ class _ResidualCallable:
         """
         return tuple(self.native_system.jacobian_pattern)
 
+    @property
+    def jacobian_column_colors(self):
+        """Immutable map from flat variable index to its compressed column."""
+        return tuple(self.native_system.jacobian_column_colors)
+
+    @property
+    def jacobian_color_count(self):
+        """Number of columns in each row returned by evaluate_compressed."""
+        return self.native_system.jacobian_color_count
+
     def to_bytes(self, *, budget=None):
         """Return a bounded, versioned bundle for :func:`load_residual_system`.
 
@@ -1204,6 +1214,25 @@ class _ResidualCallable:
         _check_evaluation_budget(budget)
         inputs = _call_arguments(self._layout, values, native=True)
         return self.native_system.evaluate_sparse(inputs, budget=budget)
+
+    def evaluate_compressed(self, *values, budget=None):
+        """Return residuals and approximate Jacobian rows grouped by column color.
+
+        For each (r, c) in jacobian_pattern, the derivative is stored at
+        rows[r][jacobian_column_colors[c]]. Columns sharing a color have no
+        structural nonzeros in common rows. Empty color slots contain zero.
+        Unlisted (r, c) entries are structurally zero, even if another column
+        occupies their color slot in that row.
+
+        Every original residual and stored derivative must pass its domain
+        checks. The 65536-value limit applies to rows times colors. A caller's
+        EvaluationBudget covers native inputs, evaluation and row assembly.
+        """
+        if self.native_system.residual_count * self.jacobian_color_count > _MAX_DENSE_JACOBIAN_VALUES:
+            raise ValueError("compressed Jacobian output exceeds the 65536-value limit")
+        _check_evaluation_budget(budget)
+        inputs = _call_arguments(self._layout, values, native=True)
+        return self.native_system.evaluate_compressed(inputs, budget=budget)
 
     def jacobian_vector_product(self, direction, *values, budget=None):
         """Return J(x) times a flat direction without forming dense Jacobian rows.
