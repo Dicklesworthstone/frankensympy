@@ -1,0 +1,357 @@
+{
+  "schema_version": 1,
+  "date": "2026-11-28",
+  "repository": "Dicklesworthstone/frankensympy",
+  "scope": [
+    "complete complex algebraic lifting for supported finite polynomial systems",
+    "bounded exact Gaussian-rational matrix exponentials",
+    "source-preserving signed Boolean, relational and Piecewise refinement",
+    "remove repeated failed interpreter-module discovery during live ownership checks"
+  ],
+  "committed_prerequisite": {
+    "sha": "45de9c870c88ed5c29dd8755d4c334f94d36d9cc",
+    "subject": "Reject shared nonreal factors in exact algebraic root admission"
+  },
+  "implementation_commits": [
+    {
+      "sha": "6c51e4571ea4a8902ffe38bad9780504eb3fe6a4",
+      "subject": "Solve checked zero-dimensional polynomial systems over complex algebraic roots"
+    },
+    {
+      "sha": "6954171cbaa7317e8ae5e48de7f5b39aa214e459",
+      "subject": "Compute checked matrix exponentials over exact Gaussian rationals"
+    },
+    {
+      "sha": "426d38f62b30093b3edbd7384f851757469511e1",
+      "subject": "Refine conditional expressions without losing domains or source ownership"
+    },
+    {
+      "sha": "3abac06727e2f4b7e771073569798151d7531136",
+      "subject": "Preserve refinement limits and independently check complex matrix values"
+    }
+  ],
+  "validation": {
+    "core_factor_admission": {
+      "command": "cargo test --locked -p fsym-core --test real_root_isolation -j1",
+      "status": "passed",
+      "tests": 12,
+      "exit_code": 0,
+      "note": "Observed before the execution host reset; raw local log was lost in that reset."
+    },
+    "committed_solver_and_matrix_python_sources": {
+      "status": "AST parsing passed",
+      "paths": 9,
+      "note": "AST evidence supplemented by the scoped solver and matrix runtime results below."
+    },
+    "final_refinement_sources": {
+      "status": "AST parsing passed",
+      "paths": 3,
+      "source_commit": "426d38f62b30093b3edbd7384f851757469511e1",
+      "note": "AST and91 scoped refinement cases passed in both component generations; original constructor-dependent test retained unchanged and excluded from component execution."
+    },
+    "native_matrix_integration": {
+      "command": "cargo test --locked -p fsym-matrices --test matrix_exponential -j1",
+      "status": "passed",
+      "tests": 17,
+      "exit_code": 0,
+      "seconds": 1.07,
+      "tested_base_commit": "c6c93f1e0f1067365c9d29144ba464bbaddf91fd",
+      "source_blobs": {
+        "implementation": "8e9b18def91fb01c8facd7ac1baa0777680ab019",
+        "integration_tests": "41f3a2bb799b8d9d149d90643a4a12ae90946a9a"
+      },
+      "note": "Production crate graph and pinned nightly; serialized compiler frontend/backend, task-local disk-backed target and temporary directories."
+    },
+    "public_python_suites": {
+      "status": "passed within explicitly scoped source components; production extension unavailable",
+      "solver_cases": 95,
+      "final_callback_and_refinement_cases": 114,
+      "final_matrix_cases": 23,
+      "note": "The six audited generic runtime helpers remain omitted. Full production build/check/test gates are separate and blocked."
+    },
+    "workspace_gates": {
+      "status": "format passed; check and tests blocked by dependency compiler termination; Clippy failed on unchanged files",
+      "commands": [
+        "cargo fmt --check",
+        "cargo check --workspace --all-targets",
+        "cargo clippy --workspace --all-targets -- -D warnings",
+        "cargo test --workspace"
+      ],
+      "note": "Production graph retained. RCH and UBS were not available. Full gate claims require actual terminal success; component checks are recorded separately.",
+      "format": {
+        "command": "cargo fmt --check",
+        "status": "passed",
+        "exit_code": 0,
+        "source_commit": "3abac06727e2f4b7e771073569798151d7531136",
+        "additional_source_blobs": {
+          "crates/fsym-python/src/callbacks.rs": "93bc5d58c311403d836e5ce0e7089d994c9c45b1",
+          "python/tests/test_callback_ownership_lookup.py": "00329ef1675e414b82964982098beede35615ce9",
+          ".github/workflows/ci.yml": "7f0902782d72753267033063d662ca3ff0b48818"
+        },
+        "note": "Includes final callback lookup changes; no formatter differences."
+      },
+      "check": {
+        "command": "cargo check --locked --workspace --all-targets -j1",
+        "status": "blocked",
+        "exit_code": 101,
+        "cause": "Pinned asupersync rustc was terminated by SIGKILL while emitting metadata, after memory pressure; no workspace check pass.",
+        "log": "workspace-check.log"
+      },
+      "clippy": {
+        "command": "cargo clippy --locked --workspace --all-targets -j1 -- -D warnings",
+        "status": "failed",
+        "exit_code": 101,
+        "errors": [
+          {
+            "path": "crates/fsym-core/src/root_certificate/floating_enclosure.rs",
+            "line": 96,
+            "lint": "clippy::type_complexity"
+          },
+          {
+            "path": "crates/fsym-core/src/root_certificate/extremum.rs",
+            "line": 191,
+            "lint": "clippy::too_many_arguments"
+          }
+        ],
+        "note": "Neither file was changed by this work; no lint allowance added."
+      },
+      "test": {
+        "command": "cargo test --locked --workspace -j1",
+        "status": "blocked",
+        "exit_code": 101,
+        "cause": "Pinned asupersync rustc terminated by SIGKILL during compilation; workspace tests did not execute.",
+        "log": "workspace-test.log"
+      }
+    },
+    "oracle": {
+      "status": "fixture evidence only",
+      "matrix_cases": 16,
+      "refinement_earlier_run": {
+        "passed": 35,
+        "failed": 1,
+        "skipped": 26
+      },
+      "note": "Separate upstream SymPy1.14.0 fixture runs do not validate the candidate. The final36 shared refinement cases passed after correcting default-global relational behavior;55 native boundary cases were intentionally skipped by the isolated oracle on the original committed test blob. The later held-domain test is additional native coverage.",
+      "refinement_final_run": {
+        "passed": 36,
+        "failed": 0,
+        "skipped": 55,
+        "exit_code": 0,
+        "seconds": 1.96,
+        "test_blob": "118a8423bfbc7eb8336671507b7d83f9e9d4bdc9"
+      }
+    },
+    "native_matrix_checker_mutants": {
+      "command": "cargo test --locked -p fsym-matrices --lib exponential::tests -j1",
+      "status": "passed",
+      "tests": 3,
+      "exit_code": 0
+    },
+    "production_python_extension": {
+      "command": "cargo build --locked -p fsym-python --features extension-module -j1",
+      "status": "blocked",
+      "exit_code": 101,
+      "source_commit": "426d38f62b30093b3edbd7384f851757469511e1",
+      "cause": "rustc compiling the pinned asupersync library was terminated by SIGKILL after memory pressure; no fsym-python extension was produced.",
+      "note": "Single Cargo job and serialized compiler frontend/backend; task-local disk-backed Cargo home, target and temporary directory. No production dependency changes made."
+    },
+    "source_component_build": {
+      "status": "passed",
+      "exit_code": 0,
+      "seconds": 102,
+      "manifest_sha256": "a657e1167825f4d8e6461f9d42c5dc9b1aa7c47407576bd000eb4684c9d390d7",
+      "lock_sha256": "18b69018a8ec1d7cc954f285d7838871e9b5484007c4f6ddce1a4dd7da9a4673",
+      "scope": "57 bridge files,55 byte-identical; six generic runtime simplify/expand helpers omitted from lib.rs/expr.rs. Actual fsym-budget reexport only; original math crates/path donors and56 matching production registry identities.",
+      "not_a_production_gate": true
+    },
+    "refinement_component": {
+      "status": "passed",
+      "passed": 91,
+      "deselected": 1,
+      "exit_code": 0,
+      "seconds": 1.06,
+      "source_blob": "7f61b0ebae1c7e382ee4426962cb7f932d4549e9",
+      "test_blob": "eb21ce6a339745ae105b25c3d719a30505760839",
+      "excluded": "test_original_typed_domain_aliases_remain_accepted",
+      "reason": "The unchanged test constructs re(x) through the generic Expr.expand helper intentionally omitted from this component, before refine. A separate held-re test directly validates the same typed-domain alias.",
+      "production_gate": false
+    },
+    "solver_component": {
+      "status": "passed",
+      "passed": 95,
+      "failed": 0,
+      "skipped": 0,
+      "exit_code": 0,
+      "seconds": 412.62,
+      "source_commit": "426d38f62b30093b3edbd7384f851757469511e1",
+      "selected_source_changes_during_run": 0,
+      "binary_sha256": "d769b5c4334877f15e603a3af5077701a39e1d29e053dff8fc54908522e94997",
+      "log_sha256": "3bcaadd4149b0877b55727a0bb0dea9eb9356b23b424ade7345f252dd0bb6a5c",
+      "suites": {
+        "test_complex_polynomial_rur.py": 14,
+        "test_polynomial_rur.py": 12,
+        "test_polynomial_system_extensions.py": 18,
+        "test_rational_system_sources.py": 19,
+        "test_solve_triangulated.py": 17,
+        "test_real_root_isolation.py": 15
+      },
+      "production_gate": false
+    },
+    "matrix_public_component": {
+      "status": "passed",
+      "passed": 23,
+      "exit_code": 0,
+      "seconds": 451.81,
+      "test_blob": "8ca6e798206bc9bbe807149f89fd93d9b59941de",
+      "log_sha256": "87f63ab7bac5e2f60513f6af632c6077cc380ecd6f587a9a409ae89d307a2e66",
+      "excluded_tests": [
+        "test_oscillatory_similarity_has_correct_full_coordinate_map",
+        "test_hyperbolic_frequency_and_shifted_jordan_normalization",
+        "test_complex_jordan_matrix_values_and_builtin_result_classes",
+        "test_noncommuting_real_imaginary_parts_reconstruct_original_exponential",
+        "test_complex_sparse_fill_does_not_use_public_source_materialization",
+        "test_held_complex_reciprocal_preserves_original_source",
+        "test_native_only_complex_sources_keep_source_provenance"
+      ],
+      "exclusion_reason": "Existing value-comparison helper calls generic native simplify/expand omitted by the audited source component. These tests remain unchanged; native integration tests and the new independent exact Gaussian nilpotent test provide complementary value checks.",
+      "production_gate": false
+    },
+    "source_component_build_v2": {
+      "status": "passed",
+      "exit_code": 0,
+      "seconds": 289,
+      "scope": {
+        "source_blobs": {
+          "crates/fsym-python/src/callbacks.rs": "93bc5d58c311403d836e5ce0e7089d994c9c45b1",
+          "python/tests/test_callback_ownership_lookup.py": "00329ef1675e414b82964982098beede35615ce9",
+          ".github/workflows/ci.yml": "7f0902782d72753267033063d662ca3ff0b48818"
+        },
+        "component_v2_binary_sha256": "719df41ee48a0b97089d83fb337ba46e5fc0e3faf506a4da8c29c44cf7d5f587",
+        "component_v2_scope": {
+          "base_component": "/workspace/library-files/fsym-build-6982d3bbae6f/python-component",
+          "base_commit": "3abac06727e2f4b7e771073569798151d7531136",
+          "only_bridge_update": "src/callbacks.rs",
+          "callbacks_sha256": "d1d3169b4f81609ec4ee19fed15fd19e7e0cc8797e864572b8fcb2015d696f70",
+          "component_callbacks_sha256": "d1d3169b4f81609ec4ee19fed15fd19e7e0cc8797e864572b8fcb2015d696f70",
+          "callbacks_git_blob": "93bc5d58c311403d836e5ce0e7089d994c9c45b1",
+          "manifest_sha256": "a657e1167825f4d8e6461f9d42c5dc9b1aa7c47407576bd000eb4684c9d390d7",
+          "lock_sha256": "18b69018a8ec1d7cc954f285d7838871e9b5484007c4f6ddce1a4dd7da9a4673",
+          "other_bridge_files_unchanged": true,
+          "runtime_reexport_unchanged": true
+        }
+      },
+      "note": "Separate source snapshot and binary path preserve the completed original component runs; only callbacks.rs differs, matching the production worktree exactly."
+    },
+    "callback_and_refinement_component_v2": {
+      "status": "passed",
+      "passed": 114,
+      "deselected": 2,
+      "exit_code": 0,
+      "seconds": 1.48,
+      "groups": {
+        "refinement": 91,
+        "new_callback_lookup": 8,
+        "existing_callback_ownership": 7,
+        "existing_hybrid_accounting": 8
+      },
+      "binary_sha256": "719df41ee48a0b97089d83fb337ba46e5fc0e3faf506a4da8c29c44cf7d5f587",
+      "callbacks_sha256": "d1d3169b4f81609ec4ee19fed15fd19e7e0cc8797e864572b8fcb2015d696f70",
+      "excluded": [
+        "test_original_typed_domain_aliases_remain_accepted (unheld re constructor requires omitted expand helper)",
+        "unrelated hero differential subprocess"
+      ],
+      "child_import_verification": "Child process loaded the exact v2 component binary; exit0.",
+      "production_gate": false,
+      "log_sha256": "2c5516c066fe07cc8b319f9b2d7a46ccb2c4489f723b5e554c51d65d0fbe085c"
+    },
+    "matrix_public_component_v2": {
+      "status": "passed",
+      "passed": 23,
+      "exit_code": 0,
+      "seconds": 28.1,
+      "test_blob": "8ca6e798206bc9bbe807149f89fd93d9b59941de",
+      "excluded_tests": [
+        "test_oscillatory_similarity_has_correct_full_coordinate_map",
+        "test_hyperbolic_frequency_and_shifted_jordan_normalization",
+        "test_complex_jordan_matrix_values_and_builtin_result_classes",
+        "test_noncommuting_real_imaginary_parts_reconstruct_original_exponential",
+        "test_complex_sparse_fill_does_not_use_public_source_materialization",
+        "test_held_complex_reciprocal_preserves_original_source",
+        "test_native_only_complex_sources_keep_source_provenance"
+      ],
+      "exclusion_reason": "Existing value-comparison helper calls generic native simplify/expand omitted by the audited source component. These tests remain unchanged; native integration tests and the new independent exact Gaussian nilpotent test provide complementary value checks.",
+      "production_gate": false,
+      "binary_sha256": "719df41ee48a0b97089d83fb337ba46e5fc0e3faf506a4da8c29c44cf7d5f587",
+      "note": "Identical23 explicit node selectors, including original shared-budget and final ownership-callback mutation tests.",
+      "log_sha256": "0e18e0ab46191169e5a9f0dac1317c52dd098010899e81063d79075b53af68c6"
+    },
+    "ownership_lookup_diagnostic": {
+      "status": "passed",
+      "exit_code": 0,
+      "matrix": "1x1 exact i",
+      "before_seconds": 13.5571,
+      "after_seconds": 1.5922753659997397,
+      "ownership_calls_before": 376364,
+      "ownership_calls_after": 376364,
+      "charged_steps_before": 301395,
+      "charged_steps_after": 301395,
+      "note": "Observed component timing only, not a controlled benchmark or general speed guarantee. Exact callback and charge counts asserted unchanged.",
+      "log_sha256": "3c6d97329e20512071d084c5e1cefa1e36c1023125e2e3d093073d226198c105"
+    },
+    "atomic_reentrant_public_check": {
+      "status": "passed",
+      "exit_code": 0,
+      "limit": 2,
+      "reentrant_charge": 1,
+      "outer_attempted_charge": 2,
+      "consumed_after_refusal": 1,
+      "cancelled": true,
+      "unknown_effect_tainted": false,
+      "subsequent_zero_charge": "RuntimeError; consumed remains1",
+      "note": "Existing atomic reentrant-accounting invariant exercised through the actual exposed native method; not a Rust unit-binary or full-runtime gate."
+    }
+  },
+  "limitations": [
+    "No compatibility profile or release gate is promoted.",
+    "Broad workstream Beads remain open; committing source is not gate closure.",
+    "Complex solution lifting does not establish certified numerical complex-root isolation, evaluation, or global ordering.",
+    "The existing coupled nonreal solve_triangulated refusal remains.",
+    "The matrix checked path is bounded to dimension eight for real inputs and four for genuinely complex inputs; spectral factors of the realification remain rational linear or quadratic.",
+    "Refinement is a conservative compatibility operation, not a new mathematical certificate family.",
+    "Reported local timings are diagnostic observations; no benchmark or general performance guarantee is claimed."
+  ],
+  "regression_suites": [
+    "python/tests/test_complex_polynomial_rur.py",
+    "crates/fsym-matrices/tests/matrix_exponential.rs",
+    "crates/fsym-matrices/src/exponential.rs::tests",
+    "python/tests/test_matrix_exponential.py",
+    "python/tests/test_assumption_refinement.py"
+  ],
+  "source_component_omissions": [
+    "lib.rs::eval_error",
+    "lib.rs::eval_region",
+    "lib.rs::simplify_expr",
+    "lib.rs::expand_expr",
+    "expr.rs::PyExpr.simplify",
+    "expr.rs::PyExpr.expand"
+  ],
+  "final_checkpoint_source_blobs": {
+    "crates/fsym-python/src/callbacks.rs": "93bc5d58c311403d836e5ce0e7089d994c9c45b1",
+    "python/tests/test_callback_ownership_lookup.py": "00329ef1675e414b82964982098beede35615ce9",
+    ".github/workflows/ci.yml": "7f0902782d72753267033063d662ca3ff0b48818"
+  },
+  "final_checkpoint_subject": "Avoid repeated failed interpreter imports in supervised requests",
+  "plan_sources": [
+    "COMPREHENSIVE_PLAN_FOR_FRANKENSYMPY.md",
+    "docs/WORKSTREAM_GRAPH.md",
+    ".beads/issues.jsonl"
+  ],
+  "beads_progress": {
+    "closed_by_this_work": [],
+    "substantial_progress": [
+      "fra-7kf: supported finite polynomial systems include all complex algebraic points",
+      "fra-kfo: checked matrix exponentials extend to bounded exact Gaussian-rational inputs"
+    ],
+    "note": "Broad workstream tasks remain open; this record does not claim their gate closure."
+  }
+}

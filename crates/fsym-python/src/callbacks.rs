@@ -27,7 +27,7 @@ use std::time::Instant;
 
 use pyo3::exceptions::{PyImportError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyTuple;
+use pyo3::types::{PyDict, PyTuple};
 
 /// Primary interpreter ID recorded when `fsym_python` initializes.
 static PRIMARY_INTERPRETER_ID: OnceLock<i64> = OnceLock::new();
@@ -73,6 +73,28 @@ fn interpreter_ids_from_module(module: &Bound<'_, PyModule>) -> PyResult<(i64, i
 /// Query real CPython ownership. Both supported module spellings expose the
 /// independently known main interpreter; an unavailable API never implies ID 0.
 fn raw_interpreter_ids(py: Python<'_>) -> PyResult<(i64, i64)> {
+    // A native request can check ownership hundreds of thousands of times.
+    // Once CPython's real ownership API is loaded, probing the other spelling
+    // through the import machinery at every checkpoint is unnecessary. Read
+    // only the exact registry and module, then call the LIVE identity methods;
+    // no identity, callable result or module handle is cached across checks.
+    let sys = py.import("sys")?;
+    let modules = sys.getattr("modules")?;
+    let modules = modules.cast_exact::<PyDict>().map_err(|_| {
+        PyRuntimeError::new_err("interpreter ownership requires an exact module registry")
+    })?;
+    for name in ["_interpreters", "_xxsubinterpreters"] {
+        if let Some(module) = modules.get_item(name)?
+            && !module.is_none()
+        {
+            let module = module.cast_exact::<PyModule>().map_err(|_| {
+                PyRuntimeError::new_err("interpreter ownership requires an exact API module")
+            })?;
+            return interpreter_ids_from_module(module);
+        }
+    }
+    // Initial admission and genuinely unavailable APIs retain the original
+    // complete probe/refusal path. A missing API never implies interpreter 0.
     for name in ["_interpreters", "_xxsubinterpreters"] {
         match py.import(name) {
             Ok(module) => return interpreter_ids_from_module(&module),
