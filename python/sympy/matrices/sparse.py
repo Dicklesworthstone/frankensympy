@@ -1108,16 +1108,17 @@ class SparseMatrix(MatrixBase):
         return ImmutableSparseMatrix(self)
 
     def exp(self) -> "SparseMatrix":
-        """Return a checked exact rational exponential through dimension eight.
+        """Return a checked exact Q(i) exponential with bounded result fill.
 
         The result preserves this matrix class. Rational linear/quadratic
-        spectral factors supply a complete normalized fundamental matrix;
-        bounded result fill needs no dense source conversion. Unsupported
+        spectral factors of the realification supply a complete normalized
+        fundamental matrix. Real inputs have dimension at most eight, complex
+        inputs at most four. No dense source conversion is needed. Unsupported
         spectra and exhausted work refuse explicitly.
         """
         from ._exponential import _checked_exponential
 
-        return self._new(_checked_exponential(self, sparse=True))
+        return _checked_exponential(self, sparse=True)
 
     def charpoly(self, x=None):
         """Return det(xI-A) as a PurePoly using checked sparse diagonal blocks."""

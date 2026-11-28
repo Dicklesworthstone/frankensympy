@@ -297,3 +297,112 @@ fn all_cumulative_consumer_phases_refuse_exhaustion_and_final_cancellation() {
         }
     }
 }
+
+#[test]
+fn complex_jordan_exponential_has_exact_real_and_imaginary_coordinates() {
+    let source = Matrix::new(2, 2, vec![e("1+I"), e("2-I"), e("0"), e("1+I")]).unwrap();
+    let actual = source.exp().unwrap();
+    for (position, expected) in [
+        ((0, 0), "E*(cos(1)+I*sin(1))"),
+        ((0, 1), "E*((2*cos(1)+sin(1))+I*(2*sin(1)-cos(1)))"),
+        ((1, 0), "0"), ((1, 1), "E*(cos(1)+I*sin(1))"),
+    ] {
+        assert_equal(actual.get(position.0, position.1).unwrap(), &e(expected));
+    }
+}
+
+#[test]
+fn noncommuting_real_and_imaginary_parts_use_the_complete_original_matrix() {
+    // A^2=0, although Re(A) and Im(A) do not commute.
+    let source = Matrix::new(2, 2, vec![e("I"), e("1"), e("1"), e("-I")]).unwrap();
+    let actual = source.exp().unwrap();
+    for (value, expected) in actual.data().iter().zip(["1+I", "1", "1", "1-I"]) {
+        assert_equal(value, &e(expected));
+    }
+}
+
+#[test]
+fn sparse_complex_nilpotent_fill_preserves_exact_inverse_identity() {
+    let source = SparseMatrix::new(3, 3,
+        BTreeMap::from([((0, 1), e("1+I")), ((1, 2), e("2-I"))])).unwrap();
+    let actual = source.exp().unwrap();
+    assert_eq!(actual.nnz(), 6);
+    assert_equal(&actual.get(0, 2).unwrap(), &e("(3+I)/2"));
+    let dense = source.to_dense().unwrap().exp().unwrap();
+    for row in 0..3 {
+        for column in 0..3 {
+            assert_equal(&actual.get(row, column).unwrap(), dense.get(row, column).unwrap());
+        }
+    }
+    let negative = SparseMatrix::new(3, 3,
+        BTreeMap::from([((0, 1), e("-1-I")), ((1, 2), e("-2+I"))])).unwrap().exp().unwrap();
+    for row in 0..3 {
+        for column in 0..3 {
+            let value = (0..3).fold(e("0"), |sum, index|
+                sum + actual.get(row, index).unwrap() * negative.get(index, column).unwrap());
+            assert_equal(&value, &Expr::from_i64(i64::from(row == column)));
+        }
+    }
+}
+
+#[test]
+fn complex_reciprocals_are_exact_and_original_hidden_poles_are_terminal() {
+    use std::sync::Arc;
+    let reciprocal = Expr::Pow(Arc::new(e("1+I")), Arc::new(e("-1")));
+    let actual = Matrix::new(1, 1, vec![reciprocal]).unwrap().exp().unwrap();
+    assert_equal(actual.get(0, 0).unwrap(), &e("exp(1/2)*(cos(1/2)-I*sin(1/2))"));
+    let pole = Expr::Pow(Arc::new(e("0")), Arc::new(e("-1")));
+    for value in [pole.clone(), Expr::Mul(vec![e("0"), pole.clone()]),
+                  Expr::Pow(Arc::new(pole), Arc::new(e("0")))] {
+        assert!(matches!(Matrix::new(1, 1, vec![value]).unwrap().exp(),
+            Err(MatrixExponentialError::Source(
+                fsym_proof_kernel::hermitian_inertia::HermitianInertiaError::UndefinedSource))));
+    }
+}
+
+#[test]
+fn complex_dimension_preflight_keeps_original_real_dimension_envelope() {
+    let mut entries = vec![e("0"); 25];
+    entries[0] = e("I");
+    let source = Matrix::new(5, 5, entries).unwrap();
+    assert!(matches!(source.exp(), Err(MatrixExponentialError::ResourceLimit(_))));
+    let mut entries = vec![e("0"); 16];
+    entries[0] = e("I");
+    let actual = Matrix::new(4, 4, entries).unwrap().exp().unwrap();
+    assert_equal(actual.get(0, 0).unwrap(), &e("cos(1)+I*sin(1)"));
+    assert_eq!(actual.get(3, 3).unwrap(), &e("1"));
+    assert_eq!(Matrix::zeros(8, 8).unwrap().exp().unwrap(), Matrix::eye(8).unwrap());
+}
+
+#[test]
+fn complex_irreducible_spectrum_does_not_publish_partial_results() {
+    let source = Matrix::new(3, 3,
+        vec![e("0"), e("I"), e("0"), e("0"), e("0"), e("I"), e("2*I"), e("0"), e("0")]).unwrap();
+    let error = source.exp().unwrap_err();
+    assert!(error.is_unsupported(), "{error}");
+}
+
+#[test]
+fn complex_interpretation_checking_and_publication_share_terminal_phase_meters() {
+    let source = Matrix::new(2, 2, vec![e("I"), e("1"), e("1"), e("-I")]).unwrap();
+    let (mut generation, mut verification) = (Meter::default(), Meter::default());
+    source.metered_exp(&mut generation, &mut verification).unwrap();
+    for (generating, measured) in [(true, generation), (false, verification)] {
+        for stop in [1, measured.checkpoints/2, measured.checkpoints-1, measured.checkpoints] {
+            let mut meter = Meter { cancel_at: Some(stop), ..Meter::default() };
+            let result = if generating { source.metered_exp(&mut meter, &mut Unbounded) }
+                         else { source.metered_exp(&mut Unbounded, &mut meter) };
+            assert!(matches!(result, Err(MatrixExponentialError::Meter(MeterError::Cancelled))));
+            assert_eq!(meter.checkpoints, stop);
+        }
+        for (index, dimension) in [Dimension::ComputeSteps, Dimension::MemoryBytes,
+                                   Dimension::AllocationCount].into_iter().enumerate() {
+            let mut limits = BudgetLimits::uniform(u64::MAX, 0);
+            limits.dimensions[dimension.index()] = measured.charges[index]-1;
+            let mut budget = Budget::new(limits);
+            let result = if generating { source.metered_exp(&mut budget, &mut Unbounded) }
+                         else { source.metered_exp(&mut Unbounded, &mut budget) };
+            assert!(matches!(result, Err(MatrixExponentialError::Meter(MeterError::Budget(_)))));
+        }
+    }
+}

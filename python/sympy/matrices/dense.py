@@ -1235,8 +1235,9 @@ class Matrix(MatrixBase):
     def exp(self):
         """Return the matrix exponential exp(M).
 
-        Literal rational matrices through dimension eight use an independently
-        checked fundamental matrix for rational linear/quadratic spectral
+        Exact Q(i) matrices use an independently checked fundamental matrix:
+        real inputs through dimension eight, complex inputs through dimension
+        four. The rational realification must have linear/quadratic spectral
         factors; unsupported spectra refuse explicitly. Other supported
         symbolic inputs retain the established Jordan and nilpotent routes.
         """
@@ -1244,7 +1245,7 @@ class Matrix(MatrixBase):
 
         checked = _checked_exponential(self, sparse=False)
         if checked is not None:
-            return self._new(checked)
+            return checked
         if not self.is_square:
             raise ValueError("Matrix exponential only defined for square matrices")
         n = self.rows

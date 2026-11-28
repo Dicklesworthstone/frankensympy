@@ -467,7 +467,14 @@ fn hermitian_source_err(error: MatrixError) -> PyErr {
 }
 
 fn matrix_exponential_err(error: MatrixExponentialError) -> PyErr {
-    if error.is_unsupported() {
+    if matches!(
+        error,
+        MatrixExponentialError::Source(
+            fsym_proof_kernel::hermitian_inertia::HermitianInertiaError::UndefinedSource
+        )
+    ) {
+        PyZeroDivisionError::new_err("matrix exponential source contains division by zero")
+    } else if error.is_unsupported() {
         PyNotImplementedError::new_err(error.to_string())
     } else {
         to_value_error(error)
@@ -1238,11 +1245,26 @@ impl PyMatrix {
         Ok((Self { inner: transform }, Self { inner: jordan }))
     }
 
-    /// Independently checked bounded exact rational matrix exponential.
-    pub fn exp(&self) -> PyResult<Self> {
-        Ok(Self {
-            inner: self.inner.exp().map_err(matrix_exponential_err)?,
-        })
+    /// Independently checked bounded exact Q(i) matrix exponential.
+    #[pyo3(signature = (*, session=None))]
+    pub fn exp(
+        &self,
+        py: Python<'_>,
+        session: Option<PyRef<'_, PySupervisedCallbackSession>>,
+    ) -> PyResult<Self> {
+        let mut generator = InertiaRequestMeter::new(py, session.as_deref());
+        let mut verifier = InertiaRequestMeter::new(py, session.as_deref());
+        let result = (|| {
+            let inner = self.inner.metered_exp(&mut generator, &mut verifier)
+                .map_err(matrix_exponential_err)?;
+            generator.charge(Dimension::ComputeSteps, 1).map_err(to_value_error)?;
+            verifier.checkpoint().map_err(to_value_error)?;
+            Ok(Self { inner })
+        })();
+        match generator.failure.or(verifier.failure) {
+            Some(error) => Err(error),
+            None => result,
+        }
     }
 
     /// Independently checked integer power over bounded exact Q(i).
@@ -2311,11 +2333,26 @@ impl PySparseMatrix {
         Ok(PyExpr::from_expr(tr))
     }
 
-    /// Checked rational exponential with bounded sparse result fill.
-    pub fn exp(&self) -> PyResult<Self> {
-        Ok(Self {
-            inner: self.inner.exp().map_err(matrix_exponential_err)?,
-        })
+    /// Checked Q(i) exponential with bounded sparse result fill.
+    #[pyo3(signature = (*, session=None))]
+    pub fn exp(
+        &self,
+        py: Python<'_>,
+        session: Option<PyRef<'_, PySupervisedCallbackSession>>,
+    ) -> PyResult<Self> {
+        let mut generator = InertiaRequestMeter::new(py, session.as_deref());
+        let mut verifier = InertiaRequestMeter::new(py, session.as_deref());
+        let result = (|| {
+            let inner = self.inner.metered_exp(&mut generator, &mut verifier)
+                .map_err(matrix_exponential_err)?;
+            generator.charge(Dimension::ComputeSteps, 1).map_err(to_value_error)?;
+            verifier.checkpoint().map_err(to_value_error)?;
+            Ok(Self { inner })
+        })();
+        match generator.failure.or(verifier.failure) {
+            Some(error) => Err(error),
+            None => result,
+        }
     }
 
     /// Exact rational determinant without allocating the dense matrix.
