@@ -209,6 +209,51 @@ pub(crate) fn bigint_to_python_int<'py>(
         .call_method("from_bytes", (bytes, "big"), Some(&kwargs))
 }
 
+/// Presentation and provenance fields derived from an admitted statement.
+pub(crate) fn diff_receipt_fields<'py>(
+    py: Python<'py>,
+    source: &Expr,
+    symbol: &fsym_core::Symbol,
+    deriv: &Expr,
+    statement: &str,
+) -> PyResult<Bound<'py, PyDict>> {
+    let receipt = PyDict::new(py);
+    receipt.set_item("schema", "fsym.diff.receipt.v2")?;
+    receipt.set_item("expr", source.to_string())?;
+    receipt.set_item("variable", symbol.name.clone())?;
+    receipt.set_item("variable_plain", symbol.identity.is_none())?;
+    receipt.set_item(
+        "variable_identity",
+        crate::binding::PySymbolBinding::from_symbol(symbol).identity_hex,
+    )?;
+    receipt.set_item("rule", calculus_proof::classify_diff_rule(source, symbol))?;
+    receipt.set_item(
+        "lhs",
+        calculus_proof::make_diff_term(source, symbol).to_string(),
+    )?;
+    receipt.set_item("rhs", deriv.to_string())?;
+    receipt.set_item("derivative", deriv.to_string())?;
+    receipt.set_item("verifier", "fsym-calculus::proof::verify_diff_derivation")?;
+    // Retain the display-oriented inventory for existing receipt consumers.
+    let mut bindings = source.free_symbols();
+    bindings.extend(deriv.free_symbols());
+    bindings.sort();
+    bindings.dedup();
+    let symbols: Vec<(String, String)> = bindings
+        .iter()
+        .filter(|symbol| symbol.identity.is_some())
+        .map(|symbol| {
+            (
+                symbol.name.clone(),
+                crate::binding::PySymbolBinding::from_symbol(symbol).identity_hex,
+            )
+        })
+        .collect();
+    receipt.set_item("symbols", symbols)?;
+    receipt.set_item("typed_statement", statement)?;
+    Ok(receipt)
+}
+
 /// Python compatibility wrapper for native FrankenSymPy symbolic expressions.
 #[pyclass(name = "Expr", module = "fsym_python", subclass)]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -535,46 +580,12 @@ impl PyExpr {
         var: &Bound<'py, PyAny>,
     ) -> PyResult<(PyExpr, Bound<'py, PyDict>)> {
         let symbol = crate::binding::extract_binding(var)?.to_symbol();
+        let statement = calculus_proof::receipt::encode_diff_statement(&self.inner, &symbol)
+            .map_err(crate::to_value_error)?;
         let (deriv, tree) = calculus_proof::verified_diff(&self.inner, &symbol);
         calculus_proof::verify_diff_derivation(&tree, &self.inner, &symbol, &deriv)
             .map_err(|error| PyValueError::new_err(format!("derivation refused: {error}")))?;
-        let receipt = PyDict::new(py);
-        receipt.set_item("schema", "fsym.diff.receipt.v1")?;
-        receipt.set_item("expr", self.inner.to_string())?;
-        receipt.set_item("variable", symbol.name.clone())?;
-        receipt.set_item("variable_plain", symbol.identity.is_none())?;
-        receipt.set_item(
-            "variable_identity",
-            crate::binding::PySymbolBinding::from_symbol(&symbol).identity_hex,
-        )?;
-        receipt.set_item(
-            "rule",
-            calculus_proof::classify_diff_rule(&self.inner, &symbol),
-        )?;
-        receipt.set_item(
-            "lhs",
-            calculus_proof::make_diff_term(&self.inner, &symbol).to_string(),
-        )?;
-        receipt.set_item("rhs", deriv.to_string())?;
-        receipt.set_item("derivative", deriv.to_string())?;
-        receipt.set_item("verifier", "fsym-calculus::proof::verify_diff_derivation")?;
-        // Identity material, so the receipt can be replayed from its own bytes:
-        // printed text alone cannot distinguish same-name declared atoms.
-        let mut bindings = self.inner.free_symbols();
-        bindings.extend(deriv.free_symbols());
-        bindings.sort();
-        bindings.dedup();
-        let symbols: Vec<(String, String)> = bindings
-            .iter()
-            .filter(|symbol| symbol.identity.is_some())
-            .map(|symbol| {
-                (
-                    symbol.name.clone(),
-                    crate::binding::PySymbolBinding::from_symbol(symbol).identity_hex,
-                )
-            })
-            .collect();
-        receipt.set_item("symbols", symbols)?;
+        let receipt = diff_receipt_fields(py, &self.inner, &symbol, &deriv, &statement)?;
         Ok((PyExpr::from_expr(deriv), receipt))
     }
 

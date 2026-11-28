@@ -185,7 +185,7 @@ class LoweringContractTests(unittest.TestCase):
 
         derivative, receipt = diff_with_receipt(keyed**3, keyed)
         self.assertEqual(str(derivative), "3*x**2")
-        self.assertEqual(receipt["schema"], "fsym.diff.receipt.v1")
+        self.assertEqual(receipt["schema"], "fsym.diff.receipt.v2")
         self.assertEqual(receipt["variable"], "x")
         self.assertFalse(receipt["variable_plain"])
         self.assertEqual(receipt["symbols"], [("x", native.SymbolBinding("x", [("positive", "True")]).identity_hex)])
@@ -222,11 +222,39 @@ class LoweringContractTests(unittest.TestCase):
         self.assertTrue(plain_receipt["variable_plain"])
         self.assertTrue(replay_diff_receipt(plain_receipt))
 
+        # An archived v1 record still follows the original text-based path.
+        legacy = {k: v for k, v in receipt.items() if k != "typed_statement"}
+        legacy["schema"] = "fsym.diff.receipt.v1"
+        self.assertTrue(replay_diff_receipt(legacy))
+        self.assertFalse(replay_diff_receipt(legacy, expression=keyed**3, variable=keyed))
+
         # A non-symbol variable cannot be lowered into the receipt lane.
         with self.assertRaises(TypeError):
             diff_with_receipt(plain**2, "x")
         with self.assertRaises(TypeError):
             diff_with_receipt(plain**2, 3)
+
+    def test_derivative_receipt_preserves_order_and_same_name_typed_sources(self):
+        import json
+
+        x = sympy.Symbol("x", positive=True)
+        y = sympy.Symbol("y", real=True)
+        plain = sympy.Symbol("x")
+        for source in (x**2 + sympy.sin(y) - 1, x**2 + plain**3):
+            _, receipt = diff_with_receipt(source, x)
+            restored = json.loads(json.dumps(receipt))
+            self.assertTrue(replay_diff_receipt(restored))
+            self.assertTrue(replay_diff_receipt(restored, expression=source, variable=x))
+            self.assertFalse(replay_diff_receipt(restored, expression=source, variable=plain))
+            self.assertFalse(replay_diff_receipt(restored, expression=source+1, variable=x))
+
+            for change in ({"expr": "0"}, {"lhs": "0"}, {"verifier": "unchecked"},
+                           {"typed_statement": " " + receipt["typed_statement"]},
+                           {"typed_statement": "[" * 100 + "]" * 100},
+                           {"typed_statement": " " * (1024*1024+1)},
+                           {"schema": "fsym.diff.receipt.v3"}):
+                with self.subTest(change=next(iter(change))):
+                    self.assertFalse(replay_diff_receipt(dict(restored, **change)))
 
     def test_plain_symbols_keep_their_historical_surface_identity(self):
         plain = sympy.Symbol("x")

@@ -6394,8 +6394,41 @@ def diff_with_receipt(expression: Any, variable: Any) -> tuple[Expr, dict[str, A
     return _lift_builtin_result(native_result), dict(receipt)
 
 
-def replay_diff_receipt(receipt: dict[str, Any]) -> bool:
-    """Re-check a receipt from its own bytes, without the originating session."""
+def replay_diff_receipt(receipt: dict[str, Any], *, expression=None, variable=None) -> bool:
+    """Recheck a derivative; optionally require the receiver's exact statement.
+
+    V2 retains the ordered native expression and typed coordinate, including
+    distinct atoms with the same spelling. Legacy v1 receipts use their
+    original printed-source verifier and cannot establish this extra binding.
+    """
+    if (expression is None) != (variable is None):
+        raise TypeError("supply both expression and variable for bound receipt replay")
+    if variable is not None and not isinstance(variable, Symbol):
+        raise TypeError("a symbol variable is required for bound receipt replay")
+    schema = receipt.get("schema")
+    if schema == "fsym.diff.receipt.v2":
+        fields = ("typed_statement", "rule", "rhs", "derivative")
+        if any(type(receipt.get(key)) is not str for key in fields):
+            return False
+        trusted = _native.replay_typed_diff_receipt(
+            *(receipt[key] for key in fields),
+            _native_expr(expression) if expression is not None else None,
+            _symbol_binding(variable) if variable is not None else None,
+        )
+        if trusted is None or receipt.keys() != trusted.keys():
+            return False
+        # JSON round trips turn the inventory's inner tuples into lists.
+        pairs = receipt.get("symbols")
+        if type(pairs) not in (list, tuple) or len(pairs) != len(trusted["symbols"]):
+            return False
+        if any(type(pair) not in (list, tuple) or len(pair) != 2
+               or not all(type(item) is str for item in pair) or tuple(pair) != original
+               for pair, original in zip(pairs, trusted["symbols"])):
+            return False
+        return all(type(receipt.get(key)) is type(value) and receipt[key] == value
+                   for key, value in trusted.items() if key != "symbols")
+    if schema != "fsym.diff.receipt.v1" or expression is not None or "typed_statement" in receipt:
+        return False
     name = str(receipt["variable"])
     if receipt.get("variable_plain", True):
         binding = _native.SymbolBinding(name, [])

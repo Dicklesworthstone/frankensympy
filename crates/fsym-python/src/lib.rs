@@ -220,6 +220,34 @@ fn lower_with_identities(
     }
 }
 
+/// Replay ordered typed source directly; v1 text replay remains available separately.
+#[pyfunction]
+#[pyo3(signature = (statement, rule, rhs, derivative, expected_source=None, expected_variable=None))]
+fn replay_typed_diff_receipt<'py>(
+    py: Python<'py>,
+    statement: &str,
+    rule: &str,
+    rhs: &str,
+    derivative: &str,
+    expected_source: Option<PyRef<'py, expr::PyExpr>>,
+    expected_variable: Option<PyRef<'py, binding::PySymbolBinding>>,
+) -> PyResult<Option<Bound<'py, pyo3::types::PyDict>>> {
+    use fsym_calculus::proof::{receipt::decode_diff_statement, replay_diff_receipt};
+    let Ok((source, variable)) = decode_diff_statement(statement) else {
+        return Ok(None);
+    };
+    if expected_source.is_some() != expected_variable.is_some()
+        || expected_source.is_some_and(|expected| expected.inner != source)
+        || expected_variable.is_some_and(|expected| expected.to_symbol() != variable)
+    {
+        return Ok(None);
+    }
+    let Ok(checked) = replay_diff_receipt(&source, &variable, rule, rhs, derivative) else {
+        return Ok(None);
+    };
+    expr::diff_receipt_fields(py, &source, &variable, &checked, statement).map(Some)
+}
+
 /// Indefinite integral of `src` with respect to `var`.
 ///
 /// Raises `ValueError` when no rule applies — refusals are explicit.
@@ -2279,6 +2307,7 @@ fn fsym_python(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(expand_expr, m)?)?;
     m.add_function(wrap_pyfunction!(diff_expr, m)?)?;
     m.add_function(wrap_pyfunction!(verify_diff_receipt_expr, m)?)?;
+    m.add_function(wrap_pyfunction!(replay_typed_diff_receipt, m)?)?;
     m.add_function(wrap_pyfunction!(integrate_expr, m)?)?;
     m.add_function(wrap_pyfunction!(integrate_definite_expr, m)?)?;
     m.add_function(wrap_pyfunction!(laplace_expr, m)?)?;

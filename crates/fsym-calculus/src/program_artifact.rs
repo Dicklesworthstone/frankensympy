@@ -856,6 +856,19 @@ impl Preflight {
     }
 }
 
+/// Validate both typed trees before the derivative transport allocates a
+/// variadic child vector or constructs a rational and computes its gcd.
+pub(crate) fn preflight_diff_statement(
+    encoded: &str,
+    meter: &mut impl BudgetMeter,
+) -> Result<(), ProgramArtifactError> {
+    parse_charge(encoded.len(), meter)?;
+    let (source, coordinate): (&RawValue, &RawValue) =
+        serde_json::from_str(encoded).map_err(encoding)?;
+    Preflight::default().source(source, false, meter)?;
+    symbol(coordinate, meter)
+}
+
 fn preflight<'a, M: BudgetMeter + ?Sized>(
     bytes: &'a [u8],
     expected_kind: &'static str,

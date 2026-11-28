@@ -12,6 +12,8 @@ use fsym_proof_kernel::{Claim, DerivationStep, DerivationTree, KernelError, Proo
 use std::convert::Infallible;
 use std::sync::Arc;
 
+pub mod receipt;
+
 /// Standard differentiation derivation rule identifiers.
 pub const RULE_DIFF_CONST: &str = "diff_constant";
 pub const RULE_DIFF_VAR_SELF: &str = "diff_var_self";
@@ -319,6 +321,18 @@ pub fn verify_diff_receipt(
     rhs_text: &str,
     deriv_text: &str,
 ) -> Result<(), KernelError> {
+    replay_diff_receipt(expr, var, rule_name, rhs_text, deriv_text).map(|_| ())
+}
+
+/// Return the independently regenerated derivative only after the exact
+/// requested rule and rendered derivative fields have passed verification.
+pub fn replay_diff_receipt(
+    expr: &Expr,
+    var: &Symbol,
+    rule_name: &str,
+    rhs_text: &str,
+    deriv_text: &str,
+) -> Result<Expr, KernelError> {
     let deriv = reference_unsimplified_diff(expr, var);
     let diff_term = make_diff_term(expr, var);
     let tree = DerivationTree {
@@ -341,7 +355,7 @@ pub fn verify_diff_receipt(
              receipt rhs {rhs_text:?}, receipt derivative {deriv_text:?}"
         )));
     }
-    Ok(())
+    Ok(deriv)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
