@@ -47,7 +47,14 @@ from . import _modular_solve
 from . import _pseudoinverse
 from . import _power
 
+from .expressions import (
+    MatrixExpr, MatrixSymbol, MatAdd, MatMul, MatPow,
+    Identity, ZeroMatrix, Transpose,
+)
+
 __all__ = [
+    "MatrixExpr", "MatrixSymbol", "MatAdd", "MatMul", "MatPow",
+    "Identity", "ZeroMatrix", "Transpose",
     "DenseMatrix",
     "GramSchmidt",
     "ImmutableDenseMatrix",

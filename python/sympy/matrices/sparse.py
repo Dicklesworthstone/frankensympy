@@ -1931,6 +1931,10 @@ class SparseMatrix(MatrixBase):
         return self._finish_operation(self.rows, self.cols, result, sources, cls)
 
     def __add__(self, other: Any) -> "SparseMatrix":
+        from .expressions import MatrixExpr, MatAdd
+
+        if isinstance(other, MatrixExpr):
+            return MatAdd(self, other, evaluate=True)
         if isinstance(other, SparseMatrix):
             return self._combine(other)
         if isinstance(other, Matrix):
@@ -1938,6 +1942,10 @@ class SparseMatrix(MatrixBase):
         raise TypeError(f"Cannot add SparseMatrix and {type(other)}")
 
     def __sub__(self, other: Any) -> "SparseMatrix":
+        from .expressions import MatrixExpr, MatAdd
+
+        if isinstance(other, MatrixExpr):
+            return MatAdd(self, -other, evaluate=True)
         if isinstance(other, SparseMatrix):
             return self._combine(other, subtract=True)
         if isinstance(other, Matrix):
@@ -1948,6 +1956,10 @@ class SparseMatrix(MatrixBase):
         return self * -1
 
     def __matmul__(self, other: Any) -> Any:
+        from .expressions import MatrixExpr, MatMul
+
+        if isinstance(other, MatrixExpr):
+            return MatMul(self, other, evaluate=True)
         if isinstance(other, Matrix):
             from ._mixed_products import matmul
 
@@ -2034,6 +2046,10 @@ class SparseMatrix(MatrixBase):
         return self._finish_operation(self.rows, self.cols, result, sources)
 
     def __mul__(self, other: Any) -> Any:
+        from .expressions import MatrixExpr, MatMul
+
+        if isinstance(other, MatrixExpr):
+            return MatMul(self, other, evaluate=True)
         if isinstance(other, (SparseMatrix, Matrix)):
             return self.__matmul__(other)
         if isinstance(other, (Expr, Basic, int, float)):
@@ -2041,6 +2057,10 @@ class SparseMatrix(MatrixBase):
         raise TypeError(f"Cannot multiply SparseMatrix and {type(other)}")
 
     def __rmul__(self, other: Any) -> Any:
+        from .expressions import MatrixExpr, MatMul
+
+        if isinstance(other, MatrixExpr):
+            return MatMul(other, self, evaluate=True)
         if isinstance(other, (Expr, Basic, int, float)):
             return self._scale(other, left=True)
         if isinstance(other, (SparseMatrix, Matrix)):

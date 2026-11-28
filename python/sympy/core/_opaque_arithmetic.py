@@ -29,6 +29,21 @@ _NAME = type.__dict__["__name__"]
 _MAX_NODES = 16384
 _MAX_DEPTH = 128
 _HELD_FOURIER = ()
+_MATRIX_ELEMENT = None
+
+
+def _register_matrix_element(cls, identity, order):
+    """Register the original scalar entry class, never a native matrix type."""
+    global _MATRIX_ELEMENT
+    if _MATRIX_ELEMENT is not None:
+        raise RuntimeError("the MatrixElement scalar class is already registered")
+    _MATRIX_ELEMENT = cls, identity, order
+
+
+def _matrix_element_key(value):
+    if _MATRIX_ELEMENT is None or type(value) is not _MATRIX_ELEMENT[0]:
+        return None
+    return _MATRIX_ELEMENT[1](value)
 
 
 def _register_held_fourier(cls, instance_dict):
@@ -342,6 +357,11 @@ def _key(value, *, names=False):
         cls = type(node)
         if not _subclass(cls, Basic):
             raise NotImplementedError("opaque arithmetic requires symbolic surface arguments")
+        matrix_entry = _matrix_element_key(node)
+        if matrix_entry is not None:
+            result = intern(("matrix-element", label(cls), matrix_entry))
+            memo[identity] = result
+            return result
         children = stored_args(node)
         if cls is Float:
             precision = Float.__dict__["_dps"].__get__(node, Float)
@@ -413,6 +433,8 @@ def surface_hash(value):
 def _order_parts(value):
     """One level of structural order, without user printers or hooks."""
     cls = type(value)
+    if _matrix_element_key(value) is not None:
+        return (6, "MatrixElement", _MATRIX_ELEMENT[2](value)), ()
     native = _slot(_VALUE, value)
     if _subclass(cls, Rational):
         return (0, Fraction(native.exact_numerator(), native.exact_denominator())), ()
@@ -538,9 +560,12 @@ def _admit_source(values, *, check_identity):
             cls = type(node)
             if not _subclass(cls, Basic):
                 raise NotImplementedError("opaque arithmetic requires symbolic surface arguments")
+            matrix_entry = _matrix_element_key(node)
             if _subclass(cls, Function):
                 if check_identity:
                     _admit_application(node)
+            elif matrix_entry is not None:
+                pass
             elif _admit_held_fourier(node):
                 held_fourier = True
             elif not any(cls is builtin for builtin in _exact_surface_types()):
@@ -548,7 +573,11 @@ def _admit_source(values, *, check_identity):
                     "custom symbolic subclasses require a supervised Python override lane; "
                     "the native fast path accepts exact built-in classes only"
                 )
-            if not check_identity and cls is _known_functions.get("Piecewise"):
+            if matrix_entry is not None:
+                # Its parent belongs to matrix algebra. Admit the complete
+                # typed entry as one scalar, never its noncommuting parent.
+                children = ()
+            elif not check_identity and cls is _known_functions.get("Piecewise"):
                 # Held arithmetic retains the entire original node. Traverse
                 # the same authoritative pair slot used by numerical capture,
                 # rather than globally admitting ExprCondPair/Boolean objects.
@@ -694,12 +723,15 @@ def native_transform(values, operation, *, multiple=False, atomize_functions=Fal
             return result
         if contains_opaque(value) or atomize_functions and _subclass(kind, Function):
             if not _subclass(kind, Function) and kind is not Derivative:
-                if not _admit_held_fourier(value):
+                if _matrix_element_key(value) is not None:
+                    pass
+                elif not _admit_held_fourier(value):
                     raise NotImplementedError(
                         "opaque arithmetic supports retained Function applications, "
-                        "derivatives and built-in FourierTransform nodes"
+                        "derivatives, matrix entries and built-in FourierTransform nodes"
                     )
-                _require_commuting_fourier(stored_args(value))
+                else:
+                    _require_commuting_fourier(stored_args(value))
             if _subclass(kind, Function):
                 _admit_application(value)
             key = _key(value)

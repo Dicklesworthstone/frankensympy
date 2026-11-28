@@ -257,6 +257,11 @@ def _contains_opaque(value: Any) -> bool:
 
 
 def _surface_arithmetic(operator, values, *, evaluate=True, cls=None):
+    matrix_support = sys.modules.get("sympy.matrices.expressions._support")
+    if matrix_support is not None:
+        result = matrix_support.scalar_dispatch(operator, values, evaluate=evaluate)
+        if result is not NotImplemented:
+            return result
     if "Relational" not in globals():
         return None
     from ._opaque_arithmetic import arithmetic
@@ -1468,6 +1473,9 @@ class Basic:
         return False
 
     def subs(self, *args: Any, **kwargs: Any) -> "Basic":
+        matrix_support = sys.modules.get("sympy.matrices.expressions._support")
+        if matrix_support is not None and matrix_support.contains_elements(self):
+            return matrix_support.substitution(self, args, kwargs)
         simultaneous = bool(kwargs.pop("simultaneous", False))
         if len(args) == 1:
             sequence = args[0]
@@ -1613,6 +1621,9 @@ class Basic:
 
     def xreplace(self, rule: Any) -> "Basic":
         """Replace exact nodes. Unlike ``subs``, this does not rewrite algebraically."""
+        matrix_support = sys.modules.get("sympy.matrices.expressions._support")
+        if matrix_support is not None and matrix_support.contains_elements(self):
+            return matrix_support.substitution(self, (rule,), {}, exact=True)
         from ._surface_transforms import xreplace
 
         return xreplace(self, rule)
@@ -2305,6 +2316,9 @@ def _str_expr(expr: "Expr") -> str:
 
 def _str_expr_legacy(expr: "Expr") -> str:
     """Pre-port renderer kept for held forms and structural classes."""
+    matrix_module = sys.modules.get("sympy.matrices.expressions.matexpr")
+    if matrix_module is not None and type(expr) is matrix_module.MatrixElement:
+        return str(expr)
     neg, body = _str_term(expr)
     return ("-" + body) if neg else body
 
@@ -4220,6 +4234,9 @@ def _fold_floats(expr: Any) -> Any:
     the same non-numeric part and a Float coefficient combine. A Float
     zero coefficient annihilates a Mul; a Float zero term drops from an
     Add (upstream: 0.0*x -> 0, 0.0 + x -> x)."""
+    matrix_module = sys.modules.get("sympy.matrices.expressions.matexpr")
+    if matrix_module is not None and isinstance(expr, matrix_module.MatrixExpr):
+        return expr
     if "_EVALF_OWNERS" in globals():
         from ._decimal_arithmetic import contains_decimal
 
@@ -7511,6 +7528,8 @@ def N(expression: Any, n: Any = None, *, budget: Any = None) -> Basic:
     return Float(_admitted_python_float(expression), n)
 
 
+from ._symbol_name import Str
+
 Basic.__module__ = "sympy.core.basic"
 Atom.__module__ = "sympy.core.basic"
 Expr.__module__ = "sympy.core.expr"
@@ -7553,7 +7572,7 @@ import types as _types
 for _mod_name, _mod_items in [
     ("sympy.core.basic", (Basic, Atom, _restore_nary, _restore_pow, _restore_dummy, _restore_applied_undef)),
     ("sympy.core.expr", (Expr, AtomicExpr)),
-    ("sympy.core.symbol", (Symbol, Dummy, symbols)),
+    ("sympy.core.symbol", (Symbol, Dummy, Str, symbols)),
     ("sympy.core.numbers", (Number, Rational, Integer, Zero, One, NegativeOne, Half, Float, ComplexInfinity, I, pi, E, oo, nan, _restore_float, _restore_zero, _restore_one, _restore_negative_one, _restore_half)),
     ("sympy.core.relational", (Relational, Eq, Ne, Lt, Le, Gt, Ge)),
     ("sympy.core.add", (Add,)),

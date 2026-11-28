@@ -2154,6 +2154,10 @@ class Matrix(MatrixBase):
         return result
 
     def __add__(self, other):
+        from .expressions import MatrixExpr, MatAdd
+
+        if isinstance(other, MatrixExpr):
+            return MatAdd(self, other, evaluate=True)
         from operator import add
 
         if not isinstance(other, Matrix):
@@ -2161,6 +2165,10 @@ class Matrix(MatrixBase):
         return self._combine(other, add)
 
     def __sub__(self, other):
+        from .expressions import MatrixExpr, MatAdd
+
+        if isinstance(other, MatrixExpr):
+            return MatAdd(self, -other, evaluate=True)
         from operator import sub
 
         if not isinstance(other, Matrix):
@@ -2171,6 +2179,10 @@ class Matrix(MatrixBase):
         return self * -1
 
     def __matmul__(self, other):
+        from .expressions import MatrixExpr, MatMul
+
+        if isinstance(other, MatrixExpr):
+            return MatMul(self, other, evaluate=True)
         from .sparse import SparseMatrix
 
         if isinstance(other, SparseMatrix):
@@ -2218,6 +2230,10 @@ class Matrix(MatrixBase):
         return self._new(self._native * _native_expr(scalar))
 
     def __mul__(self, other):
+        from .expressions import MatrixExpr, MatMul
+
+        if isinstance(other, MatrixExpr):
+            return MatMul(self, other, evaluate=True)
         from .sparse import SparseMatrix
 
         if isinstance(other, (Matrix, SparseMatrix)):
@@ -2227,6 +2243,10 @@ class Matrix(MatrixBase):
         raise TypeError(f"Cannot multiply Matrix and {type(other)}")
 
     def __rmul__(self, other):
+        from .expressions import MatrixExpr, MatMul
+
+        if isinstance(other, MatrixExpr):
+            return MatMul(other, self, evaluate=True)
         if isinstance(other, (Expr, Basic, int, float)):
             return self._scale(other, left=True)
         return self.__mul__(other)

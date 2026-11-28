@@ -417,6 +417,7 @@ jobs:
               "python/tests/test_boolean_identity.py",
               "python/tests/test_hermite_normal_form.py",
               "python/tests/test_matrix_inv_mod.py",
+              "python/tests/test_symbolic_matrix_expressions.py",
               "python/tests/test_reciprocal_numeric.py",
               "python/tests/test_objective_program_transport.py",
               "python/tests/test_source_certification.py",
