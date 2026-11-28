@@ -10,6 +10,7 @@ import contextlib
 import itertools
 import math
 import threading
+from typing import NamedTuple
 
 from ..core import (
     Add, Basic, Float, Function, FunctionClass, Mul, Pow, SupervisedCallbackSession, UndefinedFunction,
@@ -38,6 +39,11 @@ _SURFACE_ARGS = Basic.__dict__["_surface_args"]
 _request_state = threading.local()
 
 
+class _CallbackBindings(NamedTuple):
+    by_identity: dict
+    opaque_tags: frozenset
+
+
 def _callback_bindings(callbacks, functions):
     if type(callbacks) is not dict:
         raise TypeError("callbacks must be an exact built-in dict of Function classes to callables")
@@ -50,13 +56,15 @@ def _callback_bindings(callbacks, functions):
     items = tuple(itertools.islice(dict.items(callbacks), _MAX_CALLBACK_CLASSES + 1))
     if len(items) != count or len(callbacks) != count:
         raise ValueError("hybrid callback mapping changed during its snapshot")
+    by_identity = {}
+    opaque_tags = set()
     for cls, callback in items:
         # Genuine Function("f") declarations have a distinct built-in
         # metaclass. Consult the identity-owned declaration record without
         # comparing or hashing metadata; equality never transfers a callback.
-        factory = (type(cls) is UndefinedFunction
-                   and _undefined_function_semantic_identity(cls) is not None)
-        if not factory and (type(cls) is not FunctionClass or not issubclass(cls, Function)):
+        declaration = (_undefined_function_semantic_identity(cls)
+                       if type(cls) is UndefinedFunction else None)
+        if (type(cls) is not FunctionClass and declaration is None) or not issubclass(cls, Function):
             raise TypeError(
                 "callback keys must be Function classes with the exact FunctionClass "
                 "metaclass or classes from the Function factory"
@@ -66,7 +74,14 @@ def _callback_bindings(callbacks, functions):
             raise ValueError("callbacks cannot override registered built-in numerical classes")
         if not callable(callback):
             raise TypeError("each explicit numerical callback must be callable")
-    return items
+        # The strong class reference keeps its id unique for this snapshot.
+        by_identity[id(cls)] = (cls, callback)
+        opaque_tags.add(str.__str__(type.__getattribute__(cls, "__name__")))
+        if declaration is not None:
+            # Python permits renaming the class after the original function
+            # was declared. Neither spelling establishes a raw tag's origin.
+            opaque_tags.add(declaration[0])
+    return _CallbackBindings(by_identity, frozenset(opaque_tags))
 
 
 def _output_snapshot(expression):
@@ -163,7 +178,7 @@ def _snapshot_source(value, bindings, functions, count, depth=0, *, native_admis
             ))
         return ("piecewise", None, tuple(captured), None)
     intrinsic = _native_function_name(cls, functions)
-    custom = next(((key, callback) for key, callback in bindings if cls is key), None)
+    custom = bindings.by_identity.get(id(cls))
     if custom is not None:
         try:
             children = _FUNCTION_ARGS.__get__(value, Function)
@@ -240,9 +255,7 @@ def _closed_subtree(source, bindings, count, depth, admission):
         # normalization may erase a function marker before that check.
         _native.CompiledFunction._validate_source(source)
         return admission(source, count, depth)
-    opaque_tags = tuple(str.__str__(type.__getattribute__(cls, "__name__"))
-                        for cls, _ in bindings)
-    return _native_numeric_source(source, count, depth, opaque_tags=opaque_tags)
+    return _native_numeric_source(source, count, depth, opaque_tags=bindings.opaque_tags)
 
 
 def _compile_graph(roots, variables, *, bindings=None):
