@@ -1169,6 +1169,25 @@ class _ResidualCallable:
         from ._root_certificate import replay_program
         return replay_program(self, data, budget=budget)
 
+    def refine_root_certificate(self, proof, *, max_width, max_steps=16, budget=None):
+        """Refine one certified root until every coordinate enclosure fits max_width.
+
+        Supply a RootBoxReceipt or its portable bytes and a positive exact int,
+        Rational or Fraction for the absolute width. The initial proof is
+        independently replayed against this program's captured sources, symbols
+        and assumptions, even when its enclosure already meets the target.
+        The returned RootBoxReceipt proves the same root inside the original
+        domain and can be exported and replayed on its own.
+
+        Up to 0..32 nested exact-box proposals (default 16) share one work
+        budget with replay. Precision increases up to 128 digits when progress
+        stalls. An unmet width raises RootSearchError with stage "refinement".
+        Cancellation and resource errors propagate. Zero steps only tests the
+        width of the replayed certificate.
+        """
+        from ._root_refinement import refine_root_certificate
+        return refine_root_certificate(self, proof, max_width, max_steps, budget)
+
     def _check_dense_output(self):
         if (self.native_system.residual_count * self.native_system.variable_count
                 > _MAX_DENSE_JACOBIAN_VALUES):
