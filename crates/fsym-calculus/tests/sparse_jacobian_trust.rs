@@ -295,12 +295,25 @@ fn diagnostics_bind_every_original_source_even_for_an_empty_derivative_row() {
             row: 0
         })
     ));
-    let erased = SparseJacobian::try_build(
+    let mut erased = SparseJacobian::try_build(
         &[Expr::Mul(vec![Expr::from_i64(0), log])],
         std::slice::from_ref(&x),
     )
     .unwrap();
-    assert!(erased.entries.is_empty());
+    // Current generators retain the formal product-rule entry. A transported
+    // candidate may omit its exact zero on the source domain. Independent
+    // replay must establish the omission and still check the original log.
+    assert_eq!(erased.pattern.nonzeros, [(0, 0)]);
+    erased.entries.clear();
+    erased.pattern.nonzeros.clear();
+    erased.pattern.nnz = 0;
+    assert_eq!(
+        verify_sparse_jacobian_certificate(&erased, &[])
+            .unwrap()
+            .nnz,
+        0
+    );
+    check_layout_refusals(&erased, &[-1.0], EvalError::NonFiniteValue);
     for system in [&variable, &erased] {
         let receipt = verify_sparse_jacobian_certificate(system, &[vec![1.0], vec![2.0]]).unwrap();
         assert_eq!(receipt.test_points_evaluated, 2);
@@ -312,6 +325,13 @@ fn diagnostics_bind_every_original_source_even_for_an_empty_derivative_row() {
             })
         ));
     }
+    // The exact same empty table for 1*log(x) must fail admission even without
+    // test points. Domain checking cannot turn a missing derivative into zero.
+    erased.residuals[0] = Expr::Mul(vec![Expr::from_i64(1), variable.residuals[0].clone()]);
+    assert!(matches!(
+        verify_sparse_jacobian_certificate(&erased, &[]),
+        Err(JacobianVerificationError::OmittedNonzero { row: 0, col: 0, .. })
+    ));
 
     let unbound = SparseJacobian::try_build(&[Expr::symbol("parameter")], &[x]).unwrap();
     assert_eq!(
@@ -358,10 +378,9 @@ fn each_layout_admits_original_sources_including_zero_rows_before_publication() 
         system.try_eval_dense(&[2.0], &mut dense).unwrap();
         assert_eq!(dense, [1.0, derivative_at_two]);
     }
-    let cusp = Expr::Mul(vec![
-        Expr::from_i64(0),
-        Expr::Function("abs".into(), vec![x]),
-    ]);
+    // A constant cusp yields an empty derivative row without ever removing
+    // a coordinate from the generated sparsity pattern.
+    let cusp = Expr::Function("abs".into(), vec![Expr::from_i64(0)]);
     let system = SparseJacobian::try_build(&[cusp], &[Symbol::new("x")]).unwrap();
     assert_eq!(system.nnz(), 0);
     check_layout_refusals(&system, &[0.0], EvalError::NonsmoothSource("abs"));

@@ -649,16 +649,6 @@ impl SparseJacobian {
         let mut entries = Vec::new();
         let mut nonzeros = Vec::new();
         for (row, columns) in plan.row_dependencies.iter().enumerate() {
-            // A held product with an exact zero factor is identically zero
-            // wherever its original factors are smooth. Keep the full source
-            // for domain checks; the verifier independently reconstructs every
-            // omitted partial on a declared axis occurring in that source.
-            if let Expr::Mul(factors) = &residuals[row] {
-                charge_compilation_work(meter, factors.len(), 0, 0)?;
-                if factors.iter().any(Expr::is_zero) {
-                    continue;
-                }
-            }
             for &col in columns {
                 let (symbolic_deriv, derivation) =
                     verified_numeric_diff_with_meter(&residuals[row], &vars[col], meter)?;
