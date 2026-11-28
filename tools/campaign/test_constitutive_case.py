@@ -1,0 +1,51 @@
+"""Exercise the campaign fixture with the real shell, bridge and proof replayer."""
+
+import copy
+import unittest
+
+if __package__:
+    from .constitutive_case import run_constitutive_case, validate_constitutive_case
+else:
+    from constitutive_case import run_constitutive_case, validate_constitutive_case
+
+
+class ConstitutiveCampaign(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import sympy as sp
+
+        axes = (sp.Symbol("x0", positive=True, real=True), sp.Symbol("x1", real=True),
+                sp.Symbol("x2", real=True), sp.Symbol("x3", positive=True, real=True))
+        cls.case = run_constitutive_case(sp, axes)
+
+    def test_partial_receipts_replay_and_changed_derivative_refuses(self):
+        from sympy.core import replay_diff_receipt
+
+        for record in self.case["builtin_derivative_receipts"]:
+            with self.subTest(row=record["row"], column=record["column"]):
+                receipt = record["receipt"]
+                self.assertTrue(replay_diff_receipt(receipt))
+                self.assertFalse(replay_diff_receipt(dict(receipt, derivative="7351", rhs="7351")))
+
+    def test_missing_structural_zero_sample_is_detected(self):
+        case = copy.deepcopy(self.case)
+        # At (1,0,0,2), the stored x1 and x2 partials of row 1 are zero.
+        del case["observations"][0]["jacobian_values"][3]
+        with self.assertRaises(ValueError):
+            validate_constitutive_case(case)
+
+    def test_user_hook_cannot_be_relabelled_as_verified(self):
+        case = dict(self.case, jacobian_evidence="verified")
+        with self.assertRaisesRegex(ValueError, "user-callback evidence"):
+            validate_constitutive_case(case)
+
+    def test_receipt_from_another_axis_is_detected(self):
+        case = copy.deepcopy(self.case)
+        proofs = case["builtin_derivative_receipts"]
+        proofs[0]["receipt"] = proofs[1]["receipt"]
+        with self.assertRaisesRegex(ValueError, "misbound"):
+            validate_constitutive_case(case)
+
+
+if __name__ == "__main__":
+    unittest.main()

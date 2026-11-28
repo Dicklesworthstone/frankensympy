@@ -35,8 +35,10 @@ import tempfile
 import time
 
 if __package__:
+    from .constitutive_case import CASE_ID as MIXED_CASE_ID, validate_constitutive_case
     from .numeric_case import CASE_ID as NUMERIC_CASE_ID, validate_numeric_case
 else:
+    from constitutive_case import CASE_ID as MIXED_CASE_ID, validate_constitutive_case
     from numeric_case import CASE_ID as NUMERIC_CASE_ID, validate_numeric_case
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -94,70 +96,16 @@ HERO_CORPUS_SUBPROCESS_SCRIPT = r"""
 import json
 import sys
 import sympy as sp
-from sympy.core import Function, Add
-from sympy.matrices.dense import Matrix, ImmutableDenseMatrix
 import fsym_python
+from tools.campaign.constitutive_case import run_constitutive_case
 
 results = []
 
-# Case 1: Connected 4x4 constitutive Jacobian with mixed assumptions, held Add,
-# supervised custom Function callback, and ImmutableDenseMatrix snapshot isolation.
 x0 = sp.Symbol("x0", positive=True, real=True)
 x1 = sp.Symbol("x1", real=True)
 x2 = sp.Symbol("x2", real=True)
 x3 = sp.Symbol("x3", positive=True, real=True)
-vars_4 = [x0, x1, x2, x3]
-
-held_linear = Add(x0, x0, evaluate=False)
-
-class CustomKappa(Function):
-    @classmethod
-    def eval(cls, arg):
-        return None
-    def _eval_derivative(self, s):
-        if s == self.args[0]:
-            return sp.Integer(3) * (self.args[0] ** 2)
-        return sp.Integer(0)
-
-r0 = x0**2 + sp.sin(x1) - sp.Integer(1)
-r1 = x1 * x2 - sp.cos(x2) + CustomKappa(x0)
-r2 = sp.exp(x2) + x3**3 - sp.Integer(4)
-r3 = x0 * x3 - sp.Integer(2) + held_linear
-
-mut_mat = Matrix([[r0], [r1], [r2], [r3]])
-imm_mat = ImmutableDenseMatrix([[r0], [r1], [r2], [r3]])
-mut_mat[0, 0] = sp.Integer(999)  # Verify snapshot isolation
-
-residuals_4 = [imm_mat[i, 0] for i in range(4)]
-jac_entries = []
-nnz = 0
-for i, r_expr in enumerate(residuals_4):
-    row_strs = []
-    for j, v_sym in enumerate(vars_4):
-        d_ij = sp.diff(r_expr, v_sym)
-        s_ij = str(d_ij)
-        row_strs.append(s_ij)
-        if d_ij != 0 and s_ij != "0":
-            nnz += 1
-    jac_entries.append(row_strs)
-
-total_slots = len(residuals_4) * len(vars_4)
-density = nnz / float(total_slots)
-
-results.append({
-    "case_id": "hero_constitutive_jacobian_4x4",
-    "status": "completed",
-    "num_residuals": len(residuals_4),
-    "num_vars": len(vars_4),
-    "nnz": nnz,
-    "density": density,
-    "held_preserved": str(held_linear) == "x0 + x0" and held_linear.args == (x0, x0),
-    "immutable_snapshot_isolated": str(imm_mat[0, 0]) == str(r0),
-    "mutation_generation": mut_mat.mutation_generation,
-    "residuals": [str(r) for r in residuals_4],
-    "jacobian_rows": jac_entries,
-    "assumptions_ simplification_witness": str(sp.simplify(sp.sqrt(x0**2))),
-})
+results.append(run_constitutive_case(sp, (x0, x1, x2, x3)))
 
 # Case 2: Compiled evaluations, both numerical consumers and exact enclosures
 # share one replayed program and its original residual/coordinate identities.
@@ -305,7 +253,7 @@ def run_property_3_sparse_jacobian(hero_corpus):
     ])
 
     jac_case = next(
-        c for c in hero_corpus["cases"] if c["case_id"] == "hero_constitutive_jacobian_4x4"
+        c for c in hero_corpus["cases"] if c["case_id"] == MIXED_CASE_ID
     )
 
     return {
@@ -317,6 +265,8 @@ def run_property_3_sparse_jacobian(hero_corpus):
         "nnz": jac_case["nnz"],
         "density": jac_case["density"],
         "measured_from_case": jac_case["case_id"],
+        "builtin_derivative_receipts": jac_case["builtin_derivative_receipts"],
+        "callback_jacobian_evidence": jac_case["jacobian_evidence"],
         "checks": receipt_data.get("checks", []),
         "checks_digest": receipt_data.get("checks_digest"),
         "evidence_receipt": str(receipt_path.relative_to(ROOT)),
@@ -611,10 +561,22 @@ def validate_campaign_bundle(run_manifest: dict) -> tuple[bool, str]:
         if p.get("status") != "passed":
             return False, f"property {p.get('property_id')} status is not passed"
 
-    # Check Property 3 measured dimensions
+    # Bind the built-in partial proofs and separate user-hook evidence to the
+    # same sparse matrix that was evaluated at the independent reference points.
     p3 = props[2]
-    if p3.get("nnz", 0) <= 0 or p3.get("measured_from_case") != "hero_constitutive_jacobian_4x4":
-        return False, "property 3 missing measured sparse Jacobian metrics from hero corpus"
+    cases = run_manifest.get("hero_corpus", {}).get("cases", [])
+    mixed = [case for case in cases if case.get("case_id") == MIXED_CASE_ID]
+    if len(mixed) != 1 or p3.get("measured_from_case") != MIXED_CASE_ID:
+        return False, "expected one connected sparse constitutive case"
+    try:
+        validate_constitutive_case(mixed[0])
+    except (ValueError, TypeError, KeyError, OverflowError) as exc:
+        return False, f"invalid constitutive case: {exc}"
+    for field in ("nnz", "density", "num_vars", "num_residuals", "builtin_derivative_receipts"):
+        if p3.get(field) != mixed[0][field]:
+            return False, f"sparse Jacobian evidence differs from the executed case: {field}"
+    if p3.get("callback_jacobian_evidence") != mixed[0]["jacobian_evidence"]:
+        return False, "constitutive derivative hook was relabelled"
 
     # Check Property 5 real numeric consumers
     p5 = props[4]
@@ -624,7 +586,6 @@ def validate_campaign_bundle(run_manifest: dict) -> tuple[bool, str]:
 
     # The consumer roots and whole-box results must be from the same program
     # as the corpus run, with digest-bound bytes and exact rational endpoints.
-    cases = run_manifest.get("hero_corpus", {}).get("cases", [])
     numerical = [case for case in cases if case.get("case_id") == NUMERIC_CASE_ID]
     if len(numerical) != 1:
         return False, "expected one connected numerical case"
