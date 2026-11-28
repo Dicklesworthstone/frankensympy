@@ -719,6 +719,7 @@ jobs:
               "python/tests/test_matrix_spectral_bindings.py",
               "python/tests/test_matrix_jordan.py",
               "python/tests/test_multiquadratic_minpoly.py",
+              "python/tests/test_indexed_root_minpoly.py",
               "python/tests/test_rectangular_matrix_solve.py",
               "python/tests/test_matrix_least_squares.py",
               "python/tests/test_matrix_factor_solve.py",

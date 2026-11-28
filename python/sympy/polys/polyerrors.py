@@ -16,6 +16,10 @@ class PolynomialError(BasePolynomialError):
     """An expression is not a valid polynomial in the given generators."""
 
 
+class NotAlgebraic(BasePolynomialError):
+    """An expression is not supported by an algebraic-number algorithm."""
+
+
 class MultivariatePolynomialError(PolynomialError):
     """A univariate operation was requested in a multivariate ring."""
 

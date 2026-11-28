@@ -367,7 +367,7 @@ def test_changed_explicit_inverse_is_refused_without_executing_it(monkeypatch):
 
 
 @native_only
-def test_explicit_matrix_mro_change_cannot_replace_inverse_dispatch(monkeypatch):
+def test_explicit_matrix_mro_change_cannot_replace_inverse_dispatch():
     value = Inverse(s.Matrix([[1, 2], [3, 4]]))
     called = []
 
@@ -378,9 +378,13 @@ def test_explicit_matrix_mro_change_cannot_replace_inverse_dispatch(monkeypatch)
             called.append(True)
             return s.eye(2)
 
-    monkeypatch.setattr(s.ImmutableDenseMatrix, "__bases__", (Replacement, s.Matrix))
-    with pytest.raises(NotImplementedError, match="interfaces"):
-        value.doit()
+    original_bases = s.ImmutableDenseMatrix.__bases__
+    try:
+        s.ImmutableDenseMatrix.__bases__ = (Replacement, s.Matrix)
+        with pytest.raises(NotImplementedError, match="interfaces"):
+            value.doit()
+    finally:
+        s.ImmutableDenseMatrix.__bases__ = original_bases
     assert not called
 
 

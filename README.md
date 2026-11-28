@@ -2842,7 +2842,7 @@ separates the executed earlier native baseline from the new named-coordinate
 and public regression suites, whose execution remains pending after executor
 loss.
 
-## Exact multiquadratic minimal polynomials (development API)
+## Exact algebraic minimal polynomials (development API)
 
 `minpoly()` and `minimal_polynomial()` accept rational constants, rational
 square roots, `I`, sums, products, integer powers and reciprocals in an exact
@@ -2865,15 +2865,41 @@ The default result is a primitive polynomial expression with positive leading
 coefficient. `polys=True` returns a `Poly` for an explicit typed generator, or
 a `PurePoly` with a fresh `Dummy` when the generator is omitted. Generator
 identity and assumptions are retained. Both Boolean `compose` options use the
-same checked field algorithm; the supported domain forms are `None` and `"QQ"`.
+same checked field algorithm for multiquadratic inputs; the supported domain
+forms are `None` and `"QQ"`.
 
 This lane admits four independent square classes, giving degree at most 16,
 with bounded source size, integer powers, coefficient height and total work.
 Original held operands are checked before algebraic cancellation, including
-undefined denominators under zero products or zero powers. General algebraic
-extensions, irrational nested radicals, approximate inputs and custom scalar
-hooks refuse explicitly. This extends the implemented exact arithmetic slice;
-the broad number-field and compatibility profiles remain open.
+undefined denominators under zero products or zero powers. Irrational nested
+radicals, approximate inputs and custom scalar hooks refuse explicitly.
+
+Rational expressions in one selected `CRootOf` are also supported through
+degree 16. This includes reciprocals and integer powers, real or complex root
+indices, and cases where the result has smaller degree than the defining
+field:
+
+```python
+from sympy import CRootOf, minpoly, symbols
+
+t, z = symbols("t z")
+alpha = CRootOf(t**3 - t - 1, 0)
+assert minpoly(alpha + 1, z) == z**3 - 3*z**2 + 2*z - 1
+assert minpoly(1/(alpha - 1), z) == z**3 - 2*z**2 - 3*z - 1
+assert minpoly(alpha**3 - alpha, z) == z - 1
+```
+
+The defining polynomial needs a separately checked irreducibility witness.
+Exact arithmetic then runs in its quotient field, with extended Euclid for
+reciprocals and the native multiplication-operator checker for minimality.
+Equivalent definitions with renamed bound generators or scaled coefficients
+reuse the checked field. Distinct selected roots, mixed root/radical
+extensions, and irreducible polynomials without an available modular witness
+refuse. Indexed-root inputs require the default `compose=True`;
+`compose=False` raises `NotAlgebraic`, as in the pinned SymPy behavior.
+Source size, degree, coefficient height and work remain bounded. These are
+implemented exact arithmetic slices; the broad number-field and compatibility
+profiles remain open.
 
 ## Exact polynomial coefficient queries (development API)
 

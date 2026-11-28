@@ -82,7 +82,7 @@ fn bounded_function_presence(source: &Expr, name: &str) -> Result<bool, &'static
 /// Inspect borrowed nodes before the Python shell can clone any child tree.
 /// Count repeated Arc paths as well: they become owned values in `raw_args`.
 fn multiquadratic_source_size(source: &Expr) -> Result<usize, MultiquadraticSourceError> {
-    bounded_exact_source_size(source, false)
+    bounded_exact_source_size(source, false, false)
 }
 
 /// Polynomial RHS binding also admits typed symbol atoms. Keep this separate
@@ -91,6 +91,7 @@ fn multiquadratic_source_size(source: &Expr) -> Result<usize, MultiquadraticSour
 fn bounded_exact_source_size(
     source: &Expr,
     symbols: bool,
+    indexed_roots: bool,
 ) -> Result<usize, MultiquadraticSourceError> {
     let mut pending = vec![(source, 0usize)];
     let mut visited = 0usize;
@@ -120,6 +121,16 @@ fn bounded_exact_source_size(
             }
             Expr::Add(children) | Expr::Mul(children) => {
                 if children.len() > 4096 - visited - pending.len() {
+                    return Err(MultiquadraticSourceError::ResourceLimit(
+                        "minimal_polynomial source exceeds its node limit",
+                    ));
+                }
+                pending.extend(children.iter().map(|child| (child, depth + 1)));
+            }
+            Expr::Function(name, children)
+                if indexed_roots && name == "CRootOf" && children.len() == 2 =>
+            {
+                if 2 > 4096 - visited - pending.len() {
                     return Err(MultiquadraticSourceError::ResourceLimit(
                         "minimal_polynomial source exceeds its node limit",
                     ));
@@ -321,13 +332,25 @@ impl PyExpr {
     /// Bound borrowed exact arithmetic and typed symbols before the matrix
     /// shell reads retained children. This grants no polynomial/domain proof.
     pub fn polynomial_source_size(&self) -> PyResult<usize> {
-        bounded_exact_source_size(&self.inner, true).map_err(|error| match error {
+        bounded_exact_source_size(&self.inner, true, false).map_err(|error| match error {
             MultiquadraticSourceError::Unsupported => PyNotImplementedError::new_err(
                 "polynomial RHS requires exact rational/I arithmetic and symbols",
             ),
             MultiquadraticSourceError::ResourceLimit(message) => {
                 PyValueError::new_err(message.replace("minimal_polynomial", "polynomial RHS"))
             }
+        })
+    }
+
+    /// Bound a borrowed indexed-root source before cloning children. Symbols
+    /// are admitted for defining polynomials only; the shell separately rejects
+    /// free parameters and verifies the original built-in CRootOf owner.
+    pub fn root_minpoly_source_size(&self) -> PyResult<usize> {
+        bounded_exact_source_size(&self.inner, true, true).map_err(|error| match error {
+            MultiquadraticSourceError::Unsupported => PyNotImplementedError::new_err(
+                "minimal_polynomial requires rational arithmetic in one indexed root",
+            ),
+            MultiquadraticSourceError::ResourceLimit(message) => PyValueError::new_err(message),
         })
     }
 

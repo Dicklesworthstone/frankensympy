@@ -2,7 +2,7 @@
 
 from .polyerrors import (
     CoercionFailed, DomainError, ExactQuotientFailed, GeneratorsError,
-    GeneratorsNeeded, NotInvertible, PolynomialError, UnificationFailed,
+    GeneratorsNeeded, NotAlgebraic, NotInvertible, PolynomialError, UnificationFailed,
 )
 
 from .polytools import (
@@ -64,6 +64,7 @@ __all__ = [
     "ExactQuotientFailed",
     "GeneratorsError",
     "GeneratorsNeeded",
+    "NotAlgebraic",
     "NotInvertible",
     "PolynomialError",
     "UnificationFailed",

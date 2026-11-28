@@ -1,4 +1,4 @@
-"""Bounded exact minimal polynomials of multiquadratic numbers over QQ.
+"""Bounded exact minimal polynomials of algebraic numbers over QQ.
 
 The square classes of the rational radicands are checked for independence.
 Consequently the square-root monomials form a basis of a field, rather than
@@ -6,8 +6,9 @@ of a possibly reducible quotient algebra. The faithful multiplication
 operator then has the same minimal polynomial as the original element.
 The existing native matrix checker proves annihilation and minimal degree.
 No numerical root selection, factorization guess, or upstream fallback is
-involved. General algebraic extensions and nested irrational radicals are
-outside this lane.
+involved. A second lane handles rational arithmetic in one indexed root after
+independent verification that its defining polynomial is irreducible. General
+composita and nested irrational radicals remain outside these lanes.
 """
 
 from __future__ import annotations
@@ -16,13 +17,14 @@ from fractions import Fraction
 from math import gcd, isqrt
 
 from ..core import (
-    Add, AssocOp, Atom, AtomicExpr, Basic, Dummy, Expr, Half, I, Integer,
+    Add, Application, AssocOp, Atom, AtomicExpr, Basic, Dummy, Expr, Function, Half, I, Integer,
     Mul, NegativeOne, Number, One, Pow, Rational, Symbol, Zero,
     _charge_nested_if_active, _lift_native_result, _native,
 )
 from ..core._function_capabilities import _implementation, _owner_matches, _owner_record
-from .polyerrors import PolynomialError
+from .polyerrors import NotAlgebraic, PolynomialError
 from .polytools import GroebnerBasis, Poly, PurePoly, _IdealQuotientSnapshot
+from .rootoftools import CRootOf
 
 _MAX_GENERATORS = 4
 _MAX_NODES = 4096
@@ -43,6 +45,10 @@ _HELD = ((Add, Add.__dict__["_args"]), (Mul, Mul.__dict__["_args"]),
 _RATIONAL_TYPES = (Integer, Rational, Zero, One, NegativeOne, Half)
 _NATIVE_EXPR = _native.Expr
 _NATIVE_SOURCE_SIZE = _NATIVE_EXPR.multiquadratic_source_size
+_NATIVE_ROOT_SOURCE_SIZE = _NATIVE_EXPR.root_minpoly_source_size
+_NATIVE_ROOT_MODULUS = _native.root_minpoly_modulus_native
+_NATIVE_ROOT_COEFFICIENTS = _native.real_root_coefficients_native
+_FUNCTION_ARGS = Function.__dict__["_args"]
 _NATIVE_MATRIX = _native.Matrix
 _NATIVE_MINPOLY = _NATIVE_MATRIX.minimal_polynomial
 _NATIVE_INTEGER = _native.py_integer
@@ -52,6 +58,7 @@ _I_VALUE = _VALUE.__get__(I, Expr)
 _OWNERS = tuple((owner, _owner_record(owner), _MRO.__get__(owner)) for owner in (
     Basic, Atom, AtomicExpr, Expr, Number, Rational, Integer, Zero, One,
     NegativeOne, Half, Symbol, Dummy, AssocOp, Add, Mul, Pow, Poly, PurePoly,
+    Application, Function, CRootOf,
 ))
 _METADATA_NAMES = ("name", "p", "q", "_assumptions", "_dummy_name", "_dummy_number")
 _METADATA = tuple(
@@ -64,6 +71,8 @@ def _require_original():
     if (_native.Expr is not _NATIVE_EXPR or _native.Matrix is not _NATIVE_MATRIX
             or _native.py_integer is not _NATIVE_INTEGER
             or _native.py_rational is not _NATIVE_RATIONAL
+            or _native.root_minpoly_modulus_native is not _NATIVE_ROOT_MODULUS
+            or _native.real_root_coefficients_native is not _NATIVE_ROOT_COEFFICIENTS
             or _native.ideal_source_preflight_native is not _NATIVE_ATOM_PREFLIGHT):
         raise NotImplementedError("minimal_polynomial requires its original native bridge")
     for owner, record, mro in _OWNERS:
@@ -226,6 +235,123 @@ class _Field:
                  for column in range(dimension)] for row in range(dimension)]
 
 
+class _RootField(_Field):
+    """Exact QQ[t]/(f), admitted only after an irreducibility check for f.
+
+    Sparse coefficient dictionaries use ordinary powers of t, not the square
+    class masks of _Field. Long division and extended Euclid are bounded
+    reference arithmetic; the final operator receives the existing independent
+    matrix minimality and annihilation checks.
+    """
+
+    def __init__(self, work):
+        self.work = work
+        self.modulus = None
+        self.identity = None
+
+    def bind(self, coefficients, index):
+        if (not 2 <= len(coefficients) <= 17 or coefficients[-1] != 1
+                or type(index) is not int or not 0 <= index < len(coefficients) - 1):
+            raise ValueError("minimal_polynomial received an invalid indexed-root modulus")
+        key = tuple(coefficients), index
+        if self.identity is not None and self.identity != key:
+            raise NotImplementedError("minimal_polynomial supports one selected indexed root")
+        self.identity = key
+        self.modulus = {power: coefficient for power, coefficient in enumerate(coefficients)
+                        if coefficient}
+        return self.reduce({1: Fraction(1)})
+
+    def root(self, value):
+        raise NotImplementedError(
+            "minimal_polynomial cannot mix indexed roots with a radical extension"
+        )
+
+    def raw_mul(self, left, right):
+        self.work.charge(len(left) * len(right))
+        result = {}
+        for first, a in left.items():
+            for second, b in right.items():
+                degree = first + second
+                if degree > 32:
+                    raise ValueError("minimal_polynomial field product exceeds its degree limit")
+                coefficient = self.work.number(a * b)
+                value = self.work.number(result.get(degree, Fraction(0)) + coefficient)
+                if value:
+                    result[degree] = value
+                else:
+                    result.pop(degree, None)
+        return result
+
+    def divrem(self, numerator, denominator):
+        if not denominator:
+            raise ZeroDivisionError("minimal_polynomial source divides by zero")
+        result, remainder = {}, dict(numerator)
+        leading = max(denominator)
+        while remainder and max(remainder) >= leading:
+            degree = max(remainder) - leading
+            factor = self.work.number(remainder[degree + leading] / denominator[leading])
+            result[degree] = factor
+            for power, coefficient in denominator.items():
+                product = self.work.number(factor * coefficient)
+                value = self.work.number(remainder.get(power + degree, Fraction(0)) - product)
+                if value:
+                    remainder[power + degree] = value
+                else:
+                    remainder.pop(power + degree, None)
+        return result, remainder
+
+    def reduce(self, value):
+        if self.modulus is None:
+            return value
+        return self.divrem(value, self.modulus)[1]
+
+    def mul(self, left, right):
+        return self.reduce(self.raw_mul(left, right))
+
+    def inverse(self, value):
+        if not value:
+            raise ZeroDivisionError("minimal_polynomial source divides by zero")
+        if max(value) == 0:
+            return {0: self.work.number(1 / value[0])}
+        previous, current = dict(self.modulus), dict(value)
+        previous_bezout, current_bezout = {}, {0: Fraction(1)}
+        while current:
+            quotient, remainder = self.divrem(previous, current)
+            product = {power: -coefficient for power, coefficient
+                       in self.raw_mul(quotient, current_bezout).items()}
+            previous, current = current, remainder
+            previous_bezout, current_bezout = current_bezout, self.add(previous_bezout, product)
+        if max(previous) != 0:
+            raise ValueError("minimal_polynomial field inverse failed its coprimality check")
+        inverse = self.reduce({power: self.work.number(coefficient / previous[0])
+                               for power, coefficient in previous_bezout.items()})
+        if self.mul(value, inverse) != {0: Fraction(1)}:
+            raise ValueError("minimal_polynomial inverse failed its exact identity")
+        return inverse
+
+    def apply(self, operation, values):
+        if operation != "Pow":
+            return super().apply(operation, values)
+        if len(values) != 2:
+            raise ValueError("minimal_polynomial requires a two-argument power")
+        base, exponent = values
+        if any(power != 0 for power in exponent):
+            raise NotImplementedError("minimal_polynomial indexed-root powers must be integers")
+        exponent = exponent.get(0, Fraction(0))
+        if exponent.denominator != 1:
+            raise NotImplementedError("minimal_polynomial indexed-root powers must be integers")
+        return self.power(base, exponent.numerator)
+
+    def operator(self, value):
+        if self.modulus is None:
+            raise ValueError("minimal_polynomial has no admitted indexed root")
+        dimension = max(self.modulus)
+        self.work.charge(dimension * dimension)
+        columns = [self.mul(value, {column: Fraction(1)}) for column in range(dimension)]
+        return [[columns[column].get(row, Fraction(0))
+                 for column in range(dimension)] for row in range(dimension)]
+
+
 class _Source:
     """Read exact retained operands before any field cancellation or shortcut."""
 
@@ -236,6 +362,7 @@ class _Source:
         self.active = set()
         self.memo = {}
         self.slots = []
+        self.owners = []
 
     def charge(self, depth):
         self.nodes += 1
@@ -244,6 +371,7 @@ class _Source:
             raise ValueError("minimal_polynomial source exceeds its node or depth limit")
 
     def retain(self, descriptor, value):
+        self.owners.append((value, type(value)))
         stored = _slot(descriptor, value)
         self.slots.append((descriptor, value, stored))
         return stored
@@ -253,6 +381,9 @@ class _Source:
         _NATIVE_ATOM_PREFLIGHT(native)
         number = self.work.number(Fraction(native.exact_numerator(), native.exact_denominator()))
         return {0: number} if number else {}
+
+    def preflight(self, native):
+        self.work.charge(_NATIVE_SOURCE_SIZE(native))
 
     def native(self, value, depth):
         self.charge(depth)
@@ -315,7 +446,7 @@ class _Source:
             # This scan borrows the entire expanded native tree, including I,
             # before any .args call can clone children. Surface DAG sharing
             # cannot hide an oversized native mirror behind memoized owners.
-            self.work.charge(_NATIVE_SOURCE_SIZE(native))
+            self.preflight(native)
             descriptor = next(slot for owner, slot in _HELD if cls is owner)
             held = self.retain(descriptor, value)
             children = held if held is not _ABSENT else surface
@@ -340,8 +471,99 @@ class _Source:
 
     def unchanged(self):
         _require_original()
+        if any(type(value) is not kind for value, kind in self.owners):
+            raise RuntimeError("minimal_polynomial source class mutated during exact evaluation")
         if any(_slot(descriptor, value) is not previous for descriptor, value, previous in self.slots):
             raise RuntimeError("minimal_polynomial source mutated during exact evaluation")
+
+
+class _RootSource(_Source):
+    """Retain genuine root owners and check every original rational operand."""
+
+    def __init__(self, field):
+        super().__init__(field)
+        self.definitions = []
+        self.root_values = []
+
+    def preflight(self, native):
+        self.work.charge(_NATIVE_ROOT_SOURCE_SIZE(native))
+
+    def root_value(self, native):
+        from ..core import _require_closed_function_class
+
+        _require_closed_function_class(CRootOf)
+        self.preflight(native)
+        for previous, result in self.root_values:
+            if native == previous:
+                return result
+        if len(self.root_values) == 16:
+            raise ValueError("minimal_polynomial exceeds its indexed-root definition limit")
+        children = native.args
+        if len(children) != 2 or not children[1].is_integer:
+            raise ValueError("minimal_polynomial requires an exact indexed-root payload")
+        polynomial, selected = children
+        variables = polynomial.free_symbol_bindings
+        if len(variables) != 1:
+            raise ValueError("minimal_polynomial requires a univariate indexed-root definition")
+        index = selected.exact_numerator()
+        raw_coefficients = _NATIVE_ROOT_COEFFICIENTS(polynomial, variables[0])
+        if not 2 <= len(raw_coefficients) <= 17 or not 0 <= index < len(raw_coefficients) - 1:
+            raise ValueError("minimal_polynomial indexed-root degree or index exceeds its limit")
+        values = [self.work.number(Fraction(value.exact_numerator(), value.exact_denominator()))
+                  for value in raw_coefficients]
+        leading = values[-1]
+        values = [self.work.number(value / leading) for value in values]
+        if self.field.identity is not None:
+            # Renaming the bound generator or scaling its equation does not
+            # create a new field. Reuse the already checked modulus rather than
+            # giving equivalent definitions fresh factorization allowances.
+            result = self.field.bind(values, index)
+            self.root_values.append((native, result))
+            return result
+        coefficients, index = _NATIVE_ROOT_MODULUS(native)
+        checked = [self.work.number(Fraction(value.exact_numerator(), value.exact_denominator()))
+                   for value in coefficients]
+        if checked != values or index != selected.exact_numerator():
+            raise ValueError("minimal_polynomial irreducibility check changed the root definition")
+        result = self.field.bind(checked, index)
+        self.root_values.append((native, result))
+        return result
+
+    def native(self, value, depth):
+        if type(value) is _NATIVE_EXPR and value.func_name == "CRootOf":
+            self.charge(depth)
+            return self.root_value(value)
+        return super().native(value, depth)
+
+    def read(self, value, depth=0):
+        if type(value) is not CRootOf:
+            return super().read(value, depth)
+        self.charge(depth)
+        native = self.retain(_VALUE, value)
+        structural = self.retain(_STRUCT, value)
+        surface = self.retain(_SURFACE, value)
+        children = self.retain(_FUNCTION_ARGS, value)
+        if (type(native) is not _NATIVE_EXPR or native.func_name != "CRootOf"
+                or (structural is not _ABSENT and structural is not None)
+                or (surface is not _ABSENT and surface is not None)
+                or type(children) is not tuple or len(children) != 2):
+            raise ValueError("minimal_polynomial requires original indexed-root storage")
+        self.preflight(native)
+        snapshot = _IdealQuotientSnapshot(GroebnerBasis(list(children), (), "QQ", "lex"))
+        self.owners.extend((node, type(node)) for node, _, _, _, _ in snapshot.slots)
+        (_, _, raw_children, _), = snapshot.inputs()
+        if tuple(raw_children) != native.args:
+            raise ValueError("minimal_polynomial indexed-root arguments disagree")
+        self.definitions.append(snapshot)
+        return self.root_value(native)
+
+    def unchanged(self):
+        super().unchanged()
+        from ..core import _require_closed_function_class
+
+        _require_closed_function_class(CRootOf)
+        for snapshot in self.definitions:
+            snapshot.unchanged()
 
 
 def _checked_operator_polynomial(rows, work):
@@ -388,11 +610,18 @@ def minimal_polynomial(ex, x=None, compose=True, polys=False, domain=None):
     depth 64, powers through 1024, and 4096-bit field coefficients are admitted.
     Every original operand is checked, including held undefined denominators.
 
+    Rational arithmetic in one CRootOf is also supported through degree sixteen
+    when the defining polynomial has an independently checked irreducibility
+    witness. Its bound generator does not become a free parameter. Different
+    selected roots, radical extensions of a root field, and irreducible
+    definitions without an available modular witness refuse explicitly.
+
     The result is an expression unless ``polys=True``. An explicit Symbol or
     Dummy is retained; with no ``x``, a fresh Dummy is used and ``polys=True``
-    returns a PurePoly. Both Boolean ``compose`` hints use the same checked
-    field method. Only the existing QQ domain representation (None or 'QQ')
-    is supported. Other domains or algebraic extensions refuse explicitly.
+    returns a PurePoly. Multiquadratic inputs accept both Boolean ``compose``
+    hints; CRootOf inputs require ``compose=True``, matching the pinned SymPy
+    behavior. Only the existing QQ domain representation (None or 'QQ') is
+    supported. Other domains or algebraic extensions refuse explicitly.
     """
     _require_original()
     if type(compose) is not bool or type(polys) is not bool:
@@ -414,10 +643,15 @@ def minimal_polynomial(ex, x=None, compose=True, polys=False, domain=None):
     parameter = _IdealQuotientSnapshot(GroebnerBasis([], (x,), "QQ", "lex"))
     parameter.inputs()
     work = _Work()
-    field = _Field(work)
-    source = _Source(field)
+    from ..core._algebraic_identity import _has_root
+
+    indexed = _has_root(ex)
+    field = _RootField(work) if indexed else _Field(work)
+    source = _RootSource(field) if indexed else _Source(field)
     element = source.read(ex)
     source.unchanged()
+    if indexed and not compose:
+        raise NotAlgebraic("CRootOf is not supported by minimal_polynomial with compose=False")
     rows = field.operator(element)
     coefficients = _checked_operator_polynomial(rows, work)
     source.unchanged()

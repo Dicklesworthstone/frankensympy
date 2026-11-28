@@ -2482,6 +2482,10 @@ fn fsym_python(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(poly_factor_multivariate_native, m)?)?;
     m.add_function(wrap_pyfunction!(poly_roots_native, m)?)?;
     m.add_function(wrap_pyfunction!(
+        algebraic_roots::root_minpoly_modulus_native,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(
         algebraic_roots::real_root_coefficients_native,
         m
     )?)?;

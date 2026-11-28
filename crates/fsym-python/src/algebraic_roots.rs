@@ -7,7 +7,7 @@ use fsym_core::real_roots::{
 };
 use fsym_core::{BigRational, Expr};
 use fsym_runtime::{Budget, BudgetLimits};
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyNotImplementedError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyList;
 
@@ -47,6 +47,89 @@ fn budget() -> Budget {
     // Separate bounded synchronous meters; no protected runtime reservation
     // or forced cancellation through arbitrary Python callbacks is claimed.
     Budget::new(BudgetLimits::uniform(512 * 1024 * 1024, 0))
+}
+
+/// A field modulus for one genuine indexed-root source. Product reconstruction
+/// is insufficient: every nonlinear factor must have a separately checked
+/// irreducibility witness, and the original defining polynomial must consist
+/// of exactly one such factor with multiplicity one. Consequently evaluation
+/// at any of its roots embeds QQ[t]/(f) into the algebraic numbers. This permits
+/// a checked multiplication-operator minimal polynomial to describe the chosen
+/// number, rather than the whole variety of a reducible defining polynomial.
+///
+/// Some irreducible polynomials have no irreducible modular image. The existing
+/// bounded witness lane refuses those cases; it never substitutes an unproved
+/// factorization or an approximate root match.
+#[pyfunction]
+pub fn root_minpoly_modulus_native(root: &PyExpr) -> PyResult<(Vec<PyExpr>, usize)> {
+    use fsym_polys::factorization::{
+        metered_complete_factorization, verify_certified_irreducible_factorization,
+    };
+    use fsym_polys::univariate::UnivariatePoly;
+    use num_traits::{ToPrimitive, Zero};
+
+    root.root_minpoly_source_size()?;
+    let Expr::Function(name, arguments) = &root.inner else {
+        return Err(PyValueError::new_err(
+            "minimal_polynomial requires an indexed root",
+        ));
+    };
+    if name != "CRootOf" || arguments.len() != 2 {
+        return Err(PyValueError::new_err("invalid indexed-root source"));
+    }
+    let Expr::Integer(index) = &arguments[1] else {
+        return Err(PyValueError::new_err(
+            "indexed-root index must be an exact integer",
+        ));
+    };
+    let index = index
+        .to_usize()
+        .ok_or_else(|| PyValueError::new_err("indexed-root index is out of range"))?;
+    let variables = arguments[0].free_symbols();
+    if variables.len() != 1 {
+        return Err(PyValueError::new_err(
+            "indexed root requires a univariate defining polynomial",
+        ));
+    }
+    let mut generator = budget();
+    let source =
+        fsym_polys::bounded_polynomial_from_expr(&arguments[0], &variables, &mut generator)
+            .map_err(crate::to_value_error)?;
+    let degree = source.degree_in(0) as usize;
+    if degree == 0 || degree > 16 || index >= degree {
+        return Err(PyValueError::new_err(
+            "minimal_polynomial indexed-root degree must be 1..16 with a valid index",
+        ));
+    }
+    let mut coefficients = vec![BigRational::zero(); degree + 1];
+    for (powers, coefficient) in source.terms() {
+        coefficients[powers[0] as usize] = coefficient.clone();
+    }
+    let polynomial = UnivariatePoly::new(variables[0].clone(), coefficients);
+    let factors = metered_complete_factorization(&polynomial, &mut generator)
+        .map_err(crate::to_value_error)?;
+    if factors.factors.len() != 1 || factors.factors[0].multiplicity != 1 {
+        return Err(PyNotImplementedError::new_err(
+            "minimal_polynomial requires an irreducible indexed-root definition",
+        ));
+    }
+    if degree > 1 && factors.factors[0].irreducibility.is_none() {
+        return Err(PyNotImplementedError::new_err(
+            "minimal_polynomial has no bounded irreducibility witness for this indexed root",
+        ));
+    }
+    verify_certified_irreducible_factorization(&polynomial, &factors)
+        .map_err(crate::to_value_error)?;
+    let modulus = &factors.factors[0].poly.coeffs;
+    crate::ideal_operations::charge(&mut generator, modulus.len(), modulus.len() * 2048)?;
+    Ok((
+        modulus
+            .iter()
+            .cloned()
+            .map(|value| PyExpr::from_expr(crate::rational_to_expr(value)))
+            .collect(),
+        index,
+    ))
 }
 
 /// A checked algebraic value retains the original typed expression, defining

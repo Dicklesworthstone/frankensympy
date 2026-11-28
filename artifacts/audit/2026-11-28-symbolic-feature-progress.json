@@ -1,0 +1,101 @@
+{
+  "date": "2026-11-28",
+  "baseline_commit": "c0bdd174528328f74e593f25bf5b266eb2749105",
+  "scope": "Three bounded functionality additions selected from the comprehensive plan and open WS18, WS10 and exact-arithmetic residual work: inverse-function endpoint series, formal matrix inverses, and indexed-root minimal polynomials.",
+  "commits": {
+    "calculus": "2ca0d50553eec71f594e7987ee8ea69bec39866c",
+    "matrices": "b60c6745af1b5df02a5c5ca63e32443c819003fa"
+  },
+  "native_calculus": {
+    "command": "cargo test --locked -p fsym-calculus --test inverse_endpoint_series --test inverse_branch_series -j1",
+    "new_tests_passed": 7,
+    "existing_tests_passed": 12,
+    "failed": 0,
+    "toolchain": "nightly-2026-08-20"
+  },
+  "oracle": {
+    "version": "SymPy 1.14.0",
+    "endpoint_exact_fixtures": 29,
+    "matrix_shared_cases": 52,
+    "indexed_root_shared_cases": 18,
+    "scope": "Independent installed upstream package only; these are reference results, not candidate passes."
+  },
+  "public_candidate": {
+    "scope": "Exact-source mathematical component, not the full production extension",
+    "initial_combined_run": {
+      "passed": 89,
+      "failed": 9,
+      "teardown_errors": 1,
+      "seconds": 143.59,
+      "tests_unchanged": true
+    },
+    "indexed_root_minpoly": {
+      "passed": 33,
+      "failed": 0,
+      "scope": "All cases passed in the completed combined run"
+    },
+    "symbolic_matrix_inverse": {
+      "passed": 55,
+      "failed": 3,
+      "teardown_errors": 1,
+      "failure_classification": {
+        "omitted_Expr_expand": 2,
+        "subsequent_test_contaminated_by_MRO_fixture_cleanup": 1
+      }
+    },
+    "inverse_endpoint_series": {
+      "passed": 1,
+      "failed": 6,
+      "failure_classification": {
+        "omitted_Expr_expand_in_assertions": 6
+      }
+    },
+    "fixture_correction": "The MRO adversary now saves and restores __bases__ in try/final. Guard assertions are unchanged. Pytest monkeypatch incorrectly treated this inherited descriptor as absent and attempted to delete it during teardown.",
+    "targeted_fixture_reruns": "Started, then executor disconnected before final results were available; no pass is claimed.",
+    "broader_python_regressions": "Not executed before executor loss",
+    "scoped_clippy": "Not executed before executor loss"
+  },
+  "production_extension": {
+    "status": "blocked",
+    "build_exit_code": 101,
+    "check_exit_code": 101,
+    "stopped_in": "unchanged pinned asupersync dependency",
+    "signal": "SIGKILL",
+    "cause": "Not established; the executor experienced fluctuating shared resource pressure. No full production extension pass is claimed."
+  },
+  "formatting": {
+    "cargo_fmt_check": "passed",
+    "python_ast_files": 16,
+    "git_diff_check": "passed"
+  },
+  "component": {
+    "scope": "Current mathematical crates and bridge sources; only the six existing runtime helper boundaries are omitted. Actual fsym-budget is reexported, with no replacement mathematical implementation or upstream fallback.",
+    "omissions": [
+      "eval_error",
+      "eval_region",
+      "simplify_expr",
+      "expand_expr",
+      "PyExpr.simplify",
+      "PyExpr.expand"
+    ],
+    "external_dependency_pins_match_production": 56,
+    "build": {
+      "exit_code": 0,
+      "elapsed": "7m13s",
+      "toolchain": "nightly-2026-08-20",
+      "source_math": "unchanged current production crates and current bridge mathematical APIs"
+    },
+    "confirmed_omitted_boundary_failures": [
+      "endpoint test assertions call omitted PyExpr.expand, including for an exact zero residual",
+      "materializing a zero-matrix inverse reaches omitted PyExpr.expand before the singularity check"
+    ],
+    "recipe_reference": "artifacts/audit/2026-11-26-numeric-main-integration-validation.json.gz (prepare_current_component.py), reconciled to current production dependency pins without changing mathematical source."
+  },
+  "claims": "No workstream, bead, compatibility profile, convergence claim, performance claim or portable certificate was promoted.",
+  "tested_feature_tree_before_fixture_cleanup": "4f578fb7c46674ea003a948dee77d70701c1b0f8",
+  "operational_notes": [
+    "Initial exact native test/build attempts encountered shared disk exhaustion and executor interruptions. Build intermediates were relocated without changing production source or dependency pins.",
+    "GitHub API rate limiting initially blocked writes; it cleared before the verified direct-main calculus and matrix commits.",
+    "The final executor disconnect occurred after the completed component test run and the MRO fixture correction."
+  ]
+}
