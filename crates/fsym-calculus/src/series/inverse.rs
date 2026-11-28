@@ -274,6 +274,96 @@ fn eventual_sign(value: &Expr, variable: &Symbol) -> Result<i32, SeriesError> {
     sign(&coefficient)
 }
 
+/// Resolve the finite square-root branch points along an admitted real path.
+///
+/// Half-angle identities reduce the singular germ to an ordinary inverse
+/// Taylor germ at zero, composed with a principal square root. For real u
+/// sufficiently close to zero, both signs of u are covered by
+///
+/// acos(1-u) = 2 asin(sqrt(u/2)),
+/// asin(-1+u) = -pi/2 + 2 asin(sqrt(u/2)), and
+/// acosh(1+u) = 2 asinh(sqrt(u/2)).
+///
+/// The negative-radicand branch retains its positive imaginary square root;
+/// it is not replaced by a real absolute value. Complex approaches need their
+/// own continuation proof and stay outside this bounded lane. In particular,
+/// a late imaginary term cannot be discarded just because it is beyond the
+/// requested series order.
+pub(super) fn endpoint_rewrite(
+    name: &str,
+    source: &Expr,
+    center: &Expr,
+    variable: &Symbol,
+) -> Result<Option<Expr>, SeriesError> {
+    if !matches!(name, "asin" | "acos" | "acosh") {
+        return Ok(None);
+    }
+    let Some(Region::Endpoint(endpoint)) = region(name, center)? else {
+        return Ok(None);
+    };
+    if name == "acosh" && endpoint != 1 {
+        return Ok(None);
+    }
+    branch::preflight(source)?;
+    with_symbol_facts(
+        HashMap::from([(variable.clone(), Facts::from_names(&["positive"]))]),
+        || {
+            // Discharge every original child before the endpoint subtraction
+            // or half-angle identity can erase a held undefined operation.
+            let mut checks = 0;
+            super::modulus::validate_source(source, variable, &mut checks)?;
+            if !branch::imaginary_part(source)?.is_zero() {
+                return Err(SeriesError::Unsupported(
+                    "inverse-function branch-point expansion requires a real approach".into(),
+                ));
+            }
+            let mut meter = Budget::new(BudgetLimits::uniform(65_536, 0));
+            let displacement = fsym_simplify::simplify_with(
+                &Expr::Add(vec![source.clone(), Expr::from_i64(-i64::from(endpoint))]),
+                &mut meter,
+            )
+            .map_err(|_| undecided())?;
+            branch::preflight(&displacement)?;
+            // A symbolic leading coefficient may vanish. Prove its eventual
+            // nonzero sign before the square-root series divides by it.
+            match eventual_sign(&displacement, variable)? {
+                0 => return Ok(Some(principal_value(name, center))),
+                -1 | 1 => {}
+                _ => return Err(undecided()),
+            }
+            let scale = if name == "acosh" { 1 } else { -endpoint };
+            let radicand = Expr::Mul(vec![
+                Expr::Rational(BigRational::new(i64::from(scale).into(), 2.into())),
+                displacement,
+            ]);
+            let root = super::func_pow(
+                &radicand,
+                &Expr::Rational(BigRational::new(1.into(), 2.into())),
+            );
+            let half_angle = Expr::Function(
+                if name == "acosh" { "asinh" } else { "asin" }.into(),
+                vec![root],
+            );
+            let half_pi =
+                Expr::Rational(BigRational::new(1.into(), 2.into())) * Expr::Const(Constant::Pi);
+            let result = match name {
+                "asin" => {
+                    Expr::from_i64(i64::from(endpoint)) * half_pi
+                        - Expr::from_i64(2 * i64::from(endpoint)) * half_angle
+                }
+                "acos" => {
+                    Expr::from_i64(i64::from(1 - endpoint)) * half_pi
+                        + Expr::from_i64(2 * i64::from(endpoint)) * half_angle
+                }
+                "acosh" => Expr::from_i64(2) * half_angle,
+                _ => unreachable!("endpoint names were checked above"),
+            };
+            branch::preflight(&result)?;
+            Ok(Some(result))
+        },
+    )
+}
+
 /// Affine correction `actual = multiplier * Taylor + offset` to the
 /// principal-value Taylor germ. The local coordinate is positive and typed;
 /// no facts are attached to other same-named source symbols.

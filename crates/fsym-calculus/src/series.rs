@@ -16,7 +16,8 @@
 //! Supported: `+`, `*`, powers with `t`-free exponents (integer, rational
 //! or symbolic when the base has valuation 0), `exp`, `log`, `Abs`, the
 //! circular/hyperbolic families and their inverses at finite points via
-//! exact Taylor coefficients, and `atan`/`acot` at infinite arguments.
+//! exact Taylor coefficients, real one-sided square-root branch points of
+//! `asin`/`acos` at +/-1 and `acosh` at +1, and `atan`/`acot` at infinite arguments.
 //! Anything else is refused with a typed error rather than approximated.
 
 #![forbid(unsafe_code)]
@@ -780,6 +781,12 @@ fn expand_function(name: &str, arg: &Expr, target: &BigRational, ctx: &mut Ctx) 
             let a = expand_at(arg, target, ctx)?;
             if a.valuation().is_some_and(|v| v.is_negative()) {
                 return Err(SeriesError::Essential(format!("{name}({arg})")));
+            }
+            if matches!(name, "asin" | "acos" | "acosh")
+                && let Some(center) = a.terms.get(&BigRational::zero())
+                && let Some(rewritten) = inverse::endpoint_rewrite(name, arg, center, ctx.t)?
+            {
+                return expand_at(&rewritten, target, ctx);
             }
             analytic(name, arg, a, target, ctx.t, &ctx.log_symbol)
         }

@@ -1421,6 +1421,33 @@ limits of 1..16 variables, 8..128 digits and 1..1024 leaves remain in force.
 
 ---
 
+## Inverse-function endpoint series (development API)
+
+`series` and `limit` support one-sided square-root expansions of `asin` and
+`acos` at both endpoints `-1` and `1`, and of `acosh` at `1`. The argument
+must follow a provably real local path. Principal complex values outside
+the real-valued interval are retained:
+
+```python
+from sympy import acos, acosh, limit, series, sqrt, symbols
+
+x = symbols("x")
+assert limit(acos(1 - x)/sqrt(x), x, 0, dir="+") == sqrt(2)
+assert limit(acosh(1 + x)/sqrt(x), x, 0, dir="+") == sqrt(2)
+expansion = series(acos(1 - x), x, 0, 3)
+# sqrt(2)*sqrt(x) + sqrt(2)*x**(3/2)/12
+#     + 3*sqrt(2)*x**(5/2)/160 + O(x**3)
+```
+
+Exact half-angle identities feed the existing fractional-power series
+engine. This covers tangential, shifted and nested approaches, including
+normalized limits and limits after subtracting leading terms. The complete
+original source is checked before rewriting: held poles, unresolved signs,
+possibly zero leading parameters and complex approach paths refuse. Other
+singular inverse-function endpoints remain outside this slice. These are
+formal local expansions, without a convergence certificate or a completed
+calculus compatibility profile.
+
 ## Exact quartic radicals (development API)
 
 The native rational-polynomial solver supports bounded general quartics through
