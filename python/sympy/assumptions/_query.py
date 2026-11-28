@@ -512,8 +512,9 @@ def typed_symbol(symbol):
     return binding, declared.copy()
 
 
-def prepare_problem(items, domains=(), *, allow_unsupported=False):
-    problem = QueryProblem()
+def prepare_problem(items, domains=(), *, allow_unsupported=False, problem=None):
+    if problem is None:
+        problem = QueryProblem()
     branches = [{}]
     if domains:
         native = _native.AssumptionsContext()
