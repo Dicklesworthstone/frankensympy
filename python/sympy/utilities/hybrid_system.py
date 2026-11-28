@@ -5,6 +5,7 @@ inputs. They do not create symbolic derivative proofs or root certificates.
 """
 
 import math
+from dataclasses import dataclass
 from itertools import islice
 
 from ..core import Basic, Dummy, Eq, Relational, Symbol, Zero, _native, _surface_binding_key
@@ -251,6 +252,60 @@ def _product_vector(vector, expected, lane, budget, session):
     return values
 
 
+def _reduce_product(rows, columns, pattern, entries, vector, transpose, budget, session):
+    size = columns if transpose else rows
+    _system_work(budget, session, size + 1)
+    result = [0.0] * size
+    for (row, column), derivative in zip(pattern, entries):
+        _system_work(budget, session, 2)
+        target, coordinate = (column, row) if transpose else (row, column)
+        contribution = derivative * vector[coordinate]
+        if not math.isfinite(contribution):
+            raise ValueError("hybrid Jacobian product contribution must remain finite")
+        total = result[target] + contribution
+        if not math.isfinite(total):
+            raise ValueError("hybrid Jacobian product partial sum must remain finite")
+        result[target] = total
+    _system_work(budget, session, 1)
+    _session_ready(session)
+    _check_evaluation_budget(budget)
+    return result
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class _HybridLinearization:
+    """One numerical observation of the residual and its user-supplied Jacobian."""
+
+    point: tuple
+    residuals: tuple
+    jacobian_pattern: tuple
+    jacobian_values: tuple
+
+    @property
+    def evidence(self):
+        return "approximate_with_user_callbacks"
+
+    @property
+    def jacobian_evidence(self):
+        return "user_supplied"
+
+    def _product(self, vector, transpose, budget, session):
+        rows, columns = len(self.residuals), len(self.point)
+        with _evaluation_session(session) as active, _evaluation_budget(budget) as budget:
+            lane = "weights" if transpose else "direction"
+            values = _product_vector(vector, rows if transpose else columns, lane, budget, active)
+            return _reduce_product(rows, columns, self.jacobian_pattern, self.jacobian_values,
+                                   values, transpose, budget, active)
+
+    def jacobian_vector_product(self, direction, *, budget=None, session=None):
+        """Apply the sampled Jacobian to a new direction."""
+        return self._product(direction, False, budget, session)
+
+    def jacobian_transpose_vector_product(self, weights, *, budget=None, session=None):
+        """Apply its transpose to a new vector of residual weights."""
+        return self._product(weights, True, budget, session)
+
+
 class _HybridResidualSystem:
     """One immutable residual/Jacobian graph with explicit user provenance."""
 
@@ -349,6 +404,24 @@ class _HybridResidualSystem:
         """
         return self._program(*values, budget=budget, session=session)
 
+    def linearize(self, *values, budget=None, session=None):
+        """Sample all residual and stored derivative occurrences in one supervised call.
+
+        The immutable result holds numerical tuples in flat variable and stored
+        coordinate order. Its products reuse these exact samples even if a Python
+        callback would return a different value on its next invocation.
+        """
+        _check_evaluation_budget(budget)
+        with _evaluation_session(session) as active, _evaluation_budget(budget) as budget:
+            inputs = _call_arguments(self._program._layout, values, native=True)
+            _system_work(budget, active, self._rows + self._columns + len(self._jacobian_pattern) + 1)
+            residuals, entries = self._program._evaluate(inputs, budget, active)
+            sample = _HybridLinearization(tuple(inputs), tuple(residuals), self._jacobian_pattern,
+                                          tuple(entries))
+            _session_ready(active)
+            _check_evaluation_budget(budget)
+            return sample
+
     def residuals(self, *values, budget=None, session=None):
         """Evaluate the residual prefix without invoking derivative callbacks."""
         return self._residual_program(*values, budget=budget, session=session)
@@ -379,23 +452,8 @@ class _HybridResidualSystem:
             # even for a zero vector. Reductions cannot skip an earlier domain
             # check or an asserted derivative's observable Python effect.
             entries = self._program._evaluate(inputs, budget, active)[1]
-            size = self._columns if transpose else self._rows
-            _system_work(budget, active, size + 1)
-            result = [0.0] * size
-            for (row, column), derivative in zip(self._jacobian_pattern, entries):
-                _system_work(budget, active, 2)
-                target, coordinate = (column, row) if transpose else (row, column)
-                contribution = derivative * vector[coordinate]
-                if not math.isfinite(contribution):
-                    raise ValueError("hybrid Jacobian product contribution must remain finite")
-                total = result[target] + contribution
-                if not math.isfinite(total):
-                    raise ValueError("hybrid Jacobian product partial sum must remain finite")
-                result[target] = total
-            _system_work(budget, active, 1)
-            _session_ready(active)
-            _check_evaluation_budget(budget)
-            return result
+            return _reduce_product(self._rows, self._columns, self._jacobian_pattern, entries,
+                                   vector, transpose, budget, active)
 
     def jacobian_vector_product(self, direction, *values, budget=None, session=None):
         """Return J times a finite flat direction in captured variable order.
