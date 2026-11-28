@@ -564,3 +564,182 @@ fn fresh_cli_budget_and_source_domain_failures_publish_no_successful_numeric_val
     );
     cli.finish();
 }
+
+fn compressed(point: &[&str]) -> CertificationRequest {
+    CertificationRequest::EvaluateCompressedResidualJacobian {
+        schema_version: 1,
+        program: program("colored"),
+        point: point.iter().map(|value| (*value).into()).collect(),
+    }
+}
+
+fn register_colored(session: &mut Session) {
+    session
+        .certification_request(registration(
+            &["x^2+z", "y^2+2*z", "7", "log(x)"],
+            &["y", "z", "x"],
+        ))
+        .unwrap();
+    session.certification_request(compile("colored")).unwrap();
+}
+
+#[test]
+fn compressed_evaluation_reconstructs_dense_and_matches_sparse_in_declared_axis_order() {
+    let mut session = session();
+    register_colored(&mut session);
+    let point = ["3", "5", "1"];
+    let dense = session
+        .compiled_residual_system(&program("colored"))
+        .unwrap()
+        .try_eval_dense(&[3.0, 5.0, 1.0])
+        .unwrap();
+    assert_eq!(
+        dense.jacobian,
+        [0.0, 1.0, 2.0, 6.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    );
+    let response = session
+        .certification_request(evaluate("colored", &point))
+        .unwrap();
+    let CertificationResponse::ResidualJacobianEvaluated {
+        jacobian: sparse,
+        jacobian_pattern: expected_pattern,
+        context_digest: expected_context,
+        ..
+    } = response
+    else {
+        panic!("expected sparse evaluation")
+    };
+
+    let before = session.budget_snapshot();
+    let response = session.certification_request(compressed(&point)).unwrap();
+    let CertificationResponse::CompressedResidualJacobianEvaluated {
+        system: source,
+        program: handle,
+        outcome,
+        numeric_model,
+        point: measured_point,
+        residuals,
+        jacobian_pattern,
+        column_colors,
+        color_count,
+        jacobian,
+        context_digest,
+        ..
+    } = response
+    else {
+        panic!("expected compressed evaluation")
+    };
+    let after = session.budget_snapshot();
+    assert_eq!((source, handle), (system(), program("colored")));
+    assert_eq!((outcome, numeric_model), ("approximate", "binary64"));
+    assert_eq!(measured_point, [3.0, 5.0, 1.0]);
+    assert_eq!(residuals, [6.0, 19.0, 7.0, 0.0]);
+    assert_eq!(residuals, dense.residuals);
+    assert_eq!(context_digest, expected_context);
+    assert_eq!(jacobian_pattern, expected_pattern);
+    assert_eq!(jacobian_pattern, [(0, 1), (0, 2), (1, 0), (1, 1), (3, 2)]);
+    assert_eq!(color_count, 2);
+    assert_eq!(column_colors.len(), 3);
+    assert_eq!(column_colors[0], column_colors[2]);
+    assert_ne!(column_colors[0], column_colors[1]);
+
+    // The two independent columns share a color; a dense-column index or
+    // column-major layout cannot satisfy all five entries and the empty row.
+    let mut expected_packed = vec![0.0; residuals.len() * color_count];
+    for (&(row, col), value) in jacobian_pattern.iter().zip(sparse) {
+        assert_eq!(value, dense.jacobian[row * column_colors.len() + col]);
+        expected_packed[row * color_count + column_colors[col]] = value;
+    }
+    assert_eq!(jacobian, expected_packed);
+    assert_eq!(after.verifier_pool, before.verifier_pool);
+    for dimension in [
+        Dimension::ComputeSteps,
+        Dimension::MemoryBytes,
+        Dimension::AllocationCount,
+    ] {
+        assert!(after.dimensions[dimension.index()] < before.dimensions[dimension.index()]);
+    }
+}
+
+#[test]
+fn compressed_evaluation_refuses_short_budgets_without_publishing_a_result() {
+    let mut probe = session();
+    register_colored(&mut probe);
+    let compiled = probe.budget_snapshot();
+    probe
+        .certification_request(compressed(&["3", "5", "1"]))
+        .unwrap();
+    let evaluated = probe.budget_snapshot();
+
+    for dimension in [
+        Dimension::ComputeSteps,
+        Dimension::MemoryBytes,
+        Dimension::AllocationCount,
+    ] {
+        let index = dimension.index();
+        let mut specification = limits();
+        // Leave precisely one unit less than an observed complete request
+        // after identical registration and compilation.
+        specification.dimensions[index] -= evaluated.dimensions[index] + 1;
+        let mut bounded = Session::with_budget_limits(specification, 256);
+        register_colored(&mut bounded);
+        let before = bounded.budget_snapshot();
+        assert_eq!(
+            before.dimensions[index],
+            compiled.dimensions[index] - evaluated.dimensions[index] - 1
+        );
+        let err = bounded
+            .certification_request(compressed(&["3", "5", "1"]))
+            .unwrap_err();
+        assert_eq!(err.code(), "budget_exhausted", "{dimension:?}: {err}");
+        assert_eq!(
+            bounded.budget_snapshot().verifier_pool,
+            before.verifier_pool
+        );
+        assert!(
+            bounded
+                .compiled_residual_system(&program("colored"))
+                .is_some()
+        );
+    }
+
+    // With no ordinary work left, a malformed coordinate cannot reach parsing.
+    let mut specification = limits();
+    let steps = Dimension::ComputeSteps.index();
+    specification.dimensions[steps] -= compiled.dimensions[steps];
+    let mut empty = Session::with_budget_limits(specification, 256);
+    register_colored(&mut empty);
+    assert_eq!(empty.budget_snapshot().dimensions[steps], 0);
+    let refused = empty
+        .certification_request(compressed(&["bad", "5", "1"]))
+        .unwrap_err();
+    assert_eq!(refused.code(), "budget_exhausted");
+}
+
+#[test]
+fn fresh_cli_compressed_jacobian_checks_the_source_then_recovers_for_the_next_request() {
+    let mut cli = Cli::new(&[]);
+    let registered = cli.send(
+        registration(&["x^2", "y^2", "7", "log(x)"], &["y", "x"]),
+        "register",
+    );
+    assert_eq!(registered["status"], "success", "{registered}");
+    let compiled = cli.send(compile("colored"), "compile");
+    assert_eq!(compiled["status"], "success", "{compiled}");
+    let invalid = cli.send(compressed(&["3", "-2"]), "domain");
+    assert_eq!(invalid["code"], "numeric_evaluation_refused");
+    assert!(invalid.get("result").is_none());
+
+    let valid = cli.send(compressed(&["3", "1"]), "colored");
+    assert_eq!(valid["status"], "success", "{valid}");
+    let result = &valid["result"];
+    assert_eq!(result["kind"], "compressed_residual_jacobian_evaluated");
+    assert_eq!(result["outcome"], "approximate");
+    assert_eq!(result["numeric_model"], "binary64");
+    assert_eq!(result["residuals"], json!([1.0, 9.0, 7.0, 0.0]));
+    assert_eq!(result["column_colors"], json!([0, 0]));
+    assert_eq!(result["color_count"], 1);
+    assert_eq!(result["jacobian_pattern"], json!([[0, 1], [1, 0], [3, 1]]));
+    assert_eq!(result["jacobian"], json!([2.0, 6.0, 0.0, 1.0]));
+    cli.finish();
+}

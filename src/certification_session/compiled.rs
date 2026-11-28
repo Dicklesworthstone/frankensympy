@@ -66,6 +66,11 @@ pub(super) struct CompiledState {
     programs: BTreeMap<CompiledResidualSystemId, ResidentProgram>,
 }
 
+pub(super) enum JacobianLayout {
+    Sparse,
+    Compressed,
+}
+
 pub(super) struct ResidualReplay<'a> {
     pub source: ResidualSystemId,
     pub id: CompiledResidualSystemId,
@@ -443,6 +448,7 @@ impl CompiledState {
         &self,
         id: CompiledResidualSystemId,
         point: &[String],
+        layout: JacobianLayout,
         budget: &mut RequestBudget<'_>,
     ) -> Result<CertificationResponse, CertificationSessionError> {
         budget.checkpoint()?;
@@ -450,26 +456,61 @@ impl CompiledState {
             .programs
             .get(&id)
             .ok_or(CertificationSessionError::UnknownCompiledSystem)?;
-        let point = numeric_values(point, resident.program.num_vars(), "point", budget)?;
-        let evaluated = resident
-            .program
-            .evaluate_sparse_with_meter(&point, budget)?;
+        let program = &resident.program;
+        if matches!(layout, JacobianLayout::Compressed) {
+            program.compressed_jacobian_len()?;
+        }
+        let point = numeric_values(point, program.num_vars(), "point", budget)?;
+        let (residuals, jacobian) = match layout {
+            JacobianLayout::Sparse => {
+                let values = program.evaluate_sparse_with_meter(&point, budget)?;
+                (values.residuals, values.jacobian)
+            }
+            JacobianLayout::Compressed => {
+                let values = program.try_eval_compressed_with_meter(&point, budget)?;
+                (values.residuals, values.jacobian)
+            }
+        };
         charge(
             budget,
             resident.program.jacobian_pattern().len(),
             size_of_val(resident.program.jacobian_pattern()) + resident.source.as_str().len(),
         )?;
-        let response = CertificationResponse::ResidualJacobianEvaluated {
-            schema_version: CERTIFICATION_REQUEST_SCHEMA,
-            system: resident.source.clone(),
-            program: id,
-            outcome: "approximate",
-            numeric_model: "binary64",
-            point,
-            residuals: evaluated.residuals,
-            jacobian_pattern: resident.program.jacobian_pattern().to_vec(),
-            jacobian: evaluated.jacobian,
-            context_digest: resident.context_digest,
+        let response = match layout {
+            JacobianLayout::Sparse => CertificationResponse::ResidualJacobianEvaluated {
+                schema_version: CERTIFICATION_REQUEST_SCHEMA,
+                system: resident.source.clone(),
+                program: id,
+                outcome: "approximate",
+                numeric_model: "binary64",
+                point,
+                residuals,
+                jacobian_pattern: program.jacobian_pattern().to_vec(),
+                jacobian,
+                context_digest: resident.context_digest,
+            },
+            JacobianLayout::Compressed => {
+                let coloring = program.sparse_jacobian();
+                charge(
+                    budget,
+                    coloring.column_colors.len(),
+                    size_of_val(coloring.column_colors.as_slice()),
+                )?;
+                CertificationResponse::CompressedResidualJacobianEvaluated {
+                    schema_version: CERTIFICATION_REQUEST_SCHEMA,
+                    system: resident.source.clone(),
+                    program: id,
+                    outcome: "approximate",
+                    numeric_model: "binary64",
+                    point,
+                    residuals,
+                    jacobian_pattern: program.jacobian_pattern().to_vec(),
+                    column_colors: coloring.column_colors.clone(),
+                    color_count: coloring.num_colors,
+                    jacobian,
+                    context_digest: resident.context_digest,
+                }
+            }
         };
         admit_response(&response, budget)?;
         Ok(response)

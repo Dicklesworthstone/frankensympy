@@ -559,6 +559,7 @@ Send the following to one process:
 ```json
 {"id":"register","type":"RegisterResidualSystem","payload":{"schema_version":1,"system":"system:products","residuals":["x^2+y","sin(y)","7"],"variables":["y","x"]}}
 {"id":"compile","type":"CompileResidualSystem","payload":{"schema_version":1,"system":"system:products","program":"program:products"}}
+{"id":"compressed","type":"EvaluateCompressedResidualJacobian","payload":{"schema_version":1,"program":"program:products","point":["0","2"]}}
 {"id":"forward","type":"EvaluateJacobianVectorProduct","payload":{"schema_version":1,"program":"program:products","point":["0","2"],"direction":["3","-2"]}}
 {"id":"transpose","type":"EvaluateJacobianTransposeVectorProduct","payload":{"schema_version":1,"program":"program:products","point":["0","2"],"weights":["2","-3","11"]}}
 {"id":"release","type":"ReleaseCompiledResidualSystem","payload":{"schema_version":1,"program":"program:products"}}
@@ -570,8 +571,20 @@ expected transpose product is `[-1,8]`. Directions follow variable order,
 whereas transpose weights follow the complete original residual order,
 including constant residuals.
 
+The compressed request returns `kind: "compressed_residual_jacobian_evaluated"`,
+the program's context, residual values in source order, the structural
+`jacobian_pattern`, one `column_colors` entry per declared variable, and the
+`color_count`. Its `jacobian` is a flat row-major array with `color_count`
+slots per residual. For every structural coordinate `[r,c]`, read the value
+at `r * color_count + column_colors[c]`. Coordinates outside the pattern
+are structurally zero. Columns of one color have disjoint structural rows,
+so another column can occupy that color's slot in a row where the original
+column is zero. Empty slots contain zero. The compressed rectangle is limited
+to 65,536 values. Every original residual and stored derivative is evaluated
+before the result is returned.
+
 Compilation reports the formal symbolic derivative and bytecode provenance
-claim. All three numerical evaluation operations report `outcome: "approximate"`
+claim. All four numerical evaluation operations report `outcome: "approximate"`
 and `numeric_model: "binary64"`, with no numeric-certificate evidence field.
 Finite decimal strings are rounded to binary64; fractions such as `"1/2"`,
 nonfinite values, dimension mismatches and strings longer than 512 bytes refuse.

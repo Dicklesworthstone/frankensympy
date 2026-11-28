@@ -418,6 +418,10 @@ assert system.jacobian_pattern == ((0, 0), (0, 1), (1, 1), (1, 2), (2, 2))
 residuals, entries = system.evaluate_sparse(2, 3, 4)
 # residuals: [7.0, 12.0, 63.0]; entries: [4.0, 1.0, 4.0, 3.0, 48.0]
 
+residuals, compressed = system.evaluate_compressed(2, 3, 4)
+colors = system.jacobian_column_colors
+assert [compressed[r][colors[c]] for r, c in system.jacobian_pattern] == entries
+
 product = system.jacobian_vector_product([1, -2, 0.5], 2, 3, 4)
 # [2.0, -6.5, 24.0], with one output per residual.
 transposed = system.jacobian_transpose_vector_product([2, 3, -1], 2, 3, 4)
@@ -512,8 +516,10 @@ times its number of declared source dependencies (at least one). Unused axes
 therefore do not multiply compilation work or allocate zero programs. Existing
 per-expression, depth, literal, and supported-function limits still apply. Dense
 `evaluate`, `jacobian`, and `evaluate_batch` explicitly require at most 65,536
-Jacobian positions; larger checked systems use `residuals`, `evaluate_sparse`,
-Jacobian products, or the sparse least-squares backend. Dense requests exceeding
+Jacobian positions. Larger checked systems can use `evaluate_compressed` when
+the number of residuals times `jacobian_color_count` fits the same 65,536-value
+limit. Other available paths include `residuals`, `evaluate_sparse`, Jacobian
+products, and the sparse least-squares backend. Dense requests exceeding
 that limit refuse before converting numerical inputs or spending their budget.
 
 For square systems, the analytic FrankenSciPy backend connects those checked

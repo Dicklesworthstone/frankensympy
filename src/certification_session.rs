@@ -536,6 +536,12 @@ pub enum CertificationRequest {
         program: CompiledResidualSystemId,
         point: Vec<String>,
     },
+    /// Evaluate the same checked system in row-major column-color order.
+    EvaluateCompressedResidualJacobian {
+        schema_version: u32,
+        program: CompiledResidualSystemId,
+        point: Vec<String>,
+    },
     /// Approximate J(point) times an ordered variable direction, with no dense
     /// Jacobian allocation and with all original source guards retained.
     EvaluateJacobianVectorProduct {
@@ -1104,6 +1110,7 @@ impl CertificationRequest {
             | Self::ReplayCompiledResidualSystem { schema_version, .. }
             | Self::ReplayCompiledResidualSystemFromArtifact { schema_version, .. }
             | Self::EvaluateResidualJacobian { schema_version, .. }
+            | Self::EvaluateCompressedResidualJacobian { schema_version, .. }
             | Self::EvaluateJacobianVectorProduct { schema_version, .. }
             | Self::EvaluateJacobianTransposeVectorProduct { schema_version, .. }
             | Self::SolveCompiledResidualSystem { schema_version, .. }
@@ -1442,6 +1449,22 @@ pub enum CertificationResponse {
         point: Vec<f64>,
         residuals: Vec<f64>,
         jacobian_pattern: Vec<(usize, usize)>,
+        jacobian: Vec<f64>,
+        context_digest: [u8; 32],
+    },
+    /// At each structural (row, col), the derivative is at
+    /// `jacobian[row * color_count + column_colors[col]]`.
+    CompressedResidualJacobianEvaluated {
+        schema_version: u32,
+        system: ResidualSystemId,
+        program: CompiledResidualSystemId,
+        outcome: &'static str,
+        numeric_model: &'static str,
+        point: Vec<f64>,
+        residuals: Vec<f64>,
+        jacobian_pattern: Vec<(usize, usize)>,
+        column_colors: Vec<usize>,
+        color_count: usize,
         jacobian: Vec<f64>,
         context_digest: [u8; 32],
     },
@@ -3607,8 +3630,16 @@ impl CertificationState {
                     lease,
                 )
             }
-            CertificationRequest::EvaluateResidualJacobian { program, point, .. } => {
-                self.compiled.evaluate(program, &point, budget)
+            CertificationRequest::EvaluateResidualJacobian { program, point, .. } => self
+                .compiled
+                .evaluate(program, &point, compiled::JacobianLayout::Sparse, budget),
+            CertificationRequest::EvaluateCompressedResidualJacobian { program, point, .. } => {
+                self.compiled.evaluate(
+                    program,
+                    &point,
+                    compiled::JacobianLayout::Compressed,
+                    budget,
+                )
             }
             CertificationRequest::SolveCompiledResidualSystem {
                 program,

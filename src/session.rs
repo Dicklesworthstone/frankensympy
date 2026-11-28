@@ -1244,6 +1244,7 @@ impl Session {
                     | "ReplayCompiledResidualSystem"
                     | "ReplayCompiledResidualSystemFromArtifact"
                     | "EvaluateResidualJacobian"
+                    | "EvaluateCompressedResidualJacobian"
                     | "EvaluateJacobianVectorProduct"
                     | "EvaluateJacobianTransposeVectorProduct"
                     | "SolveCompiledResidualSystem"
