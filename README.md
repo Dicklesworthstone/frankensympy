@@ -1860,6 +1860,14 @@ a product is reduced, including with zero direction or weights. A shared
 completed callback effects remain observable if a later operation fails.
 Compilation and existing dense APIs retain their original admission limits.
 
+For systems made of independent equation blocks, pass
+`linear_solver="block_qr"` to `program.solve`. The solver partitions the
+stored derivative pattern after fixing any parameters, then applies pivoted
+QR to each connected block. A 64-equation diagonal system needs 64 scalar
+factorizations and can run above the combined dense-output limit. All source
+and derivative callbacks still run in their original order. A single line
+search checks each proposed update against the complete residual vector.
+
 The same compiled graph can solve repeatedly with selected parameters fixed.
 Use an exact built-in dict whose keys are the captured typed `Symbol` or
 `Dummy` identities and whose values are finite reals:

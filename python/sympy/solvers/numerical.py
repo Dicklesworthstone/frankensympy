@@ -2,6 +2,8 @@
 
 import math
 
+from ._newton_qr import _least_squares_step
+
 from ..core import (
     Add, Basic, Eq, Float, Mul, Relational, _ExactDecimalFloat, _admitted_python_float,
     _require_symbol, diff,
@@ -105,80 +107,6 @@ def _vector(value, name, maximum):
             raise ValueError(f"nsolve {name} must be a row or column vector")
         return [value[row, column] for row in range(rows) for column in range(columns)]
     raise TypeError(f"nsolve {name} must be a built-in list, tuple, or matrix vector")
-
-
-def _least_squares_step(jacobian, residuals):
-    """Solve ``J * step = residual`` by equilibrated, pivoted Householder QR.
-
-    Row equilibration prevents independently scaled equations from disappearing;
-    column equilibration preserves small but nonzero variable sensitivities.
-    Column-pivoted QR avoids forming normal equations and their squared condition
-    number. Numerically rank-deficient systems refuse. This is approximate
-    linear algebra, with no root, rank, or conditioning certificate implied.
-    """
-    rows, columns = len(jacobian), len(jacobian[0])
-    weights = [max(abs(value), *(abs(entry) for entry in row)) or 1.0
-               for row, value in zip(jacobian, residuals)]
-    matrix = [[entry / weight for entry in row]
-              for row, weight in zip(jacobian, weights)]
-    rhs = [value / weight for value, weight in zip(residuals, weights)]
-    scales = [max(abs(row[column]) for row in matrix) for column in range(columns)]
-    if any(scale == 0.0 for scale in scales):
-        raise ValueError("nsolve Jacobian is numerically rank-deficient away from a root")
-    for row in matrix:
-        for column in range(columns):
-            row[column] /= scales[column]
-
-    permutation = list(range(columns))
-    largest_norm = max(math.hypot(*(row[column] for row in matrix))
-                       for column in range(columns))
-    rank_threshold = 8.0 * math.ulp(1.0) * max(rows, columns) * largest_norm
-    for column in range(columns):
-        norms = [math.hypot(*(matrix[row][other] for row in range(column, rows)))
-                 for other in range(column, columns)]
-        pivot = column + max(range(len(norms)), key=norms.__getitem__)
-        norm = norms[pivot - column]
-        if norm <= rank_threshold:
-            raise ValueError("nsolve Jacobian is numerically rank-deficient or ill-conditioned")
-        if pivot != column:
-            for row in matrix:
-                row[column], row[pivot] = row[pivot], row[column]
-            permutation[column], permutation[pivot] = permutation[pivot], permutation[column]
-
-        diagonal = -math.copysign(norm, matrix[column][column])
-        reflector = [matrix[column][column] - diagonal]
-        reflector.extend(matrix[row][column] for row in range(column + 1, rows))
-        reflector_norm = math.hypot(*reflector)
-        reflector = [value / reflector_norm for value in reflector]
-        for other in range(column + 1, columns):
-            projection = 2.0 * math.fsum(
-                value * matrix[column + offset][other]
-                for offset, value in enumerate(reflector)
-            )
-            for offset, value in enumerate(reflector):
-                matrix[column + offset][other] -= projection * value
-        projection = 2.0 * math.fsum(
-            value * rhs[column + offset] for offset, value in enumerate(reflector)
-        )
-        for offset, value in enumerate(reflector):
-            rhs[column + offset] -= projection * value
-        matrix[column][column] = diagonal
-        for row in range(column + 1, rows):
-            matrix[row][column] = 0.0
-
-    permuted = [0.0] * columns
-    for row in range(columns - 1, -1, -1):
-        remainder = math.fsum(matrix[row][column] * permuted[column]
-                              for column in range(row + 1, columns))
-        permuted[row] = (rhs[row] - remainder) / matrix[row][row]
-        if not math.isfinite(permuted[row]):
-            raise ValueError("nsolve linear solve left the finite real domain")
-    step = [0.0] * columns
-    for column, original in enumerate(permutation):
-        step[original] = permuted[column] / scales[original]
-    if any(not math.isfinite(value) for value in step):
-        raise ValueError("nsolve Newton step left the finite real domain")
-    return step, weights
 
 
 def _solve_system(expr, var, initial, tolerance, maxiter, budget=None):
@@ -544,7 +472,7 @@ def _iterate_system(program, values, tolerance, maxiter, budget=None):
 
 def _iterate_system_functions(values, tolerance, maxiter, *, rows, columns,
                               residuals, jacobian, trial_residuals,
-                              budget=None, charge_work=None):
+                              budget=None, charge_work=None, linear_solver=None):
     """Bounded QR iteration over already admitted numerical evaluators.
 
     ``trial_residuals`` alone decides whether a known domain refusal may
@@ -577,14 +505,16 @@ def _iterate_system_functions(values, tolerance, maxiter, *, rows, columns,
     linear_work = 0
     for _ in range(maxiter):
         # Charge the dense factorization before allocating its working copy.
-        linear_units = rows * columns * (columns + 1)
+        linear_units = (rows * columns * (columns + 1) if linear_solver is None
+                        else linear_solver.work_units)
         linear_work += linear_units
         if linear_work > _MAX_LINEAR_WORK:
             raise ValueError("nsolve system exhausted its dense linear-algebra work budget")
         charge(linear_units)
         jacobian_values = evaluate(jacobian, values)
         try:
-            step, weights = _least_squares_step(jacobian_values, result)
+            solve_step = _least_squares_step if linear_solver is None else linear_solver.step
+            step, weights = solve_step(jacobian_values, result)
         except (OverflowError, ZeroDivisionError) as error:
             raise ValueError("nsolve linear solve left the finite real domain") from error
         step_norm = max(abs(value) for value in step)

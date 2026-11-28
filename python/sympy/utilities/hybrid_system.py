@@ -437,8 +437,14 @@ class _HybridResidualSystem:
             _check_evaluation_budget(budget)
             return result
 
-    def solve(self, initial, *, parameters=None, tol=1e-12, maxiter=200, budget=None, session=None):
+    def solve(self, initial, *, parameters=None, tol=1e-12, maxiter=200,
+              linear_solver="dense", budget=None, session=None):
         """Return an approximate column Matrix using bounded pivoted-QR Newton.
+
+        With linear_solver="block_qr", partition the sparse pattern on unknown
+        coordinates and solve each connected block with pivoted QR. This admits
+        systems above the combined dense-output limit. Residuals, parameter
+        derivatives, callback order and line search remain global.
 
         The explicit Jacobian is a caller assertion, never verified derivative
         evidence. Square and overdetermined systems use the same scaling, rank,
@@ -469,9 +475,15 @@ class _HybridResidualSystem:
         """
         from ..core import Float
         from ..matrices import Matrix
-        from ..solvers.numerical import _iterate_system_functions, _newton_options
+        from ..solvers._newton_qr import BlockQR
+        from ..solvers.numerical import (
+            _MAX_JACOBIAN_ENTRIES, _iterate_system_functions, _newton_options,
+        )
 
-        _require_dense_shape(self._rows, self._columns)
+        if type(linear_solver) is not str or linear_solver not in ("dense", "block_qr"):
+            raise ValueError("hybrid linear_solver must be dense or block_qr")
+        if linear_solver == "dense":
+            _require_dense_shape(self._rows, self._columns)
         _check_evaluation_budget(budget)
         with _evaluation_session(session) as active, _evaluation_budget(budget) as budget:
             tolerance = _newton_options(tol, maxiter)
@@ -482,6 +494,11 @@ class _HybridResidualSystem:
             if self._rows < columns:
                 raise ValueError("hybrid solve needs at least as many equations as variables")
             values = _initial_point(initial, columns)
+            solver = None
+            if linear_solver == "block_qr":
+                units = self._rows + self._columns + len(self._jacobian_pattern)
+                _system_work(budget, active, 4 * units)
+                solver = BlockQR(self._rows, unknowns, self._jacobian_pattern, _MAX_JACOBIAN_ENTRIES)
 
             def source_point(point):
                 if fixed is None:
@@ -496,6 +513,8 @@ class _HybridResidualSystem:
                 return self._residual_program._evaluate(source_point(point), budget, active)
 
             def jacobian(point, *, budget=None):
+                if solver is not None:
+                    return self._program._evaluate(source_point(point), budget, active)[1]
                 complete = self._evaluate_dense(source_point(point), budget, active)[1]
                 if fixed is None:
                     return complete
@@ -516,7 +535,7 @@ class _HybridResidualSystem:
             root = _iterate_system_functions(
                 values, tolerance, maxiter, rows=self._rows, columns=columns,
                 residuals=residuals, jacobian=jacobian, trial_residuals=trial_residuals,
-                budget=budget, charge_work=charge_work,
+                budget=budget, charge_work=charge_work, linear_solver=solver,
             )
             _session_ready(active)
             _check_evaluation_budget(budget)
@@ -575,7 +594,8 @@ def compile_hybrid_residual_system(residuals, args, *, jacobian, callbacks):
     Exact sparse Jacobian matrices are captured in row-major stored-coordinate
     order. Their implicit zeros require no source traversal or graph actions.
     Up to 64 variables and 256 residuals are admitted. Dense evaluation and
-    solves require at most 4096 combined dense outputs. Sparse evaluation
+    dense solves require at most 4096 combined dense outputs. Block QR solves
+    use the stored pattern and admit at most 4096 entries per connected block. Sparse evaluation
     and products admit larger shapes within the 4096 stored output/action and
     65536 native instruction caps. Results carry explicit approximate/user
     provenance. This API exposes no checked native system, derivative proof,
