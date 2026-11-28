@@ -35,7 +35,7 @@ def _decode(witness):
     return data
 
 
-def _record(parent, refined, parent_bytes, refined_bytes, consumers):
+def _record(parent, refined, parent_bytes, refined_bytes, consumers, budget, *, include_errors=True):
     parent_domain = _exact(parent.domain)
     refined_domain = _exact(refined.domain)
     enclosure = _exact(refined.root_enclosure)
@@ -48,16 +48,22 @@ def _record(parent, refined, parent_bytes, refined_bytes, consumers):
         for value, (lo, hi) in zip(candidate["root"], parent_domain, strict=True):
             if not lo <= Fraction.from_float(value) <= hi:
                 raise ValueError("backend proposal lies outside the box with the unique root")
-    return {"claim": parent.claim, "domain": _wire(parent_domain), "max_width": str(MAX_WIDTH),
+    record = {"claim": parent.claim, "domain": _wire(parent_domain), "max_width": str(MAX_WIDTH),
             "refined_domain": _wire(refined_domain), "root_enclosure": _wire(enclosure),
             "parent_witness": _witness(parent_bytes), "refined_witness": _witness(refined_bytes)}
+    if include_errors:
+        record["candidate_absolute_error_bounds"] = {
+            name: _wire(refined.coordinate_error_bounds(candidate["root"], budget=budget))
+            for name, candidate in consumers.items()
+        }
+    return record
 
 
 def certify_local_root(program, consumers, precision, budget):
     parent = program.certify_root_box(LOCAL_DOMAIN, precision=precision, budget=budget)
     parent_bytes = parent.to_bytes(budget=budget)
     refined = program.refine_root_certificate(parent_bytes, max_width=MAX_WIDTH, budget=budget)
-    return _record(parent, refined, parent_bytes, refined.to_bytes(budget=budget), consumers)
+    return _record(parent, refined, parent_bytes, refined.to_bytes(budget=budget), consumers, budget)
 
 
 def replay_local_root(program, submitted, consumers, budget):
@@ -67,4 +73,5 @@ def replay_local_root(program, submitted, consumers, budget):
     refined_bytes = _decode(submitted["refined_witness"])
     parent = program.replay_root_certificate(parent_bytes, budget=budget)
     refined = program.replay_root_certificate(refined_bytes, budget=budget)
-    return _record(parent, refined, parent_bytes, refined_bytes, consumers)
+    return _record(parent, refined, parent_bytes, refined_bytes, consumers, budget,
+                   include_errors="candidate_absolute_error_bounds" in submitted)

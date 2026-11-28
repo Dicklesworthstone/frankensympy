@@ -85,7 +85,7 @@ class CampaignWitnessReplay(unittest.TestCase):
 
     def test_replayed_root_witness_cannot_be_substituted_or_relabeled(self):
         from fractions import Fraction
-        for name in ("swapped", "rehashed", "bounds"):
+        for name in ("swapped", "rehashed", "bounds", "candidate_error"):
             with self.subTest(name=name):
                 case = copy.deepcopy(self.numeric)
                 root = case["local_root"]
@@ -95,6 +95,8 @@ class CampaignWitnessReplay(unittest.TestCase):
                     raw = base64.b64decode(root["refined_witness"]["base64"])[:-2]
                     root["refined_witness"] = {"base64": base64.b64encode(raw).decode(),
                                                "sha256": hashlib.sha256(raw).hexdigest()}
+                elif name == "candidate_error":
+                    root["candidate_absolute_error_bounds"]["frankennumpy"][0] = ["0", "0"]
                 else:
                     root["root_enclosure"][0] = ["0", "0"]
                 with self.assertRaises(ValueError):
@@ -102,8 +104,21 @@ class CampaignWitnessReplay(unittest.TestCase):
 
         # The local claim bounds one real root much tighter than either approximate iterate.
         root = self.numeric["local_root"]
-        for lo, hi in root["root_enclosure"]:
+        # Independent scalar reduction y=3-exp(x/2): rational bisection of
+        # x+sin(3-exp(x/2))-6/5 with outward Taylor bounds gives these intervals.
+        reference = (("0.24442945141442511397816063160103", "0.24442945141442511397816063160105"),
+                     ("1.87000328492447673919716391583763", "1.87000328492447673919716391583764"))
+        for (lo, hi), (a, b) in zip(root["root_enclosure"], reference, strict=True):
             self.assertLessEqual(Fraction(hi) - Fraction(lo), Fraction(1, 10**20))
+            self.assertLessEqual(Fraction(lo), Fraction(b))
+            self.assertLessEqual(Fraction(a), Fraction(hi))
+        for backend, errors in root["candidate_absolute_error_bounds"].items():
+            point = self.numeric["consumers"][backend]["root"]
+            for q, (lo, hi), (lower, upper) in zip(point, root["root_enclosure"], errors, strict=True):
+                q = Fraction.from_float(q)
+                lo, hi = Fraction(lo), Fraction(hi)
+                self.assertEqual(Fraction(lower), max(0, lo-q, q-hi))
+                self.assertEqual(Fraction(upper), max(abs(lo-q), abs(hi-q)))
         self.assertEqual(root["domain"], [["6/25", "1/4"], ["93/50", "47/25"]])
 
     def test_earlier_corpus_without_a_root_witness_replays_its_original_claims(self):

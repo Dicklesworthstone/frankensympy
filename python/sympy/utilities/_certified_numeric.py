@@ -189,6 +189,31 @@ class RootBoxReceipt(_Receipt):
     def root_enclosure(self):
         return _bounds(self._receipt.root_enclosure)
 
+    def coordinate_error_bounds(self, point, *, budget=None):
+        """Bound the absolute error of each coordinate against this certified root.
+
+        Return exact (lower, upper) fractions in the receipt's variable order.
+        A built-in finite float denotes its exact binary64 value. Integers,
+        rationals and fractions retain their exact meaning. The point can lie
+        outside the certified box; the bounds refer to the unique root inside it.
+        """
+        _check_evaluation_budget(budget)
+        enclosure = self.root_enclosure
+        coordinates = _sequence(point, len(enclosure), "candidate point")
+        errors = []
+        for coordinate, (left, right) in zip(coordinates, enclosure, strict=True):
+            if type(coordinate) is float:
+                if not math.isfinite(coordinate):
+                    raise ValueError("candidate coordinate must be finite")
+                coordinate = Fraction.from_float(coordinate)
+            q = _rational(coordinate, budget)
+            lo, hi = _rational(left, budget), _rational(right, budget)
+            _charge_exact_work(budget, lo, hi, q, operations=8)
+            a, b = lo - q, hi - q
+            errors.append((max(Fraction(0), a, -b), max(abs(a), abs(b))))
+        _check_evaluation_budget(budget)
+        return tuple(errors)
+
     @property
     def contraction_norm(self):
         """The infinity norm, or the infinity norm scaled by the unknown box radii."""
