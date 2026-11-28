@@ -209,6 +209,12 @@ class HankelTransform(Transform):
     def __new__(cls, f: Any, r: Any, k: Any, nu: Any, **kwargs: Any) -> Any:
         return super().__new__(cls, f, r, k, nu)
 
+    @property
+    def free_symbols(self):
+        function, variable, frequency, order = self.args
+        return ((function.free_symbols - {variable}) | frequency.free_symbols
+                | order.free_symbols)
+
     def doit(self, **hints: Any) -> Any:
         f, r, k, nu = self.args
         return hankel_transform(f, r, k, nu, **hints)
@@ -219,6 +225,12 @@ class InverseHankelTransform(Transform):
 
     def __new__(cls, F: Any, k: Any, r: Any, nu: Any, **kwargs: Any) -> Any:
         return super().__new__(cls, F, k, r, nu)
+
+    @property
+    def free_symbols(self):
+        function, variable, frequency, order = self.args
+        return ((function.free_symbols - {variable}) | frequency.free_symbols
+                | order.free_symbols)
 
     def doit(self, **hints: Any) -> Any:
         F, k, r, nu = self.args
@@ -972,44 +984,109 @@ def inverse_cosine_transform(F: Any, k: Any, t: Any, noconds: bool = True, **kwa
     return _half_line_transform(F, k, t, noconds, kwargs, sine=False, inverse=True)
 
 
-def hankel_transform(f: Any, r: Any, k: Any, nu: Any, noconds: bool = True, **kwargs: Any) -> Any:
-    """Compute the Hankel transform: int_0^oo f(r) J_nu(k*r) r dr."""
-    from .. import integrate
-    from ..functions.special.bessel import besselj
-    from ..simplify import simplify
+def _radial_hankel_transform(expression, variable, frequency, order, noconds, options, *, inverse):
+    """Retained-source boundary for exact polynomial radial Gaussians."""
+    from fractions import Fraction
 
-    f = sympify(f)
-    r = Symbol(str(r)) if not isinstance(r, Symbol) else r
-    k = Symbol(str(k)) if not isinstance(k, Symbol) else k
-    nu = sympify(nu)
+    from ..core import Float
+    from ..logic.boolalg import true
 
+    _mellin_original_implementations()
+    simplify_result = options.pop("simplify", True)
+    needeval = options.pop("needeval", False)
+    if (type(noconds) is not bool or type(simplify_result) is not bool
+            or type(needeval) is not bool):
+        raise TypeError("Hankel transform hints must be exact bools")
+    if options:
+        raise TypeError("unsupported Hankel transform options")
+
+    def scalar(value):
+        if type(value) is int:
+            if value.bit_length() > 4096:
+                raise ValueError("Hankel scalar exceeds 4096 bits")
+            return Integer(value)
+        if type(value) is Fraction:
+            if max(abs(value.numerator).bit_length(), value.denominator.bit_length()) > 4096:
+                raise ValueError("Hankel scalar exceeds 4096 bits")
+            return Rational(value.numerator, value.denominator)
+        if type(value) is float:
+            return Float(value)
+        if not any(base is Basic for base in type.__dict__["__mro__"].__get__(type(value))):
+            raise TypeError("Hankel transforms require exact built-in symbolic sources")
+        return value
+
+    expression, order = scalar(expression), scalar(order)
+    variable, frequency = _require_symbol(variable), _require_symbol(frequency)
+    snapshot = _FourierSource(expression, variable, frequency, order)
+    transform_type = InverseHankelTransform if inverse else HankelTransform
+
+    def unchanged():
+        _mellin_original_implementations()
+        if _HANKEL_NATIVE_TRANSFORM is None:
+            raise NotImplementedError("the native Hankel transform catalog is unavailable")
+        if getattr(_native, "hankel_transform_native", None) is not _HANKEL_NATIVE_TRANSFORM:
+            raise NotImplementedError("Hankel transforms require the original native interface")
+        for owner, record, mro in _HANKEL_OWNERS:
+            current = _MELLIN_MRO.__get__(owner)
+            if (not _owner_matches(owner, record) or len(current) != len(mro)
+                    or any(a is not b for a, b in zip(current, mro))):
+                raise NotImplementedError("Hankel transforms require original built-in classes")
+        snapshot.unchanged()
+
+    def unevaluated():
+        unchanged()
+        if needeval:
+            raise IntegralTransformError(transform_type.__name__, expression, "needeval")
+        result = transform_type(expression, variable, frequency, order)
+        unchanged()
+        return result
+
+    unchanged()
+    if any(type(node) is Float for node, *_ in snapshot.slots):
+        return unevaluated()
     try:
-        res = integrate(f * besselj(nu, k * r) * r, (r, 0, oo))
-        if res is not None and not _has_integral(res):
-            return simplify(res) if noconds else (simplify(res), True)
-    except Exception:
-        pass
-    return HankelTransform(f, r, k, nu) if noconds else (HankelTransform(f, r, k, nu), True)
+        value = _HANKEL_NATIVE_TRANSFORM(
+            _native_expr(expression), _symbol_binding(variable), _symbol_binding(frequency),
+            _native_expr(order), snapshot.records(),
+        )
+    except NotImplementedError:
+        return unevaluated()
+    unchanged()
+    # Native coefficient collection already normalizes the entire supported
+    # formula exactly. The simplify hint does not require a second general
+    # simplification pass, nor a reset of the transform's native work ledger.
+    result = _lift_native_result(value, expression, variable, frequency, order)
+    unchanged()
+    return result if noconds else (result, true)
+
+
+def hankel_transform(f: Any, r: Any, k: Any, nu: Any, noconds: bool = True, **kwargs: Any) -> Any:
+    """Compute integral_0^oo f(r)*J_nu(k*r)*r dr.
+
+    The exact native catalog admits finite rational sums and products that
+    expand into r**(nu+2*m)*exp(-a*r**2), for positive rational a and integer
+    0 <= nu,m <= 16. An independent coefficient checker re-reads the original
+    source and verifies repeated parameter differentiation of the base
+    Gaussian identity (DLMF 10.22.51). The resulting functions are entire in
+    k. With noconds=False the result is (value, true); unsupported sources
+    remain bare HankelTransform objects, or raise IntegralTransformError
+    with needeval=True. Undefined sources and operational failures propagate.
+
+    Original source owners, held arguments and typed symbols are retained.
+    This bounded direct integral catalog is not a portable certificate or a
+    general Hankel transform compatibility claim.
+    """
+    return _radial_hankel_transform(f, r, k, nu, noconds, kwargs, inverse=False)
 
 
 def inverse_hankel_transform(F: Any, k: Any, r: Any, nu: Any, noconds: bool = True, **kwargs: Any) -> Any:
-    """Compute the inverse Hankel transform: int_0^oo F(k) J_nu(k*r) k dk."""
-    from .. import integrate
-    from ..functions.special.bessel import besselj
-    from ..simplify import simplify
+    """Compute integral_0^oo F(k)*J_nu(k*r)*k dk.
 
-    F = sympify(F)
-    k = Symbol(str(k)) if not isinstance(k, Symbol) else k
-    r = Symbol(str(r)) if not isinstance(r, Symbol) else r
-    nu = sympify(nu)
-
-    try:
-        res = integrate(F * besselj(nu, k * r) * k, (k, 0, oo))
-        if res is not None and not _has_integral(res):
-            return simplify(res) if noconds else (simplify(res), True)
-    except Exception:
-        pass
-    return InverseHankelTransform(F, k, r, nu) if noconds else (InverseHankelTransform(F, k, r, nu), True)
+    The inverse uses the forward transform's same angular kernel, exact
+    radial Gaussian polynomial catalog, source checks and conditions.
+    Both directions compose exactly on this admitted family.
+    """
+    return _radial_hankel_transform(F, k, r, nu, noconds, kwargs, inverse=True)
 
 
 from ..core import Add, AssocOp, Atom, AtomicExpr, Float, Half, Mul, NegativeOne, Number, One, Zero
@@ -1043,6 +1120,13 @@ _MELLIN_NATIVE_API = tuple(
     )
 )
 _MELLIN_NATIVE_TRANSFORM = _native.mellin_transform_native
+# A missing optional native entry point must not break unrelated imports.
+# Once present, the exact extension callable is pinned across every request.
+_HANKEL_NATIVE_TRANSFORM = getattr(_native, "hankel_transform_native", None)
+_HANKEL_OWNERS = tuple(
+    (owner, _owner_record(owner), _MELLIN_MRO.__get__(owner))
+    for owner in (HankelTransform, InverseHankelTransform)
+)
 
 
 def _mellin_original_implementations():

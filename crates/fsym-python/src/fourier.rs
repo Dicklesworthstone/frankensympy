@@ -6,7 +6,7 @@ use crate::to_value_error;
 use fsym_budget::BudgetMeter;
 use fsym_calculus::fourier::{
     FourierDirection, FourierError, HalfLineKernel, metered_fourier_transform_l1,
-    metered_half_line_transform, metered_inverse_fourier_transform_l1,
+    metered_half_line_transform, metered_hankel_transform, metered_inverse_fourier_transform_l1,
 };
 use fsym_core::Expr;
 use fsym_runtime::{Budget, BudgetLimits, Dimension};
@@ -361,4 +361,65 @@ pub fn half_line_transform_native(
         },
         result.requires_real_frequency,
     ))
+}
+
+/// Both Hankel directions integrate against the same angular Bessel kernel.
+#[pyfunction]
+#[pyo3(signature = (source, variable, frequency, order, retained=None))]
+pub fn hankel_transform_native(
+    source: &PyExpr,
+    variable: &PySymbolBinding,
+    frequency: &PySymbolBinding,
+    order: &PyExpr,
+    retained: Option<&Bound<'_, PyList>>,
+) -> PyResult<PyExpr> {
+    let names = variable.name.len().saturating_add(frequency.name.len());
+    if names > 65_536 {
+        return Err(PyValueError::new_err(
+            "Hankel variable names exceed their bound",
+        ));
+    }
+    let mut limits = BudgetLimits::uniform(128 * 1024 * 1024, 0);
+    limits.dimensions[Dimension::ComputeSteps.index()] = 20_000_000;
+    let mut budget = Budget::new(limits);
+    budget
+        .try_charge_batch(&[
+            (Dimension::ComputeSteps, names.max(1) as u64),
+            (Dimension::MemoryBytes, (names + 256) as u64),
+            (Dimension::AllocationCount, 2),
+        ])
+        .map_err(to_value_error)?;
+    if let Some(retained) = retained {
+        check_retained(retained, &mut budget)?;
+    }
+    // Never ask Python for an integer conversion or infer an order from a
+    // printed name. Its immutable exact atom determines this bounded lane.
+    let Expr::Integer(order) = &order.inner else {
+        return Err(PyNotImplementedError::new_err(
+            "Hankel order must be an exact integer from zero through sixteen",
+        ));
+    };
+    if order.bits() > 4096 {
+        return Err(PyValueError::new_err("Hankel order exceeds 4096 bits"));
+    }
+    charge_steps(&mut budget, order.bits().div_ceil(64).max(1))?;
+    let order = order.to_u64().filter(|value| *value <= 16).ok_or_else(|| {
+        PyNotImplementedError::new_err(
+            "Hankel order must be an exact integer from zero through sixteen",
+        )
+    })? as u32;
+    let variable = variable.to_symbol();
+    let frequency = frequency.to_symbol();
+    let result = metered_hankel_transform(&source.inner, &variable, &frequency, order, &mut budget)
+        .map_err(|error| match error {
+            FourierError::Unsupported(reason) => PyNotImplementedError::new_err(reason),
+            error => to_value_error(error),
+        })?;
+    if result.order != order {
+        return Err(PyValueError::new_err("Hankel result has the wrong order"));
+    }
+    budget.checkpoint().map_err(to_value_error)?;
+    Ok(PyExpr {
+        inner: result.value,
+    })
 }

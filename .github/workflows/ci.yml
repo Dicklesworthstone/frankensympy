@@ -282,7 +282,9 @@ jobs:
       - name: Checked recursive polynomial pseudo-division
         run: cargo test --locked -p fsym-polys --test pseudo_division -j1
       - name: Normalized half-line transform identities
-        run: cargo test --locked -p fsym-calculus --test half_line_transforms -j1
+        run: |
+          cargo test --locked -p fsym-calculus --test half_line_transforms --test hankel_transforms -j1
+          cargo test --locked -p fsym-calculus --lib fourier::hankel::tests -j1
       - name: Certified global optimization and portable native receipts
         run: |
           cargo test --locked -p fsym-core --test box_optimization --test box_optimization_transport --test box_optimization_monotonicity -j1
@@ -477,6 +479,7 @@ jobs:
               "python/tests/test_hermitian_definiteness.py",
               "python/tests/test_affine_linear_systems.py",
               "python/tests/test_half_line_transforms.py",
+              "python/tests/test_hankel_transforms.py",
               "python/tests/test_fourier_transforms.py",
               "python/tests/test_inverse_fourier_transforms.py",
           ]))
