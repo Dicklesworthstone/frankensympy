@@ -98,13 +98,11 @@ import sys
 import sympy as sp
 import fsym_python
 from tools.campaign.constitutive_case import run_constitutive_case
+from tools.campaign.replay import campaign_axes
 
 results = []
 
-x0 = sp.Symbol("x0", positive=True, real=True)
-x1 = sp.Symbol("x1", real=True)
-x2 = sp.Symbol("x2", real=True)
-x3 = sp.Symbol("x3", positive=True, real=True)
+x0, x1, x2, x3 = campaign_axes(sp)
 results.append(run_constitutive_case(sp, (x0, x1, x2, x3)))
 
 # Case 2: Compiled evaluations, both numerical consumers and exact enclosures
@@ -747,6 +745,11 @@ def main():
     (BUNDLE_DIR / "hero_corpus_execution.json").write_text(
         json.dumps(hero_corpus, indent=2), encoding="utf-8"
     )
+
+    # The receiver reads the serialized witnesses in a third, independent process.
+    run_cmd([sys.executable, str(ROOT / "tools/campaign/replay.py"),
+             str(BUNDLE_DIR / "hero_corpus_execution.json")],
+            extra_env={"PYTHONPATH": str(ROOT / "python"), "PYTHONHASHSEED": "2"})
 
     properties = []
 

@@ -12,8 +12,15 @@ case "$MODE" in
     echo "=== Executing Certified Jacobian Pipeline Campaign ($MODE) ==="
     "$PYTHON_BIN" "$SCRIPT_DIR/harness.py"
     ;;
+  replay)
+    if [[ $# -ne 2 ]]; then
+      echo "usage: $0 replay <run_manifest.json|hero_corpus_execution.json>" >&2
+      exit 2
+    fi
+    PYTHONPATH="$ROOT/python${PYTHONPATH:+:$PYTHONPATH}" exec "$PYTHON_BIN" "$SCRIPT_DIR/replay.py" "$2"
+    ;;
   *)
-    echo "usage: $0 [all|run|hero-v1|jacobian-v1]" >&2
+    echo "usage: $0 [all|run|hero-v1|jacobian-v1|replay FILE]" >&2
     exit 2
     ;;
 esac

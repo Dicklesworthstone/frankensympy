@@ -20,15 +20,21 @@ def _bounds(intervals):
     return [[str(Fraction(lo.p, lo.q)), str(Fraction(hi.p, hi.q))] for lo, hi in intervals]
 
 
+def campaign_budget(sp):
+    return sp.EvaluationBudget(max_steps=1 << 32, max_memory_bytes=1 << 32,
+                               max_allocations=1 << 26)
+
+
 def run_numeric_case(sp, x, y):
     sources = build_system(sp, x, y)
     axes = (x, y)
-    # Share a finite native work allowance through compilation, replay, both
-    # proposals and all original-source checks, including rejected trials.
-    budget = sp.EvaluationBudget(max_steps=1 << 32, max_memory_bytes=1 << 32,
-                                 max_allocations=1 << 26)
-    program_bytes = sp.compile_residual_system(sources, axes, budget=budget).to_bytes(budget=budget)
-    # Replay the proof-carrying bytes against the original source and typed axes.
+    budget = campaign_budget(sp)
+    data = sp.compile_residual_system(sources, axes, budget=budget).to_bytes(budget=budget)
+    return observe_numeric_program(sp, sources, axes, data, budget)
+
+
+def observe_numeric_program(sp, sources, axes, program_bytes, budget):
+    """Replay a candidate against receiver-owned source before numerical observations."""
     program = sp.load_residual_system(program_bytes, residuals=sources, args=axes, budget=budget)
     point = [1, 1]
     values, jacobian = program.evaluate(*point, budget=budget)

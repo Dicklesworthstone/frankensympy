@@ -43,6 +43,11 @@ def validate_constitutive_case(case):
                                                   math.exp(c), 3*d*d, d+2, a), "sparse partial")
 
 
+def builtin_residuals(sp, axes):
+    x0, x1, x2, x3 = axes
+    return {0: x0**2 + sp.sin(x1) - 1, 2: sp.exp(x2) + x3**3 - 4}
+
+
 def run_constitutive_case(sp, axes):
     from sympy.core import diff_with_receipt, replay_diff_receipt, supervised_callback_session
 
@@ -65,10 +70,11 @@ def run_constitutive_case(sp, axes):
 
     held = sp.Add(x0, x0, evaluate=False)
     opaque = CustomKappa(x0, evaluate=False)
+    closed = builtin_residuals(sp, axes)
     sources = [
-        x0**2 + sp.sin(x1) - 1,
+        closed[0],
         sp.Add(x1*x2, -sp.cos(x2), opaque, evaluate=False),
-        sp.exp(x2) + x3**3 - 4,
+        closed[2],
         sp.Add(x0*x3, -2, held, evaluate=False),
     ]
     mutable = sp.SparseMatrix(sources)

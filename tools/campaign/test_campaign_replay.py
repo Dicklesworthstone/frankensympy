@@ -1,0 +1,87 @@
+"""Exercise independent native replay of submitted numerical and derivative witnesses."""
+
+import base64
+import copy
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+if __package__:
+    from . import constitutive_case as mixed
+    from . import numeric_case as numeric
+    from . import replay
+else:
+    import constitutive_case as mixed
+    import numeric_case as numeric
+    import replay
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class ReplayInput(unittest.TestCase):
+    def test_duplicate_members_rejected_at_any_depth(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "corpus.json"
+            path.write_text('{"cases":[{"case_id":"a","case_id":"b"}]}')
+            with self.assertRaisesRegex(ValueError, "duplicate JSON"):
+                replay.read_document(path)
+
+
+class CampaignWitnessReplay(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import sympy as sp
+        cls.sp = sp
+        cls.axes = replay.campaign_axes(sp)
+        cls.mixed = mixed.run_constitutive_case(sp, cls.axes)
+        cls.numeric = numeric.run_numeric_case(sp, *cls.axes[:2])
+
+    def test_submitted_corpus_replays_in_another_process(self):
+        with tempfile.TemporaryDirectory() as folder:
+            artifact = Path(folder) / "corpus.json"
+            artifact.write_text(json.dumps({"cases": [self.mixed, self.numeric]}))
+            env = dict(os.environ, PYTHON_BIN=sys.executable, PYTHONHASHSEED="7")
+            run = subprocess.run(["bash", str(ROOT / "tools/campaign/run.sh"), "replay", str(artifact)],
+                                 cwd=folder, env=env, capture_output=True, text=True, check=False)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertIn("Replayed 8 source-bound partials", run.stdout)
+
+    def test_valid_same_axis_proof_from_other_row(self):
+        case = copy.deepcopy(self.mixed)
+        proofs = case["builtin_derivative_receipts"]
+        proofs[0]["receipt"] = proofs[4]["receipt"]
+        mixed.validate_constitutive_case(case)
+        with self.assertRaisesRegex(ValueError, "source-bound replay"):
+            replay.replay_constitutive(self.sp, case, self.axes)
+
+    def test_valid_program_for_another_system_with_matching_transport_digest(self):
+        case = copy.deepcopy(self.numeric)
+        x, y = self.axes[:2]
+        other = self.sp.compile_residual_system((x + y, x - y), (x, y)).to_bytes()
+        case["program_base64"] = base64.b64encode(other).decode()
+        case["program_sha256"] = hashlib.sha256(other).hexdigest()
+        numeric.validate_numeric_case(case)
+        with self.assertRaises(ValueError):
+            replay.replay_numeric(self.sp, case, (x, y))
+
+    def test_false_exact_zero_residual_and_fabricated_whole_box(self):
+        for field in ("consumers", "box_enclosure"):
+            with self.subTest(field=field):
+                case = copy.deepcopy(self.numeric)
+                if field == "consumers":
+                    case[field]["frankennumpy"]["residual_bounds"] = [["0", "0"], ["0", "0"]]
+                else:
+                    case[field]["residual_bounds"] = [["-100", "100"], ["-100", "100"]]
+                numeric.validate_numeric_case(case)
+                with self.assertRaisesRegex(ValueError, "differs on replay: " + field):
+                    replay.replay_numeric(self.sp, case, self.axes[:2])
+
+
+if __name__ == "__main__":
+    unittest.main()
