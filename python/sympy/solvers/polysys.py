@@ -276,19 +276,27 @@ def solve_triangulated(polys, *gens, **args):
     return solve_triangular(polys, gens, args)
 
 
-def _solve_source_system(seq, *gens):
-    """Generate finite solve candidates without erasing original source admission.
+def _solve_source_system(seq, *gens, allow_families=False):
+    """Generate solve candidates without erasing original source admission.
 
-    The public solve request owns the original-domain filter and check=False
-    policy. This private route admits every held exact source before clearing
-    its denominator; it never extends solve_poly_system's polynomial contract.
+    Rational original sources keep the finite numerator-candidate lane owned
+    by solve's original-domain filter and check=False policy. Underdetermined
+    polynomial collections can additionally request complete checked graph
+    families in the supported public parameterization. No failed dispatch
+    restarts another solver, and solve_poly_system keeps its finite contract.
     """
     source_denominators = [False]
     wrapped_eqs, syms = _polynomial_system_inputs(
         seq, gens, source_denominators=source_denominators,
     )
     # Classify only after the complete original collection has been admitted.
-    # Polynomial inputs retain their existing native path and budget envelope.
+    # In particular, a reciprocal hidden inside an Eq, zero product or zeroth
+    # power cannot enter the polynomial-family lane and lose its source guard.
+    if (allow_families and not source_denominators[0]
+            and 0 < len(wrapped_eqs) < len(syms)):
+        from ._solve_families import solve_polynomial_families
+
+        return solve_polynomial_families(wrapped_eqs, syms, seq)
     return _checked_polynomial_solutions(
         wrapped_eqs, syms, allow_families=False,
         source_candidates=source_denominators[0],

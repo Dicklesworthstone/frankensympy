@@ -589,8 +589,8 @@ class _AffineEquationSource:
                 raise _LinearSourceDomainUnsupported(
                     "linear equation original denominator requires a domain proof"
                 )
-            if scalar == 0 and not columns and power < 0:
-                raise ValueError("linear equation contains an undefined original denominator")
+            if scalar == 0 and not columns and power <= 0:
+                raise ValueError("linear equation contains an undefined original power")
             if power == 0:
                 return self.constant(Fraction(1))
             if power == 1:

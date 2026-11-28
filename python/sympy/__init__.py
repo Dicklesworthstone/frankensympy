@@ -498,6 +498,7 @@ def _solve(expression, symbols, flags, source_check):
 
     if isinstance(expression, (list, tuple)):
         from .solvers.polysys import _solve_source_system
+        from .solvers._solve_families import _SolveFamilyRows
         from .solvers.solvers import linsolve as _linsolve
         from .solvers._sparse_linear import _LinearSourceDomainUnsupported
 
@@ -560,12 +561,21 @@ def _solve(expression, symbols, flags, source_check):
         # Generate polynomial or rational numerator candidates from the source.
         # Only an established no-solution result is empty. Unsupported
         # systems and faults must remain visible to the caller.
-        sols = _solve_source_system(expression, *var_list)
+        sols = _solve_source_system(expression, *var_list, allow_families=True)
+        family_rows = sols if type(sols) is _SolveFamilyRows else None
         if assumption_snapshots is not None:
             sols = _filter_solve_system_assumptions(
                 sols or [], var_list, assumption_snapshots,
             )
             sols = source_check.filter(sols, var_list)
+
+        if family_rows is not None:
+            return family_rows.finish(
+                sols or [], var_list, as_dict=dict_flag, as_set=set_flag,
+                ordered_symbols=bool(symbols) and not (
+                    len(symbols) == 1 and symbols[0] is None
+                ),
+            )
 
         if not sols:
             return (var_list, set()) if set_flag else []

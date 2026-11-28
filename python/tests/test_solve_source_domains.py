@@ -91,11 +91,14 @@ class SolveOriginalSourceDomainTests(unittest.TestCase):
             (source, [(s.Integer(0), y), (s.Integer(1), y)], [(1, y)]),
         ):
             with self.subTest(system=system):
-                def candidates(equations, *variables):
+                def candidates(equations, *variables, **options):
                     self.assertIs(equations[0], source)
                     self.assertEqual(variables, (x, y))
                     if isinstance(system, list):
                         self.assertIs(equations, system)
+                        self.assertEqual(options, {"allow_families": True})
+                    else:
+                        self.assertEqual(options, {})
                     return rows
 
                 with patch.object(module, "_solve_source_system", side_effect=candidates) as dispatched:

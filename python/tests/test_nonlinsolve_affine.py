@@ -105,18 +105,22 @@ def test_undefined_originals_are_rejected_before_affine_or_nonlinear_dispatch(po
         with pytest.raises((ValueError, NotImplementedError)):
             s.nonlinsolve([first, hidden], x, y)
     inverse = s.Pow(x, -1, evaluate=False)
-    with pytest.raises((ValueError, NotImplementedError)):
-        s.nonlinsolve([s.Eq(inverse, inverse, evaluate=False), x - 1], x)
+    equality = s.Eq(inverse, inverse, evaluate=False)
+    assert s.nonlinsolve([equality, x - 1], x) == s.FiniteSet((1,))
+    assert s.nonlinsolve([equality, x], x) == s.EmptySet()
 
 
 def test_nonlinear_dispatch_retains_complete_finite_results_and_explicit_refusals():
     x, y = s.symbols("affine_fallback_x affine_fallback_y")
     assert s.nonlinsolve([x*x - 4, y*y - 9], x, y) == s.FiniteSet((-2, -3), (-2, 3), (2, -3), (2, 3))
     assert s.nonlinsolve([x*x - 4, x - 1], x) == s.EmptySet()
+    assert s.nonlinsolve([x*y], x, y) == s.FiniteSet((0, y), (x, 0))
+    algebraic = s.nonlinsolve([x**5 - x + 1, y - x], x, y)
+    assert len(algebraic) == 5
+    assert all(first == second for first, second in algebraic)
+    assert sorted(first.index for first, _ in algebraic) == list(range(5))
     with pytest.raises(NotImplementedError):
-        s.nonlinsolve([x*y], x, y)
-    with pytest.raises((ValueError, NotImplementedError)):
-        s.nonlinsolve([x**5 - x + 1, y - x], x, y)
+        s.nonlinsolve([x*(x*x + y*y - 1)], x, y)
 
 
 def test_native_bridge_returns_exact_rows_only_after_admitting_every_original():

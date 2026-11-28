@@ -439,6 +439,7 @@ jobs:
               "python/tests/test_recursive_polynomial_division.py",
               "python/tests/test_fraction_rational_powers.py",
               "python/tests/test_solve_source_domains.py",
+              "python/tests/test_solve_polynomial_families.py",
               "python/tests/test_principal_power_solve.py",
               "python/tests/test_solveset_source_domains.py",
               "python/tests/test_elementary_real_solving.py",
