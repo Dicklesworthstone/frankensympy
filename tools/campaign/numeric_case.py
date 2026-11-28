@@ -30,12 +30,19 @@ def run_numeric_case(sp, x, y):
     axes = (x, y)
     budget = campaign_budget(sp)
     data = sp.compile_residual_system(sources, axes, budget=budget).to_bytes(budget=budget)
-    return observe_numeric_program(sp, sources, axes, data, budget)
+    if __package__:
+        from .local_root import certify_local_root
+    else:
+        from local_root import certify_local_root
+
+    program = sp.load_residual_system(data, residuals=sources, args=axes, budget=budget)
+    result = observe_numeric_program(program, data, budget)
+    result["local_root"] = certify_local_root(program, result["consumers"], PRECISION, budget)
+    return result
 
 
-def observe_numeric_program(sp, sources, axes, program_bytes, budget):
-    """Replay a candidate against receiver-owned source before numerical observations."""
-    program = sp.load_residual_system(program_bytes, residuals=sources, args=axes, budget=budget)
+def observe_numeric_program(program, program_bytes, budget):
+    """Measure an independently admitted, source-bound program."""
     point = [1, 1]
     values, jacobian = program.evaluate(*point, budget=budget)
     box = program.enclose(DOMAIN, precision=PRECISION, budget=budget)

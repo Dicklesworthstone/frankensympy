@@ -14,9 +14,11 @@ import sys
 if __package__:
     from . import constitutive_case as mixed
     from . import numeric_case as numeric
+    from .local_root import replay_local_root
 else:
     import constitutive_case as mixed
     import numeric_case as numeric
+    from local_root import replay_local_root
 
 
 def campaign_axes(sp):
@@ -66,9 +68,14 @@ def replay_numeric(sp, case, axes):
         raise ValueError("compiled program digest mismatch")
     # No reported endpoint or backend name becomes a checker input. Recompute the
     # finite-box result, both proposals, and each exact point enclosure on the admitted bytes.
-    observed = numeric.observe_numeric_program(
-        sp, numeric.build_system(sp, *axes), axes, candidate, numeric.campaign_budget(sp))
+    budget = numeric.campaign_budget(sp)
+    program = sp.load_residual_system(candidate, residuals=numeric.build_system(sp, *axes),
+                                      args=axes, budget=budget)
+    observed = numeric.observe_numeric_program(program, candidate, budget)
+    if "local_root" in case:
+        observed["local_root"] = replay_local_root(program, case["local_root"], observed["consumers"], budget)
     _compare(case, observed, "numerical observation")
+    return "local_root" in observed
 
 
 def replay_document(document, sp):
@@ -82,7 +89,7 @@ def replay_document(document, sp):
         raise ValueError("duplicate campaign case")
     axes = campaign_axes(sp)
     replay_constitutive(sp, by_id[mixed.CASE_ID], axes)
-    replay_numeric(sp, by_id[numeric.CASE_ID], axes[:2])
+    has_local_root = replay_numeric(sp, by_id[numeric.CASE_ID], axes[:2])
     if from_manifest:
         if __package__:
             from .harness import validate_campaign_bundle
@@ -91,6 +98,7 @@ def replay_document(document, sp):
         valid, reason = validate_campaign_bundle(document)
         if not valid:
             raise ValueError(reason)
+    return has_local_root
 
 
 def _unique_members(pairs):
@@ -122,13 +130,15 @@ def main():
     try:
         document = read_document(args.document)
         import sympy as sp
-        replay_document(document, sp)
+        has_local_root = replay_document(document, sp)
     except (OSError, ImportError, ValueError, RuntimeError, AttributeError, KeyError,
             TypeError, IndexError, OverflowError, ZeroDivisionError) as error:
         print(f"Campaign replay failed: {error}", file=sys.stderr)
         return 1
     print("Replayed 8 source-bound partials, supervised callback observations, "
           "the compiled 2×2 program, both solver proposals and their original-source enclosures.")
+    if has_local_root:
+        print("Replayed the unique local root and its nested coordinate enclosure of width at most 1e-20.")
     return 0
 
 

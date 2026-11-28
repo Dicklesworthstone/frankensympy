@@ -344,6 +344,7 @@ def run_property_6_numeric_enclosures(numeric_case):
         "measured_from_case": numeric_case["case_id"],
         "program_sha256": numeric_case["program_sha256"],
         "box_enclosure": numeric_case["box_enclosure"],
+        "local_root": numeric_case["local_root"],
         "substrate": "RealBall and ComplexBall interval arithmetic with directed rounding",
         "checks": receipt_data.get("checks", []),
         "checks_digest": receipt_data.get("checks_digest"),
@@ -598,6 +599,9 @@ def validate_campaign_bundle(run_manifest: dict) -> tuple[bool, str]:
         return False, "numerical properties refer to a different case or program"
     if p5.get("consumer_results") != case["consumers"] or p6.get("box_enclosure") != case["box_enclosure"]:
         return False, "numerical property evidence differs from the executed case"
+    if run_manifest.get("schema_version") == 3 or "local_root" in case or "local_root" in p6:
+        if not case.get("local_root") or p6.get("local_root") != case["local_root"]:
+            return False, "certified local-root witnesses missing or detached from their case"
 
     # Check Property 7 measured orphan count
     p7 = props[6]
@@ -834,7 +838,7 @@ def main():
 
     end_time = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     run_manifest = {
-        "schema_version": 2,
+        "schema_version": 3,
         "campaign_name": "Certified Jacobian Pipeline",
         "status": "passed",
         "start_time": start_time,

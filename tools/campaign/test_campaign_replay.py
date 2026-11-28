@@ -51,6 +51,7 @@ class CampaignWitnessReplay(unittest.TestCase):
                                  cwd=folder, env=env, capture_output=True, text=True, check=False)
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertIn("Replayed 8 source-bound partials", run.stdout)
+            self.assertIn("Replayed the unique local root", run.stdout)
 
     def test_valid_same_axis_proof_from_other_row(self):
         case = copy.deepcopy(self.mixed)
@@ -81,6 +82,34 @@ class CampaignWitnessReplay(unittest.TestCase):
                 numeric.validate_numeric_case(case)
                 with self.assertRaisesRegex(ValueError, "differs on replay: " + field):
                     replay.replay_numeric(self.sp, case, self.axes[:2])
+
+    def test_replayed_root_witness_cannot_be_substituted_or_relabeled(self):
+        from fractions import Fraction
+        for name in ("swapped", "rehashed", "bounds"):
+            with self.subTest(name=name):
+                case = copy.deepcopy(self.numeric)
+                root = case["local_root"]
+                if name == "swapped":
+                    root["parent_witness"] = root["refined_witness"]
+                elif name == "rehashed":
+                    raw = base64.b64decode(root["refined_witness"]["base64"])[:-2]
+                    root["refined_witness"] = {"base64": base64.b64encode(raw).decode(),
+                                               "sha256": hashlib.sha256(raw).hexdigest()}
+                else:
+                    root["root_enclosure"][0] = ["0", "0"]
+                with self.assertRaises(ValueError):
+                    replay.replay_numeric(self.sp, case, self.axes[:2])
+
+        # The local claim bounds one real root much tighter than either approximate iterate.
+        root = self.numeric["local_root"]
+        for lo, hi in root["root_enclosure"]:
+            self.assertLessEqual(Fraction(hi) - Fraction(lo), Fraction(1, 10**20))
+        self.assertEqual(root["domain"], [["6/25", "1/4"], ["93/50", "47/25"]])
+
+    def test_earlier_corpus_without_a_root_witness_replays_its_original_claims(self):
+        legacy = dict(self.numeric)
+        del legacy["local_root"]
+        self.assertFalse(replay.replay_numeric(self.sp, legacy, self.axes[:2]))
 
 
 if __name__ == "__main__":
