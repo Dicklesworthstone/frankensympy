@@ -580,6 +580,17 @@ def test_original_typed_domain_aliases_remain_accepted():
 
 
 @native_only
+def test_typed_domain_alias_refines_a_held_real_part():
+    from sympy.assumptions import AssumptionsContext
+
+    x = s.Symbol("refined_held_domain_alias_x")
+    context = AssumptionsContext()
+    context.assume_domain(x, "rEaL")
+    source = s.re(x, evaluate=False)
+    assert s.refine(source, context) is x
+
+
+@native_only
 def test_replaced_predicate_descriptor_is_rejected_without_invocation(monkeypatch):
     from sympy.assumptions.assume import AppliedPredicate
 

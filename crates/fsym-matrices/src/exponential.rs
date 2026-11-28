@@ -164,14 +164,14 @@ fn admit(rows: usize, columns: usize, meter: &mut impl BudgetMeter) -> Result<()
 }
 
 fn bounded(value: &BigRational, limit: u64) -> Result<()> {
-    if !value.denom().is_positive()
-        || value.numer().bits().max(value.denom().bits()) > limit
-    {
-        return Err(MatrixExponentialError::ResourceLimit(if limit == MAX_INPUT_BITS {
-            "input rational coefficient exceeds 1024 bits"
-        } else {
-            "block coefficient height"
-        }));
+    if !value.denom().is_positive() || value.numer().bits().max(value.denom().bits()) > limit {
+        return Err(MatrixExponentialError::ResourceLimit(
+            if limit == MAX_INPUT_BITS {
+                "input rational coefficient exceeds 1024 bits"
+            } else {
+                "block coefficient height"
+            },
+        ));
     }
     Ok(())
 }
@@ -187,7 +187,12 @@ fn realify(
             "complex dimension exceeds four before realification",
         ));
     }
-    for entry in original.real.entries.iter().chain(&original.imaginary.entries) {
+    for entry in original
+        .real
+        .entries
+        .iter()
+        .chain(&original.imaginary.entries)
+    {
         bounded(&entry.value, MAX_INPUT_BITS)?;
     }
     let size = if complex { 2 * n } else { n };
@@ -223,7 +228,9 @@ fn verify_realification(
         || coefficients.len() != size
         || coefficients.iter().any(|row| row.len() != size)
     {
-        return Err(MatrixExponentialError::Verification("realification shape or domain"));
+        return Err(MatrixExponentialError::Verification(
+            "realification shape or domain",
+        ));
     }
     for (row, values) in coefficients.iter().enumerate() {
         for (column, actual) in values.iter().enumerate() {
@@ -235,9 +242,9 @@ fn verify_realification(
                 &original.real.entries
             };
             charge(meter, entries.len() + 1, 256)?;
-            let wanted = entries.iter().find(|entry| {
-                entry.row == row % n && entry.column == column % n
-            });
+            let wanted = entries
+                .iter()
+                .find(|entry| entry.row == row % n && entry.column == column % n);
             let matches = match wanted {
                 None => actual.is_zero(),
                 Some(entry) => {
@@ -250,7 +257,9 @@ fn verify_realification(
                 }
             };
             if !matches {
-                return Err(MatrixExponentialError::Verification("source realification cell"));
+                return Err(MatrixExponentialError::Verification(
+                    "source realification cell",
+                ));
             }
         }
     }
@@ -277,25 +286,35 @@ fn same_blocks(
         for block in &certificate.blocks {
             let (rate, frequency, first, second): (_, _, &[BigRational], &[BigRational]) =
                 match block {
-                    LaplaceBlock::Exponential { rate, coefficients } =>
-                        (rate, None, coefficients, &[]),
-                    LaplaceBlock::Quadratic { rate, squared_frequency, cosine, sine } =>
-                        (rate, Some(squared_frequency), cosine, sine),
+                    LaplaceBlock::Exponential { rate, coefficients } => {
+                        (rate, None, coefficients, &[])
+                    }
+                    LaplaceBlock::Quadratic {
+                        rate,
+                        squared_frequency,
+                        cosine,
+                        sine,
+                    } => (rate, Some(squared_frequency), cosine, sine),
                 };
             bounded(rate, 65_536)?;
             if let Some(frequency) = frequency {
                 bounded(frequency, 65_536)?;
                 if frequency.is_zero() {
-                    return Err(MatrixExponentialError::Verification("zero quadratic frequency"));
+                    return Err(MatrixExponentialError::Verification(
+                        "zero quadratic frequency",
+                    ));
                 }
             }
             if first.len() > 32 || second.len() > 32 {
-                return Err(MatrixExponentialError::ResourceLimit("complex block polynomial"));
+                return Err(MatrixExponentialError::ResourceLimit(
+                    "complex block polynomial",
+                ));
             }
             // Keys are already bounded accepted rationals. Charge copying and
             // bounded comparison work before the map performs either operation.
             charge(meter, (residual.len() + 1) * 8192, 32 * 1024)?;
-            let entry = residual.entry((rate.clone(), frequency.cloned()))
+            let entry = residual
+                .entry((rate.clone(), frequency.cloned()))
                 .or_insert_with(|| [vec![BigRational::zero(); 32], vec![BigRational::zero(); 32]]);
             for (source, target) in [first, second].into_iter().zip(entry) {
                 for (coefficient, accumulated) in source.iter().zip(target) {
@@ -311,8 +330,15 @@ fn same_blocks(
             }
         }
     }
-    if residual.values().flatten().flatten().any(|value| !value.is_zero()) {
-        return Err(MatrixExponentialError::Verification("complex fundamental block identity"));
+    if residual
+        .values()
+        .flatten()
+        .flatten()
+        .any(|value| !value.is_zero())
+    {
+        return Err(MatrixExponentialError::Verification(
+            "complex fundamental block identity",
+        ));
     }
     meter.checkpoint()?;
     Ok(())
@@ -323,15 +349,28 @@ fn verify_complex_blocks(
     n: usize,
     meter: &mut impl BudgetMeter,
 ) -> Result<()> {
-    if n > MAX_DIMENSION / 2 || fundamental.len() != 2 * n
+    if n > MAX_DIMENSION / 2
+        || fundamental.len() != 2 * n
         || fundamental.iter().any(|row| row.len() != 2 * n)
     {
-        return Err(MatrixExponentialError::Verification("complex fundamental shape"));
+        return Err(MatrixExponentialError::Verification(
+            "complex fundamental shape",
+        ));
     }
     for row in 0..n {
         for column in 0..n {
-            same_blocks(&fundamental[row][column], &fundamental[row+n][column+n], false, meter)?;
-            same_blocks(&fundamental[row][column+n], &fundamental[row+n][column], true, meter)?;
+            same_blocks(
+                &fundamental[row][column],
+                &fundamental[row + n][column + n],
+                false,
+                meter,
+            )?;
+            same_blocks(
+                &fundamental[row][column + n],
+                &fundamental[row + n][column],
+                true,
+                meter,
+            )?;
         }
     }
     Ok(())
@@ -374,20 +413,32 @@ fn evaluate(
     let mut rows = values.into_iter();
     let real: Vec<_> = rows.by_ref().take(half).collect();
     let imaginary: Vec<_> = rows.collect();
-    Ok(real.into_iter().zip(imaginary).map(|(real, imaginary)| {
-        real.into_iter().zip(imaginary).take(half).map(|(real, imaginary)| {
-            if imaginary.is_zero() {
-                real
-            } else {
-                let imaginary = if imaginary.is_one() {
-                    Expr::Const(Constant::I)
-                } else {
-                    Expr::Mul(vec![Expr::Const(Constant::I), imaginary])
-                };
-                if real.is_zero() { imaginary } else { Expr::Add(vec![real, imaginary]) }
-            }
-        }).collect()
-    }).collect())
+    Ok(real
+        .into_iter()
+        .zip(imaginary)
+        .map(|(real, imaginary)| {
+            real.into_iter()
+                .zip(imaginary)
+                .take(half)
+                .map(|(real, imaginary)| {
+                    if imaginary.is_zero() {
+                        real
+                    } else {
+                        let imaginary = if imaginary.is_one() {
+                            Expr::Const(Constant::I)
+                        } else {
+                            Expr::Mul(vec![Expr::Const(Constant::I), imaginary])
+                        };
+                        if real.is_zero() {
+                            imaginary
+                        } else {
+                            Expr::Add(vec![real, imaginary])
+                        }
+                    }
+                })
+                .collect()
+        })
+        .collect())
 }
 
 fn compute<'a>(
@@ -431,9 +482,10 @@ impl Matrix {
         let values = compute(
             self.rows(),
             self.cols(),
-            self.data().iter().enumerate().map(|(index, value)| {
-                ((index / n.max(1), index % n.max(1)), value)
-            }),
+            self.data()
+                .iter()
+                .enumerate()
+                .map(|(index, value)| ((index / n.max(1), index % n.max(1)), value)),
             &mut generation,
             &mut verification,
         )?;
@@ -468,7 +520,9 @@ impl SparseMatrix {
         let values = compute(
             self.rows(),
             self.cols(),
-            self.entries().iter().map(|(&coordinate, value)| (coordinate, value)),
+            self.entries()
+                .iter()
+                .map(|(&coordinate, value)| (coordinate, value)),
             &mut generation,
             &mut verification,
         )?;
@@ -510,22 +564,32 @@ mod tests {
     #[test]
     fn realification_checker_rejects_sign_coordinate_shape_and_domain_mutations() {
         let cells: Vec<_> = ["1+2*I", "3+4*I", "5+6*I", "7+8*I"]
-            .map(|source| fsym_core::parse(source).unwrap()).into();
+            .map(|source| fsym_core::parse(source).unwrap())
+            .into();
         let original = read_gaussian_rational_matrix(
-            2, 2, cells.iter().enumerate().map(|(i, value)| ((i/2, i%2), value)),
+            2,
+            2,
+            cells
+                .iter()
+                .enumerate()
+                .map(|(i, value)| ((i / 2, i % 2), value)),
             &mut Unbounded,
-        ).unwrap();
+        )
+        .unwrap();
         // Independently written fixture; do not obtain expectations from realify.
-        let coefficients: Vec<Vec<_>> = [
-            [1, 3, -2, -4], [5, 7, -6, -8],
-            [2, 4, 1, 3], [6, 8, 5, 7],
-        ].into_iter().map(|row| row.into_iter().map(q).collect()).collect();
+        let coefficients: Vec<Vec<_>> =
+            [[1, 3, -2, -4], [5, 7, -6, -8], [2, 4, 1, 3], [6, 8, 5, 7]]
+                .into_iter()
+                .map(|row| row.into_iter().map(q).collect())
+                .collect();
         verify_realification(&original, &coefficients, true, &mut Unbounded).unwrap();
         for (row, column, value) in [(0, 2, 2), (2, 1, 6), (3, 3, 5), (0, 1, 5)] {
             let mut forged = coefficients.clone();
             forged[row][column] = q(value);
-            assert!(matches!(verify_realification(&original, &forged, true, &mut Unbounded),
-                Err(MatrixExponentialError::Verification(_))));
+            assert!(matches!(
+                verify_realification(&original, &forged, true, &mut Unbounded),
+                Err(MatrixExponentialError::Verification(_))
+            ));
         }
         assert!(verify_realification(&original, &coefficients, false, &mut Unbounded).is_err());
         assert!(verify_realification(&original, &coefficients[..3], true, &mut Unbounded).is_err());
@@ -535,19 +599,26 @@ mod tests {
 
     #[test]
     fn block_checker_rejects_complete_function_corruption_invisible_at_zero() {
-        let fundamental = vec![vec![block(&[1], &[0]), block(&[0], &[-1])],
-                               vec![block(&[0], &[1]), block(&[1], &[0])]];
+        let fundamental = vec![
+            vec![block(&[1], &[0]), block(&[0], &[-1])],
+            vec![block(&[0], &[1]), block(&[1], &[0])],
+        ];
         verify_complex_blocks(&fundamental, 1, &mut Unbounded).unwrap();
         let mut forged = fundamental.clone();
         // t^2*cos(t) changes neither value nor derivative at zero.
         forged[0][0] = block(&[1, 0, 1], &[0]);
-        assert!(matches!(verify_complex_blocks(&forged, 1, &mut Unbounded),
-            Err(MatrixExponentialError::Verification(_))));
+        assert!(matches!(
+            verify_complex_blocks(&forged, 1, &mut Unbounded),
+            Err(MatrixExponentialError::Verification(_))
+        ));
         let mut forged = fundamental.clone();
         forged[0][1] = block(&[0], &[1]);
         assert!(verify_complex_blocks(&forged, 1, &mut Unbounded).is_err());
         let mut forged = fundamental;
-        if let LaplaceBlock::Quadratic { squared_frequency, .. } = &mut forged[1][1].blocks[0] {
+        if let LaplaceBlock::Quadratic {
+            squared_frequency, ..
+        } = &mut forged[1][1].blocks[0]
+        {
             *squared_frequency = q(2);
         }
         assert!(verify_complex_blocks(&forged, 1, &mut Unbounded).is_err());
@@ -556,15 +627,20 @@ mod tests {
     #[test]
     fn block_checker_combines_duplicate_basis_keys_exactly() {
         let exponential = |coefficients: &[i64]| LaplaceBlock::Exponential {
-            rate: q(2), coefficients: coefficients.iter().copied().map(q).collect(),
+            rate: q(2),
+            coefficients: coefficients.iter().copied().map(q).collect(),
         };
         let left = RationalLaplaceCertificate {
             blocks: vec![exponential(&[1, 2]), exponential(&[2, -2])],
         };
-        let right = RationalLaplaceCertificate { blocks: vec![exponential(&[3])] };
+        let right = RationalLaplaceCertificate {
+            blocks: vec![exponential(&[3])],
+        };
         same_blocks(&left, &right, false, &mut Unbounded).unwrap();
         assert!(same_blocks(&left, &right, true, &mut Unbounded).is_err());
-        let negative = RationalLaplaceCertificate { blocks: vec![exponential(&[-3])] };
+        let negative = RationalLaplaceCertificate {
+            blocks: vec![exponential(&[-3])],
+        };
         same_blocks(&left, &negative, true, &mut Unbounded).unwrap();
     }
 }

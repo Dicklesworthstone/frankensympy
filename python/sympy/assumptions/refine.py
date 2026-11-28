@@ -194,8 +194,10 @@ def _source_children(node):
         children = stored_args(node) or ()
     else:
         return ()
-    if type(children) is not tuple or len(children) > _MAX_NODES:
+    if type(children) is not tuple:
         raise ValueError("refinement requires bounded immutable source arguments")
+    if len(children) > _MAX_NODES:
+        raise ValueError("refinement exceeds its source work/depth limit")
     if cls is Pow and len(children) != 2:
         raise ValueError("power refinement requires exactly two operands")
     return children

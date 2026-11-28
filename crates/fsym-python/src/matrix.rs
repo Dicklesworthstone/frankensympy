@@ -1255,9 +1255,13 @@ impl PyMatrix {
         let mut generator = InertiaRequestMeter::new(py, session.as_deref());
         let mut verifier = InertiaRequestMeter::new(py, session.as_deref());
         let result = (|| {
-            let inner = self.inner.metered_exp(&mut generator, &mut verifier)
+            let inner = self
+                .inner
+                .metered_exp(&mut generator, &mut verifier)
                 .map_err(matrix_exponential_err)?;
-            generator.charge(Dimension::ComputeSteps, 1).map_err(to_value_error)?;
+            generator
+                .charge(Dimension::ComputeSteps, 1)
+                .map_err(to_value_error)?;
             verifier.checkpoint().map_err(to_value_error)?;
             Ok(Self { inner })
         })();
@@ -2343,9 +2347,13 @@ impl PySparseMatrix {
         let mut generator = InertiaRequestMeter::new(py, session.as_deref());
         let mut verifier = InertiaRequestMeter::new(py, session.as_deref());
         let result = (|| {
-            let inner = self.inner.metered_exp(&mut generator, &mut verifier)
+            let inner = self
+                .inner
+                .metered_exp(&mut generator, &mut verifier)
                 .map_err(matrix_exponential_err)?;
-            generator.charge(Dimension::ComputeSteps, 1).map_err(to_value_error)?;
+            generator
+                .charge(Dimension::ComputeSteps, 1)
+                .map_err(to_value_error)?;
             verifier.checkpoint().map_err(to_value_error)?;
             Ok(Self { inner })
         })();

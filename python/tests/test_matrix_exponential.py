@@ -191,6 +191,47 @@ class MatrixExponentialTests(unittest.TestCase):
 
 class GaussianMatrixExponentialTests(unittest.TestCase):
     assert_expression_equal = MatrixExponentialTests.assert_expression_equal
+
+    def test_complex_nilpotent_values_and_classes_with_independent_rational_arithmetic(self):
+        from fractions import Fraction
+
+        def exact_parts(value):
+            if value == sp.I:
+                return Fraction(0), Fraction(1)
+            if isinstance(value, sp.Rational):
+                return Fraction(int(value.p), int(value.q)), Fraction(0)
+            if isinstance(value, sp.Add):
+                parts = [exact_parts(child) for child in value.args]
+                return (sum(real for real, _ in parts),
+                        sum(imaginary for _, imaginary in parts))
+            if isinstance(value, sp.Mul):
+                real, imaginary = Fraction(1), Fraction(0)
+                for child in value.args:
+                    a, b = exact_parts(child)
+                    real, imaginary = real*a-imaginary*b, real*b+imaginary*a
+                return real, imaginary
+            self.fail("nilpotent exponential returned a non-Gaussian scalar")
+
+        # A^2=0 in the first case, although its real and imaginary parts do
+        # not commute. A^3=0 in the second: exp(A)=I+A+A^2/2 exactly.
+        fixtures = (
+            ([[sp.I, 1], [1, -sp.I]],
+             [[(1, 1), (1, 0)], [(1, 0), (1, -1)]]),
+            ([[0, 1+sp.I, 0], [0, 0, 2-sp.I], [0, 0, 0]],
+             [[(1, 0), (1, 1), (Fraction(3, 2), Fraction(1, 2))],
+              [(0, 0), (1, 0), (2, -1)], [(0, 0), (0, 0), (1, 0)]]),
+        )
+        for cls in CLASSES:
+            for entries, expected in fixtures:
+                with self.subTest(cls=cls.__name__, dimension=len(entries)):
+                    source = cls(entries)
+                    result = source.exp()
+                    self.assertIs(type(result), cls)
+                    self.assertIsNot(result, source)
+                    for row, values in enumerate(expected):
+                        for column, parts in enumerate(values):
+                            self.assertEqual(exact_parts(result[row, column]), parts)
+
     def test_complex_jordan_matrix_values_and_builtin_result_classes(self):
         z = sp.E*(sp.cos(1) + sp.I*sp.sin(1))
         expected = [[z, sp.E*((2*sp.cos(1)+sp.sin(1))
