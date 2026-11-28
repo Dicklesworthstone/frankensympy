@@ -109,7 +109,18 @@ class MatrixExpr(Expr):
         if modulo is not None:
             raise TypeError("modular matrix expression powers are unsupported")
         from .matpow import MatPow
-        return MatPow(self, exponent, evaluate=True)
+        return MatPow(self, exponent).doit()
+
+    def inverse(self):
+        from .inverse import Inverse
+        return Inverse(self).doit(deep=False)
+
+    def inv(self):
+        return self.inverse()
+
+    @property
+    def I(self):
+        return self.inverse()
 
     def transpose(self):
         from .transpose import Transpose
@@ -298,8 +309,9 @@ class MatrixElement(Expr):
     def __str__(self):
         from .matadd import MatAdd
         from .matmul import MatMul
+        from .matpow import MatPow
         parent = str(self.parent)
-        if type(self.parent) in (MatAdd, MatMul):
+        if isinstance(self.parent, (MatAdd, MatMul, MatPow)):
             parent = f"({parent})"
         return f"{parent}[{self.i}, {self.j}]"
 

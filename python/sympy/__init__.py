@@ -61,7 +61,7 @@ from .printing import latex, pprint, pprint_use_unicode, pretty, pretty_print, s
 from .core import nan as _core_nan, zoo as _core_zoo
 from .matrices import (
     MatrixExpr, MatrixSymbol, MatAdd, MatMul, MatPow,
-    Identity, ZeroMatrix, Transpose,
+    Identity, ZeroMatrix, Transpose, Inverse,
     DenseMatrix,
     GramSchmidt,
     ImmutableDenseMatrix,
@@ -2468,7 +2468,7 @@ def reduce_inequalities(inequalities: Any, symbols: Any = None) -> Any:
 
 __all__ = [
     "MatrixExpr", "MatrixSymbol", "MatAdd", "MatMul", "MatPow",
-    "Identity", "ZeroMatrix", "Transpose",
+    "Identity", "ZeroMatrix", "Transpose", "Inverse",
     "BasePolynomialError",
     "CoercionFailed",
     "DomainError",

@@ -25,6 +25,7 @@ class Transpose(MatrixExpr):
         from .matadd import MatAdd
         from .matmul import MatMul
         from .matpow import MatPow
+        from .inverse import Inverse
         from .special import Identity, ZeroMatrix
 
         request = support.Request(self)
@@ -44,7 +45,7 @@ class Transpose(MatrixExpr):
             coefficient, factors = arg.as_coeff_matrices()
             return request.finish(MatMul(coefficient,
                 *(Transpose(a).doit(**hints) for a in reversed(factors)), evaluate=True))
-        if type(arg) is MatPow:
+        if type(arg) in (MatPow, Inverse):
             return request.finish(MatPow(Transpose(arg.base).doit(**hints), arg.exp, evaluate=True))
         if type(arg) in support.explicit_classes():
             return request.finish(arg.transpose().as_immutable())

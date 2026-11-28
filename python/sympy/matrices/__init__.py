@@ -49,12 +49,12 @@ from . import _power
 
 from .expressions import (
     MatrixExpr, MatrixSymbol, MatAdd, MatMul, MatPow,
-    Identity, ZeroMatrix, Transpose,
+    Identity, ZeroMatrix, Transpose, Inverse,
 )
 
 __all__ = [
     "MatrixExpr", "MatrixSymbol", "MatAdd", "MatMul", "MatPow",
-    "Identity", "ZeroMatrix", "Transpose",
+    "Identity", "ZeroMatrix", "Transpose", "Inverse",
     "DenseMatrix",
     "GramSchmidt",
     "ImmutableDenseMatrix",

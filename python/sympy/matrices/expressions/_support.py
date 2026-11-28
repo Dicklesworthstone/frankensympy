@@ -23,23 +23,42 @@ _SURFACE = Basic.__dict__["_surface_args"]
 _SYMBOL_FACTS = Symbol.__dict__["_assumptions"]
 _SYMBOLIC = ()
 _OWNERS = ()
+_INTERFACES = ()
+_MROS = ()
 
 
 def install(classes):
-    from ...core._function_capabilities import _owner_record
+    from ...core._function_capabilities import _implementation, _owner_record
 
-    global _SYMBOLIC, _OWNERS
+    global _SYMBOLIC, _OWNERS, _INTERFACES, _MROS
     if _SYMBOLIC:
         raise RuntimeError("symbolic matrix implementations are already registered")
     _SYMBOLIC = tuple(classes)
     _OWNERS = tuple((cls, _owner_record(cls)) for cls in (*classes, Str))
+    _MROS = tuple((cls, type.__dict__["__mro__"].__get__(cls))
+                  for cls in (*classes, *explicit_classes()))
+    owners = dict.fromkeys(owner for cls in (*classes, *explicit_classes())
+                           for owner in type.__dict__["__mro__"].__get__(cls))
+    names = ("arg", "base", "exp", "shape", "rows", "cols", "as_coeff_matrices",
+             "doit", "expand", "inv", "inverse", "as_immutable", "__pow__", "__getitem__")
+    _INTERFACES = tuple((owner, name,
+                         _implementation(type.__dict__["__dict__"].__get__(owner).get(name)))
+                        for owner in owners for name in names)
 
 
 def require_owners():
-    from ...core._function_capabilities import _owner_matches
+    from ...core._function_capabilities import _implementation, _owner_matches
 
     if any(not _owner_matches(cls, record) for cls, record in _OWNERS):
         raise NotImplementedError("modified symbolic matrix implementations require an override lane")
+    for cls, original in _MROS:
+        current = type.__dict__["__mro__"].__get__(cls)
+        if len(current) != len(original) or any(a is not b for a, b in zip(current, original)):
+            raise NotImplementedError("modified matrix operation interfaces require an override lane")
+    for owner, name, original in _INTERFACES:
+        current = _implementation(type.__dict__["__dict__"].__get__(owner).get(name))
+        if len(current) != len(original) or any(a is not b for a, b in zip(current, original)):
+            raise NotImplementedError("modified matrix operation interfaces require an override lane")
 
 
 def slot(descriptor, value):
@@ -87,6 +106,7 @@ class Request:
         self.remaining = _MAX_WORK
         self.guard_remaining = _MAX_GUARD_WORK
         self.records = []
+        self.inverse_cache = {}
         pending = [(root, 0) for root in roots]
         seen = set()
         while pending:
@@ -316,6 +336,7 @@ def entry(value, row, col, request, depth=0):
     from .matadd import MatAdd
     from .matmul import MatMul
     from .matpow import MatPow
+    from .inverse import Inverse, inverse_entry
     from .special import Identity, ZeroMatrix
     from .transpose import Transpose
 
@@ -336,6 +357,8 @@ def entry(value, row, col, request, depth=0):
         return MatrixElement(value, row, col)
     if cls is Transpose:
         return entry(value.arg, col, row, request, depth + 1)
+    if cls is Inverse:
+        return inverse_entry(value, row, col, request, depth)
     if cls in explicit_classes():
         i, j = integer(row), integer(col)
         return value[i, j] if i is not None and j is not None else MatrixElement(value, row, col)
@@ -345,9 +368,10 @@ def entry(value, row, col, request, depth=0):
         exponent = integer(value.exp)
         if exponent == 0:
             return entry(Identity(value.rows), row, col, request, depth + 1)
-        if exponent > _MAX_DEPTH:
+        if abs(exponent) > _MAX_DEPTH:
             raise ValueError("matrix power entry expansion exceeds the work limit")
-        factors = (value.base,) * exponent
+        factors = ((Inverse(value.base),) * -exponent if exponent < 0
+                   else (value.base,) * exponent)
         coefficient = S.One
     elif cls is MatMul:
         coefficient, factors = value.as_coeff_matrices()

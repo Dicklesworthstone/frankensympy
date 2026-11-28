@@ -2051,6 +2051,39 @@ standalone literal-rational square calls retain their larger native envelope
 when `rankcheck` is false. These are development APIs with same-crate reference
 checks; no compatibility profile is certified by this addition.
 
+## Formal matrix inverses (development API)
+
+Square `MatrixSymbol` expressions support `Inverse`, `.I`, `.inverse()`,
+`.inv()` and negative integer powers. Products reverse matrix-factor order
+under inversion, adjacent inverse pairs cancel, and transpose preserves the
+noncommutative order. Held `MatPow(A, -1)` remains a `MatPow` until evaluated;
+`Inverse(A)` retains its public class and reconstruction arguments.
+
+```python
+from sympy import Identity, Matrix, MatrixSymbol
+
+A, B = MatrixSymbol("A", 2, 2), MatrixSymbol("B", 2, 2)
+assert (A*B).I == B.I*A.I
+assert A*A.I == Identity(2)
+assert A.I.T == A.T.I
+values = Matrix([[1, 2], [3, 4]])
+assert (A**-2).subs(A, values).doit() == values**-2
+```
+
+Substitution into an inverse or negative power reaches the existing exact
+explicit-matrix algorithms. Symbolic inverse entries and `as_explicit()` use
+a bounded cofactor expansion with a division-free determinant; they do not
+choose an unproved nonzero symbolic pivot. Expansion requires a concrete
+dimension of at most eight and sufficient operation budget. Symbolic
+dimensions retain indexed expressions. A square product with rectangular
+factors keeps its formal inverse instead of inverting each factor.
+
+Formal constructor simplifications follow the pinned SymPy behavior and do
+not certify invertibility. Evaluating or materializing a retained explicit
+singular inverse raises `NonInvertibleMatrixError`. Source snapshots, original
+class checks and cumulative expansion limits remain in force; this does not
+complete the broader symbolic-matrix compatibility profile.
+
 ## Exact integer matrix powers (development API)
 
 Dense and sparse mutable and immutable matrices support checked integer powers

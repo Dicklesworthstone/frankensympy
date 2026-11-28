@@ -309,10 +309,10 @@ def test_symbolic_contraction_retains_complete_indexed_parent():
 
 
 @native_only
-@pytest.mark.parametrize("exponent", [-1, s.Rational(1, 2), s.Symbol("n")])
+@pytest.mark.parametrize("exponent", [s.Rational(1, 2), s.Symbol("n")])
 def test_unsupported_matrix_powers_are_explicit(exponent):
     A, _, _ = square_symbols()
-    with pytest.raises(NotImplementedError, match="nonnegative integer"):
+    with pytest.raises(NotImplementedError, match="integer powers"):
         A**exponent
 
 

@@ -25,6 +25,7 @@ class MatMul(MatrixExpr, Mul):
             return request.finish(support.make(cls, args))
 
         from .matpow import MatPow
+        from .inverse import Inverse
         from .special import Identity, ZeroMatrix
 
         # Flatten without sorting or commuting any matrix factor.
@@ -48,21 +49,34 @@ class MatMul(MatrixExpr, Mul):
         if not matrices:
             matrices = [Identity(result_shape[0])]
         combined = []
+        cancelled_identity = None
         for arg in matrices:
             request.charge()
             if combined and type(combined[-1]) in support.explicit_classes() and type(arg) in support.explicit_classes():
                 combined[-1] = (combined[-1] * arg).as_immutable()
                 request.charge()
                 continue
-            base, power = (arg.base, support.integer(arg.exp)) if type(arg) is MatPow else (arg, 1)
+            base, power = ((arg.base, support.integer(arg.exp))
+                           if type(arg) in (MatPow, Inverse) else (arg, 1))
             if combined:
                 previous = combined[-1]
                 previous_base, previous_power = ((previous.base, support.integer(previous.exp))
-                    if type(previous) is MatPow else (previous, 1))
+                    if type(previous) in (MatPow, Inverse) else (previous, 1))
                 if support.matrix_key(previous_base) == support.matrix_key(base):
-                    combined[-1] = MatPow(base, previous_power + power, evaluate=True)
+                    combined.pop()
+                    if previous_power + power:
+                        combined.append(MatPow(previous_base, previous_power + power, evaluate=True))
+                    elif not combined and cancelled_identity is None:
+                        # Complete cancellation retains the first vanished
+                        # leading prefix's identity family. This formal zero
+                        # power does not evaluate the cancelled inverse.
+                        cancelled_identity = ((previous_base ** 0).as_immutable()
+                            if type(previous_base) in support.explicit_classes()
+                            else Identity(result_shape[0]))
                     continue
             combined.append(arg)
+        if not combined:
+            combined = [cancelled_identity if cancelled_identity is not None else Identity(result_shape[0])]
         if len(combined) == 1 and coefficient == S.One:
             return request.finish(combined[0])
         if len(combined) == 1 and type(combined[0]) in support.explicit_classes():
