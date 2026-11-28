@@ -1,10 +1,12 @@
 //! Shared-budget dispatch for exact polynomial solution sets.
 //!
 //! Affine matrices, unions of polynomial/rational graphs and algebraic cylinders,
-//! finite tuples and real
-//! univariate representations remain distinct results. Every attempt uses the
-//! same generator/verifier meters. Algebraic data reaches a complex-domain
-//! caller only after the complete root count proves that every root is real.
+//! finite tuples and univariate representations remain distinct results.
+//! Every attempt uses the same generator/verifier meters. A representation's
+//! coefficient identities prove both solution directions over the complex
+//! numbers. Real-only root receipts are never relabeled as complete complex
+//! root lists: the algebraic result kinds require the shell to enumerate every
+//! local index of the independently checked square-free eliminant factors.
 
 use crate::expr::PyExpr;
 use crate::ideal_operations::lift_basis;
@@ -28,10 +30,13 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 /// Immutable bridge data constructed only by the checked dispatcher.
-/// `finite` and `family` use solutions; `real_shape` and `real_rur` use ascending
-/// rational coefficient vectors and the checked distinct-root multiplicities.
-/// In `real_rur` every coordinate is a polynomial in a bound separator, which
-/// need not equal any original solve variable.
+/// `finite` and `family` use solutions. The `real_shape`, `real_rur`,
+/// `algebraic_shape` and `algebraic_rur` kinds use ascending rational coefficient
+/// vectors. `multiplicities` always describes the independently checked REAL
+/// roots; only the `real_*` kinds establish that these are all complex roots.
+/// The `algebraic_*` kinds instead require complete eliminant-factor/index
+/// enumeration during lifting. In either `*_rur` kind every coordinate is a
+/// polynomial in a bound separator, which need not be an original variable.
 /// `rational_family` retains separate polynomial numerators, denominators and
 /// all required nonzero conditions so surface lifting cannot erase a pole.
 /// `rational_families` carries these same parts separately for every component.
@@ -467,8 +472,38 @@ fn finite_solutions(
     else {
         return Err(to_value_error(explicit_error));
     };
-    if !representation.all_complex_roots_real() {
-        return Err(to_value_error(explicit_error));
+    let all_roots_real = representation.all_complex_roots_real();
+    let degree = representation
+        .eliminant()
+        .len()
+        .checked_sub(1)
+        .filter(|degree| *degree <= 64)
+        .ok_or_else(|| PyValueError::new_err("finite algebraic eliminant degree exceeds 0..64"))?;
+    if representation.variables() != variables
+        || representation.coordinates().len() != variables.len()
+        || representation
+            .coordinates()
+            .iter()
+            .any(|coordinate| coordinate.is_empty() || coordinate.len() > degree.max(2))
+    {
+        return Err(PyValueError::new_err(
+            "finite algebraic coordinates disagree with the checked bounded system",
+        ));
+    }
+    if degree == 0 {
+        // The independently checked unit ideal has no roots over either R or
+        // C. Preserve this valid representation even if an earlier strategy
+        // did not already recognize the source inconsistency.
+        if representation.eliminant()[0] != BigRational::from(1_i64)
+            || !representation.roots().intervals().is_empty()
+        {
+            return Err(PyValueError::new_err(
+                "invalid empty algebraic representation",
+            ));
+        }
+        charge(generator, 1, 1)?;
+        charge(verifier, 1, 1)?;
+        return Ok(rows("finite", Vec::new()));
     }
     let cells = representation.eliminant().len()
         + representation
@@ -476,16 +511,31 @@ fn finite_solutions(
             .iter()
             .map(Vec::len)
             .sum::<usize>();
-    charge(generator, cells, cells * 2048)?;
+    // Reserve the complete bounded Horner output, not merely the coefficient
+    // transport, on the native dispatcher's original cumulative ledger. Root
+    // lifting retains the existing separately bounded factor/index bridge.
+    let output_cells = degree
+        * representation
+            .coordinates()
+            .iter()
+            .take(output_width)
+            .map(|coordinate| coordinate.len() + 1)
+            .sum::<usize>();
+    charge(
+        generator,
+        cells + output_cells,
+        (cells + output_cells) * 2048,
+    )?;
     charge(verifier, 1, 1)?;
     let zero = BigRational::from(0_i64);
     let original_shape = output_width == variables.len()
         && representation.shear().iter().all(|value| value == &zero);
     Ok(PyPolynomialSystemResult {
-        kind: if original_shape {
-            "real_shape"
-        } else {
-            "real_rur"
+        kind: match (original_shape, all_roots_real) {
+            (true, true) => "real_shape",
+            (false, true) => "real_rur",
+            (true, false) => "algebraic_shape",
+            (false, false) => "algebraic_rur",
         }
         .into(),
         solutions: Vec::new(),

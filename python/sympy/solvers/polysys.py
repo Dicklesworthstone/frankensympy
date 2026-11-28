@@ -139,7 +139,7 @@ def _checked_polynomial_solutions(wrapped_eqs, syms, *, allow_families,
         parts = None
     if parts is not None:
         return [_lift_rational_component(part, wrapped_eqs, syms) for part in parts]
-    if result.kind not in ("real_shape", "real_rur"):
+    if result.kind not in ("real_shape", "real_rur", "algebraic_shape", "algebraic_rur"):
         raise ValueError("unrecognized native polynomial-system outcome")
 
     from ..polys.polytools import Poly
@@ -154,19 +154,62 @@ def _checked_polynomial_solutions(wrapped_eqs, syms, *, allow_families,
             value = value * parameter + coefficient
         return value
 
-    # The native representation proves both solution directions and proves
-    # that every complex eliminant root is real before returning either kind.
-    # The existing root bridge independently checks factor/index association.
-    # No binary64 proximity chooses a root or decides completeness.
-    parameter = syms[-1] if result.kind == "real_shape" else Dummy("_fsym_rur_parameter")
+    # The native coefficient identities prove both solution directions over
+    # the complex numbers, including inverse shear and localization. They do
+    # not turn the accompanying real-root receipt into complex isolation.
+    # Lift every coordinate at the SAME eliminant root so coupled embeddings
+    # cannot be replaced by an unrelated Cartesian product of coordinates.
+    original_shape = result.kind in ("real_shape", "algebraic_shape")
+    parameter = syms[-1] if original_shape else Dummy("_fsym_rur_parameter")
     eliminant = Poly(horner(coefficients(result.eliminant), parameter), parameter)
-    roots = real_roots(eliminant, multiple=False, radicals=False)
-    if [int(multiplicity) for _, multiplicity in roots] != list(result.multiplicities):
-        raise ValueError("algebraic root lifting disagrees with the checked complete root set")
+    if result.kind in ("algebraic_shape", "algebraic_rur"):
+        roots = _complete_algebraic_indices(eliminant, result.multiplicities)
+    else:
+        real = real_roots(eliminant, multiple=False, radicals=False)
+        if [int(multiplicity) for _, multiplicity in real] != list(result.multiplicities):
+            raise ValueError("algebraic root lifting disagrees with the checked complete root set")
+        roots = [root for root, _ in real]
     coordinates = [coefficients(values) for values in result.coordinates]
     if len(coordinates) != len(syms):
         raise ValueError("algebraic coordinate count does not match the checked system")
-    return [tuple(horner(values, root) for values in coordinates) for root, _ in roots]
+    return [tuple(horner(values, root) for values in coordinates) for root in roots]
+
+
+def _complete_algebraic_indices(eliminant, real_multiplicities):
+    """Enumerate all distinct factor roots without numerical root selection.
+
+    The native factor-association checker verifies the original monic product,
+    multiplicities, square-freeness and pairwise coprimality before returning
+    its ordered real-root associations. Each degree-d factor then contributes
+    exactly its d local indices, including all nonreal conjugates. Repeated
+    factors never duplicate a solution tuple. Complex entries follow stable
+    factor/local-index order; this does not certify their numerical ordering
+    or their complex evaluation.
+    """
+    from ..polys.rootoftools import CRootOf, _factor_data, _make_root, _native_coefficients
+
+    factors, real = _factor_data(eliminant)
+    if [multiplicity for _, _, multiplicity in real] != list(real_multiplicities):
+        raise ValueError("algebraic lifting changed the independently checked real-root multiplicities")
+    degree = len(_native_coefficients(eliminant)) - 1
+    degrees = [len(_native_coefficients(factor)) - 1 for factor, _ in factors]
+    if not 1 <= degree <= 64 or not degrees or any(d < 1 for d in degrees):
+        raise ValueError("algebraic system eliminant exceeds its bounded degree")
+    if sum(d * int(multiplicity) for d, (_, multiplicity) in zip(degrees, factors)) != degree:
+        raise ValueError("algebraic factors do not cover the full eliminant degree")
+    real_counts = [0] * len(factors)
+    roots = []
+    for factor, local, _ in real:
+        if not 0 <= factor < len(factors) or local != real_counts[factor] or local >= degrees[factor]:
+            raise ValueError("algebraic lifting has an invalid real factor index")
+        roots.append(_make_root(CRootOf, factors[factor][0], eliminant.gen, local, False, True))
+        real_counts[factor] += 1
+    for (factor, _), count, factor_degree in zip(factors, real_counts, degrees):
+        for local in range(count, factor_degree):
+            roots.append(_make_root(CRootOf, factor, eliminant.gen, local, False, False))
+    if len(roots) != sum(degrees):
+        raise ValueError("algebraic root indices do not cover every distinct solution")
+    return roots
 
 
 def _lift_rational_component(parts, wrapped_eqs, syms):
@@ -208,8 +251,8 @@ def solve_poly_system(
 
     Tuples follow the supplied generator order; ``None`` denotes an established
     empty set. Explicit root formulas are preferred. Bounded higher-degree
-    systems use exact indexed algebraic roots when a checked original-coordinate
-    or separating-linear-form representation has only real eliminant roots.
+    systems use every exact indexed algebraic root of a checked original-coordinate
+    or separating-linear-form representation, including nonreal conjugates.
     Unsupported, positive-dimensional and undecidable systems raise rather than
     returning an empty or partial answer.
     """
@@ -263,7 +306,8 @@ def nonlinsolve(system: Iterable[Any], *symbols: Any) -> Set:
     omitted exceptional fibers. Checked factor splits also return complete
     unions of polynomial and rational families, preserving each component's
     parameter exclusions independently. Finite systems use explicit roots
-    or checked real algebraic univariate representations. Rational source
+    or checked algebraic univariate representations containing every complex
+    eliminant root. Rational source
     equations retain every original denominator exclusion through checked
     localization and complete projection back to the original coordinates.
     Their families use only original free symbols, with every required

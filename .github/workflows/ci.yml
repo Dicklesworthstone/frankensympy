@@ -664,6 +664,7 @@ jobs:
               "python/tests/test_polynomial_relations.py",
               "python/tests/test_quotient_algebra.py",
               "python/tests/test_polynomial_rur.py",
+              "python/tests/test_complex_polynomial_rur.py",
               "python/tests/test_polynomial_components.py",
               "python/tests/test_rational_polynomial_families.py",
               "python/tests/test_rational_components.py",

@@ -22,9 +22,14 @@
 //! a checked zero-dimensional radical removes nilpotents without changing any
 //! complex solution point, and the same bounded shape search is tried again.
 //! Positive-dimensional systems and forms outside this search remain unsupported.
-//! The receipt represents all real solutions. A complex-domain consumer must
-//! additionally require `all_complex_roots_real()` before publishing it as a
-//! complete complex solution set.
+//! The root-isolation receipt represents all real solutions. A consumer lifting
+//! only those real intervals must require `all_complex_roots_real()` before
+//! publishing a complete complex solution set. The checked coefficient
+//! identities also hold over C: a consumer may instead enumerate ALL local
+//! indices of an independently admitted complete square-free, pairwise-coprime
+//! factorization of the eliminant and evaluate every coordinate at the same
+//! root. That route does not turn the real-root receipt into complex isolation
+//! or establish certified numerical evaluation of nonreal roots.
 
 #![forbid(unsafe_code)]
 

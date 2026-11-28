@@ -144,12 +144,14 @@ def test_complex_domain_never_receives_only_the_real_subset_of_a_quintic():
     x, y = s.symbols("mixed_shape_x mixed_shape_y")
     equations = [x-y, y**5-y+1]
     for allow_families in [False, True]:
-        with pytest.raises(ValueError):
-            dispatch(equations, [x, y], allow_families=allow_families)
-    with pytest.raises(ValueError):
-        s.solve_poly_system(equations, x, y)
-    with pytest.raises(ValueError):
-        s.nonlinsolve(equations, x, y)
+        native = dispatch(equations, [x, y], allow_families=allow_families)
+        assert native.kind == "algebraic_shape"
+        assert list(native.multiplicities) == [1]
+    solutions = s.solve_poly_system(equations, x, y)
+    assert len(solutions) == len(set(solutions)) == 5
+    assert all(first == second for first, second in solutions)
+    assert sorted(first.index for first, _ in solutions) == list(range(5))
+    assert s.nonlinsolve(equations, x, y) == s.FiniteSet(*solutions)
 
 
 def test_existing_explicit_complex_solutions_remain_complete():

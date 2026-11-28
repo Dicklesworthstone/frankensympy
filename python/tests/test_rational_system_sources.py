@@ -133,8 +133,10 @@ def test_all_real_quintic_uses_a_bound_rur_parameter_and_returns_all_five_points
 
 def test_real_rur_subset_cannot_claim_the_complete_complex_solution_set():
     x, y = s.symbols("rational_nonreal_x rational_nonreal_y")
-    with pytest.raises(ValueError):
-        s.nonlinsolve([ratio(x**5-x+1, x), y-x], x, y)
+    result = s.nonlinsolve([ratio(x**5-x+1, x), y-x], x, y)
+    assert len(result) == 5
+    assert all(first == second for first, second in result)
+    assert all(not coordinate.free_symbols for point in result for coordinate in point)
 
 
 def test_constant_reciprocals_preserve_affine_families_and_polynomial_limits():

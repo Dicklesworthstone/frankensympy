@@ -91,8 +91,9 @@ def test_nonreal_fibers_cannot_be_dropped_from_complex_domain_solutions():
         lambda equations: s.solve_poly_system(equations, x, y),
         lambda equations: s.nonlinsolve(equations, (x, y)),
     ):
-        with pytest.raises(ValueError):
-            solve([quintic(x), y*y+1])
+        result = solve([quintic(x), y*y+1])
+        assert len(result) == 10
+        assert all(not coordinate.free_symbols for point in result for coordinate in point)
 
 
 @pytest.mark.parametrize("exponent", [-1, 0])
@@ -135,5 +136,7 @@ def test_radical_real_subset_cannot_hide_nonreal_quintic_points():
     # Eisenstein at 5; monotonic with one real root and four nonreal roots.
     q = x**5+5*x+5
     equations = [q*q, q*y, y*y]
-    with pytest.raises(ValueError):
-        s.solve_poly_system(equations, x, y)
+    result = s.solve_poly_system(equations, x, y)
+    assert len(result) == len(set(result)) == 5
+    assert all(second == 0 for _, second in result)
+    assert sorted(first.index for first, _ in result) == list(range(5))
