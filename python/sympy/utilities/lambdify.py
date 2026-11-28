@@ -1880,7 +1880,7 @@ class _ResidualCallable:
 
     def solve_certified(self, initial, *, tol=None, maxiter=None,
                         backend="python", max_step_norm=None,
-                        precision=32, max_attempts=12, budget=None):
+                        precision=32, max_attempts=12, max_width=None, budget=None):
         """Search for and independently certify one nonsingular real root.
 
         ``initial`` is a finite-real scalar for one variable or a flat vector
@@ -1909,12 +1909,16 @@ class _ResidualCallable:
         the search contract. A supplied ``EvaluationBudget`` spans candidate
         iterations, rejected boxes and precision escalation without resetting
         its counters. Donor cancellation remains cooperative between kernels.
+
+        An optional positive exact ``max_width`` requires a proven absolute
+        width for each root coordinate. Up to 16 subsequent refinement
+        trials share the candidate and verification budget.
         """
         from ..solvers.numerical import _solve_compiled_certified
         return _solve_compiled_certified(
             self, initial, tol=tol, maxiter=maxiter, precision=precision,
             max_attempts=max_attempts, backend=backend,
-            max_step_norm=max_step_norm, budget=budget,
+            max_step_norm=max_step_norm, max_width=max_width, budget=budget,
         )
 
 

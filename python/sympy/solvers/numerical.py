@@ -633,7 +633,7 @@ def _candidate_initial(program, initial, *, backend="frankennumpy"):
 
 
 def _solve_compiled_certified(program, initial, *, tol, maxiter, precision, max_attempts,
-                              backend="python", max_step_norm=None, budget=None):
+                              backend="python", max_step_norm=None, max_width=None, budget=None):
     from ..utilities._certified_numeric import prepare_root_search, search_root_box
 
     _check_evaluation_budget(budget)
@@ -643,6 +643,9 @@ def _solve_compiled_certified(program, initial, *, tol, maxiter, precision, max_
     # Check the original immutable program, shape, assumptions and policy
     # before running any floating candidate work or user conversion hooks.
     prepare_root_search(program, precision, max_attempts)
+    if max_width is not None:
+        from ..utilities._root_refinement import prepare_refinement, refine_accepted
+        max_width, budget = prepare_refinement(max_width, 16, budget, search_attempts=max_attempts)
     values = _candidate_initial(program, initial, backend=backend)
     try:
         if backend == "python":
@@ -663,12 +666,14 @@ def _solve_compiled_certified(program, initial, *, tol, maxiter, precision, max_
               if budget is None else
               search_root_box(program, candidate, precision, max_attempts, budget=budget))
     _check_evaluation_budget(budget)
+    if max_width is not None:
+        return refine_accepted(program, result, max_width, 16, budget)
     return result
 
 
 def nsolve_certified(expr, var, initial, *, tol=None, maxiter=None,
                      backend="python", max_step_norm=None,
-                     precision=32, max_attempts=12, budget=None):
+                     precision=32, max_attempts=12, max_width=None, budget=None):
     """Locate and independently certify one nonsingular real root locally.
 
     Accept a scalar equation and Symbol or equal-length equation/variable
@@ -685,6 +690,11 @@ def nsolve_certified(expr, var, initial, *, tol=None, maxiter=None,
     strict Krawczyk inclusion and contraction checks. Return a ``RootBoxReceipt``
     proving one unique nonsingular root in its declared box, with exact root
     enclosures. This proves nothing about other boxes or global completeness.
+
+    Set ``max_width`` to a positive exact int, Rational or Fraction to require
+    a verified absolute width for every coordinate. Up to 16 further nested
+    box checks refine the accepted root with the same budget. Exhaustion
+    raises RootSearchError with stage ``refinement``.
 
     ``backend="python"`` preserves the scaled QR/Newton candidate generator
     with default ``tol=1e-12`` and ``maxiter=200``. ``frankennumpy`` selects
@@ -742,7 +752,7 @@ def nsolve_certified(expr, var, initial, *, tol=None, maxiter=None,
     program = compile_residual_system([_equation_residual(value) for value in residuals], variables)
     return _solve_compiled_certified(
         program, initial, tol=tol, maxiter=maxiter, precision=precision, max_attempts=max_attempts,
-        backend=backend, max_step_norm=max_step_norm, budget=budget,
+        backend=backend, max_step_norm=max_step_norm, max_width=max_width, budget=budget,
     )
 
 

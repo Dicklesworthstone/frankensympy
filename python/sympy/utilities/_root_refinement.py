@@ -29,43 +29,50 @@ def _next_domain(domain, enclosure, tolerance, budget):
     return tuple(proposal)
 
 
-def refine_root_certificate(program, proof, max_width, max_steps, budget):
-    from ..solvers.numerical import RootSearchError
-
+def prepare_refinement(max_width, max_steps, budget, *, search_attempts=0):
     _check_evaluation_budget(budget)
     if type(max_steps) is not int or not 0 <= max_steps <= 32:
         raise ValueError("root refinement max_steps must be an integer from 0 through 32")
     if budget is None:
         # Each round uses a midpoint enclosure and an independent box check.
         # Each native call is capped at 256 MiB of cumulative allocation fuel.
-        # Budget the initial proof replay as well, with one ledger for all rounds.
+        # Include initial certification trials or imported proof replay.
         allowance = 512 * 1024 * 1024
         budget = _native.EvaluationBudget(
-            max_steps=allowance, max_memory_bytes=allowance * (1 + max_steps),
+            max_steps=allowance, max_memory_bytes=allowance * (1 + max_steps + search_attempts),
             max_allocations=allowance,
         )
     tolerance = _rational(max_width, budget)
     if tolerance <= 0:
         raise ValueError("root refinement requires a positive exact max_width")
+    return tolerance, budget
+
+
+def refine_root_certificate(program, proof, max_width, max_steps, budget):
+    tolerance, budget = prepare_refinement(max_width, max_steps, budget)
     if type(proof) is RootBoxReceipt:
         proof = export_receipt(proof, budget=budget)
     current = replay_program(program, proof, budget=budget)
+    return refine_accepted(program, current, tolerance, max_steps, budget)
+
+
+def _measure(receipt, tolerance, budget):
+    image = _intervals(receipt.root_enclosure, budget)
+    _charge_exact_work(budget, *(end for pair in image for end in pair),
+                       tolerance, operations=2 * len(image))
+    return image, max(hi - lo for lo, hi in image)
+
+
+def refine_accepted(program, current, tolerance, max_steps, budget):
+    """Contract a receipt freshly verified against this program by the caller."""
+    from ..solvers.numerical import RootSearchError
+
     digits = current.precision_digits
-    previous_width = None
-    rejected = []
-    for step in range(max_steps + 1):
-        image = _intervals(current.root_enclosure, budget)
-        _charge_exact_work(budget, *(end for pair in image for end in pair),
-                           tolerance, operations=2 * len(image))
-        width = max(hi - lo for lo, hi in image)
+    image, width = _measure(current, tolerance, budget)
+    failures = []
+    for _ in range(max_steps):
         if width <= tolerance:
-            _check_evaluation_budget(budget)
-            return current
-        if step == max_steps:
             break
-        if previous_width is not None and width >= previous_width / 2:
-            digits = min(128, 2 * digits)
-        previous_width = width
         domain = _next_domain(_intervals(current.domain, budget), image, tolerance, budget)
         try:
             # A checked root in this subset must be the same root: the parent
@@ -73,13 +80,21 @@ def refine_root_certificate(program, proof, max_width, max_steps, budget):
             # checks the complete original source over the entire new box.
             current = certify_root_box(program, domain, None, None, digits, budget=budget)
         except ValueError as exc:
-            rejected.append(str(exc))
+            failures.append(str(exc))
             if digits == 128:
                 break
-            # The same parent remains valid after rejection. The unchanged
-            # width causes the next trial to increase verification precision.
+            digits = min(128, 2 * digits)
+            continue
+        image, new_width = _measure(current, tolerance, budget)
+        if new_width > tolerance:
+            failures.append("verified coordinate width exceeds the target")
+        if new_width >= width / 2:
+            digits = min(128, 2 * digits)
+        width = new_width
     _check_evaluation_budget(budget)
+    if width <= tolerance:
+        return current
     raise RootSearchError(
         "refinement", f"root refinement could not prove the requested width {tolerance}",
-        failures=rejected,
+        failures=failures,
     )

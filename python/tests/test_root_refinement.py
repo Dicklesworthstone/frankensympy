@@ -60,7 +60,7 @@ def test_refinement_limits_and_cancellation_publish_no_unmet_width():
     proof = program.certify_root_box([(1, 2)])
     with pytest.raises(RootSearchError) as ex:
         program.refine_root_certificate(proof, max_width=Fraction(1, 10**80), max_steps=1)
-    assert ex.value.stage == "refinement"
+    assert ex.value.stage == "refinement" and ex.value.attempts == 1
     for invalid in (0, -1, 0.1, True):
         with pytest.raises((TypeError, ValueError)):
             program.refine_root_certificate(proof, max_width=invalid)
@@ -73,3 +73,30 @@ def test_refinement_limits_and_cancellation_publish_no_unmet_width():
     budget.cancel()
     with pytest.raises(s.EvaluationCancelled):
         program.refine_root_certificate(proof, max_width=1, budget=budget)
+
+
+@pytest.mark.parametrize("entry,backend", [
+    ("source", "python"), ("compiled", "frankennumpy"), ("compiled", "frankenscipy"),
+])
+def test_normal_solver_paths_return_verified_coordinate_accuracy(entry, backend):
+    x = s.Symbol("solve_width_x", positive=True)
+    source = x*x - 2
+    program = s.compile_residual_system(source, x)
+    width = Fraction(1, 10**40)
+    if entry == "source":
+        proof = s.nsolve_certified(source, x, 1.4, backend=backend, max_width=width)
+    else:
+        proof = program.solve_certified(1.4, backend=backend, max_width=width)
+    restored = program.replay_root_certificate(proof.to_bytes())
+    lo, hi = map(fraction, restored.root_enclosure[0])
+    assert hi - lo <= width and lo*lo <= 2 <= hi*hi
+
+
+def test_invalid_solve_width_refuses_before_numerical_candidate(monkeypatch):
+    x = s.Symbol("bad_width_x")
+    program = s.compile_residual_system(x*x - 2, x)
+    def unexpected(*args, **kwargs):
+        pytest.fail("numeric candidate was requested for an invalid width")
+    monkeypatch.setattr(type(program), "solve_candidate", unexpected)
+    with pytest.raises(TypeError):
+        program.solve_certified(1.4, backend="frankennumpy", max_width=0.01)
