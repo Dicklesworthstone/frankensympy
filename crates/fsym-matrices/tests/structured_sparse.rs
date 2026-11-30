@@ -380,6 +380,46 @@ impl BudgetMeter for RecordingMeter {
 }
 
 #[test]
+fn direct_triangular_substitution_checks_structure_and_the_original_multi_rhs_system() {
+    let expected = integers(3, 2, &[1, 0, -2, 3, 0, 1]);
+    let lower = integers(3, 3, &[2, 0, 0, 4, -1, 0, 3, 2, 5]);
+    let upper = integers(3, 3, &[2, 4, 3, 0, -1, 2, 0, 0, 5]);
+    for (matrix, rhs, forward) in [
+        (lower, integers(3, 2, &[2, 0, 6, -3, -1, 11]), true),
+        (upper, integers(3, 2, &[-6, 15, 2, -1, 0, 5]), false),
+    ] {
+        let mut meter = RecordingMeter::default();
+        assert_eq!(
+            matrix.metered_triangular_solve(&rhs, forward, &mut meter).unwrap(),
+            expected
+        );
+        let mut cancelled = RecordingMeter {
+            cancel_at: Some(meter.checkpoints),
+            ..Default::default()
+        };
+        assert_eq!(
+            matrix.metered_triangular_solve(&rhs, forward, &mut cancelled),
+            Err(MatrixError::Cancelled)
+        );
+        assert!(matches!(
+            matrix.metered_triangular_solve(&rhs, !forward, &mut RecordingMeter::default()),
+            Err(MatrixError::Solver(_))
+        ));
+        assert_eq!(matrix.solve(&rhs).unwrap(), expected);
+    }
+
+    let singular = integers(2, 2, &[1, 0, 3, 0]);
+    assert_eq!(
+        singular.metered_triangular_solve(
+            &SparseMatrix::zeros(2, 0),
+            true,
+            &mut RecordingMeter::default(),
+        ),
+        Err(MatrixError::SingularMatrix)
+    );
+}
+
+#[test]
 fn solve_accounts_generation_and_verification_and_cancels_at_every_safe_point() {
     let a = integers(2, 2, &[0, 2, 3, 4]);
     let b = integers(2, 1, &[2, 7]);

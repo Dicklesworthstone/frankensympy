@@ -667,6 +667,66 @@ fn solve_factors<M: BudgetMeter>(
     write_rows(solution, right_hand_side.cols(), work)
 }
 
+/// Solve in dependency order, retaining the original rows for the residual check.
+/// Nonzero diagonal entries in a triangular matrix prove uniqueness even for
+/// an empty right-hand side. Each update touches only stored RHS columns.
+fn solve_triangular<M: BudgetMeter>(
+    matrix: &SparseMatrix,
+    rhs: &SparseMatrix,
+    lower: bool,
+    work: &mut Work<'_, M>,
+) -> Result<SparseMatrix, MatrixError> {
+    let n = square(matrix)?;
+    if rhs.rows() != n {
+        return Err(MatrixError::ShapeMismatch(n, n, rhs.rows(), rhs.cols()));
+    }
+    let a = read_rows(matrix, work)?;
+    let b = read_rows(rhs, work)?;
+    for (row, values) in a.iter().enumerate() {
+        work.tick(1)?;
+        let outside = if lower {
+            values.last_key_value().is_some_and(|(&col, _)| col > row)
+        } else {
+            values.first_key_value().is_some_and(|(&col, _)| col < row)
+        };
+        if outside {
+            return Err(MatrixError::Solver(if lower {
+                "Matrix must be lower triangular.".into()
+            } else {
+                "Matrix is not upper triangular.".into()
+            }));
+        }
+    }
+
+    work.reserve((n as u64).saturating_mul(32))?;
+    let mut x = vec![Row::new(); n];
+    let mut count = 0;
+    for step in 0..n {
+        work.tick(1)?;
+        let row = if lower { step } else { n - 1 - step };
+        let diagonal = a[row].get(&row).ok_or(MatrixError::SingularMatrix)?;
+        let mut target = clone_row(&b[row], work)?;
+        count += target.len();
+        if count > MAX_ENTRIES {
+            return Err(limit("intermediate fill limit exceeded"));
+        }
+        for (&other, coefficient) in &a[row] {
+            work.tick(1)?;
+            if other != row {
+                subtract_scaled(&mut target, &x[other], coefficient, &mut count, work)?;
+            }
+        }
+        if !diagonal.is_one() {
+            for value in target.values_mut() {
+                *value = work.arithmetic(value, diagonal, Arithmetic::Divide)?;
+            }
+        }
+        x[row] = target;
+    }
+    check_product(&a, &x, &b, None, work)?;
+    write_rows(x, rhs.cols(), work)
+}
+
 fn subtract_scaled<M: BudgetMeter>(
     target: &mut Row,
     source: &Row,
@@ -805,7 +865,29 @@ impl SparseMatrix {
         if self.rows() != self.cols() {
             return crate::sparse_rref::solve_rectangular(self, rhs, meter);
         }
-        Ok(self.solve_certificate_with_meter(rhs, meter)?.solution)
+        let mut work = Work::new(meter);
+        let (mut lower, mut upper) = (true, true);
+        for &(row, col) in self.entries().keys() {
+            work.tick(1)?;
+            lower &= col <= row;
+            upper &= col >= row;
+            if !lower && !upper {
+                return Ok(self.solve_certificate_with_work(rhs, &mut work)?.solution);
+            }
+        }
+        solve_triangular(self, rhs, lower, &mut work)
+    }
+
+    /// Direct forward (`lower=true`) or backward substitution over literal
+    /// rationals. Check shape, triangularity, uniqueness and the original
+    /// product under the same budget, keeping all working rows sparse.
+    pub fn metered_triangular_solve<M: BudgetMeter>(
+        &self,
+        rhs: &SparseMatrix,
+        lower: bool,
+        meter: &mut M,
+    ) -> Result<SparseMatrix, MatrixError> {
+        solve_triangular(self, rhs, lower, &mut Work::new(meter))
     }
 
     /// Return the solution together with the sparse invertibility witness.
@@ -813,28 +895,27 @@ impl SparseMatrix {
         &self,
         rhs: &SparseMatrix,
     ) -> Result<SparseLinearSystemCertificate, MatrixError> {
-        self.solve_certificate_with_meter(rhs, &mut Unbounded)
+        self.solve_certificate_with_work(rhs, &mut Work::new(&mut Unbounded))
     }
 
-    fn solve_certificate_with_meter<M: BudgetMeter>(
+    fn solve_certificate_with_work<M: BudgetMeter>(
         &self,
         rhs: &SparseMatrix,
-        meter: &mut M,
+        work: &mut Work<'_, M>,
     ) -> Result<SparseLinearSystemCertificate, MatrixError> {
-        let mut work = Work::new(meter);
         let n = square(self)?;
         if rhs.rows() != n {
             return Err(MatrixError::ShapeMismatch(n, n, rhs.rows(), rhs.cols()));
         }
         // Validate RHS even if elimination will discover a singular input.
-        read_rows(rhs, &mut work)?;
-        let factorization = generate_lu(self, &mut work)?;
-        let solution = solve_factors(rhs, &factorization, &mut work)?;
+        read_rows(rhs, work)?;
+        let factorization = generate_lu(self, work)?;
+        let solution = solve_factors(rhs, &factorization, work)?;
         let certificate = SparseLinearSystemCertificate {
             solution,
             factorization,
         };
-        check_solve(self, rhs, &certificate, &mut work)?;
+        check_solve(self, rhs, &certificate, work)?;
         Ok(certificate)
     }
 }
