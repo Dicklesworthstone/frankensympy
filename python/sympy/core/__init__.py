@@ -2736,8 +2736,13 @@ class Expr(Basic):
         return expand(self, *args, **hints)
 
     def coeff(self, x: Any, n: Any = 1, right: bool = False) -> "Expr":
-        """Coefficient of ``x**n`` in the expanded sum (upstream ``coeff``)."""
+        """Extract a structural coefficient without expanding the expression."""
         x = sympify(x)
+        from ._coeff import commutative_coeff
+
+        result = commutative_coeff(self, x, n)
+        if result is not None:
+            return result
         n = sympify(n)
         target = _ONE if n == 0 else (x if n == 1 else Pow(x, n))
         terms = self.args if type(self) is Add else (self,)

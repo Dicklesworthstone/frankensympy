@@ -173,6 +173,7 @@ jobs:
               "-q", "-p", "no:cacheprovider",
               "python/tests/test_forward_mellin.py",
               "python/tests/test_radical_rationalization.py",
+              "python/tests/test_structural_coefficients.py",
               "python/tests/test_matrix_polynomial_tridiagonal.py",
               "python/tests/test_matrix_structured_charpoly.py",
               "python/tests/test_solveset_real_domains.py",
