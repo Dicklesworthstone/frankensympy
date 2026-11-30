@@ -30,6 +30,16 @@ class Point(Basic):
     def dimension(self) -> int:
         return len(self)
 
+    def intersection(self, other: Any) -> list[Any]:
+        if isinstance(other, Point):
+            return [self] if self == other else []
+        from .line import LinearEntity
+        if isinstance(other, LinearEntity):
+            return other.intersection(self)
+        if hasattr(other, "contains"):
+            return [self] if other.contains(self) else []
+        raise TypeError(f"intersection with {type(other).__name__} is not implemented")
+
     def is_collinear(self, *points: Any) -> bool:
         from .util import are_collinear
         return are_collinear(self, *points)

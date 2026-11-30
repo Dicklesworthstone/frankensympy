@@ -17,8 +17,9 @@ def intersection(*entities: Any) -> List[Any]:
     for entity in entities[2:]:
         new_res = []
         for item in res:
-            if hasattr(entity, "contains") and entity.contains(item):
-                new_res.append(item)
+            for common in item.intersection(entity):
+                if common not in new_res:
+                    new_res.append(common)
         res = new_res
     return res
 
