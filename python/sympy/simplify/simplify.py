@@ -776,7 +776,7 @@ def radsimp(expr: Any, symbolic: bool = True, max_terms: int = 4) -> Any:
     """
     from ..core import (
         Dummy, Half, NegativeOne, One, Zero, _admitted_exact_int,
-        _charge_nested_if_active, _keep_coeff,
+        _charge_nested_if_active, _keep_coeff, expand as _expand_polynomial,
     )
     from ..core._opaque_arithmetic import contains_opaque, stored_args
     from ..polys._evaluation_owners import require_original_owners
@@ -876,6 +876,16 @@ def radsimp(expr: Any, symbolic: bool = True, max_terms: int = 4) -> Any:
             if ratio < 0:
                 numerator, scale = -numerator, -scale
             return _keep_coeff(scale, numerator)
+        # A symbolic norm can be identically zero in a different polynomial
+        # form, e.g. (x + 1)**2 - (x**2 + 2*x + 1). Bound the complete
+        # expansion first; do not infer nonzero from a structural inequality.
+        if not plain(denominator):
+            return original
+        charge()
+        expanded = _expand_polynomial(denominator)
+        charge()
+        if expanded == 0:
+            return original
         # Evaluating this Mul would immediately fold sqrt(x)/x back to
         # x**(-1/2), or cancel a held input's original denominator.
         return Mul(numerator, Pow(denominator, -1), evaluate=False)

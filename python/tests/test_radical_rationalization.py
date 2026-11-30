@@ -128,6 +128,14 @@ class RadicalRationalizationAdmissionTests(unittest.TestCase):
         source = s.Pow(denominator, -1, evaluate=False)
         self.assertIs(s.radsimp(source), source)
 
+    def test_polynomial_zero_norm_is_checked_before_division(self):
+        x = s.Symbol("x")
+        radicand = x*x + 2*x + 1
+        denominator = s.Add(x + 1, s.Pow(radicand, s.Rational(1, 2), evaluate=False),
+                            evaluate=False)
+        source = s.Pow(denominator, -1, evaluate=False)
+        self.assertIs(s.radsimp(source), source)
+
     def test_original_undefined_reciprocal_is_not_published_as_a_value(self):
         source = s.Pow(0, s.Rational(-1, 2), evaluate=False)
         self.assertIs(s.radsimp(source), source)
