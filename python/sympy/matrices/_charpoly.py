@@ -242,6 +242,22 @@ def _bounded_rational_factors(poly, size, entries):
     return [], poly
 
 
+def _indexed_spectrum(poly, degree):
+    from ..polys.rootoftools import _factor_root_multiplicities
+
+    spectrum = []
+    seen = set()
+    for root, multiplicity in _factor_root_multiplicities(poly, real_radicals=True):
+        if (type(multiplicity) is not int or not 1 <= multiplicity <= degree - len(spectrum)
+                or root in seen):
+            raise ValueError("checked spectrum has invalid root multiplicities")
+        seen.add(root)
+        spectrum.extend([root] * multiplicity)
+    if len(spectrum) != degree:
+        raise ValueError("checked spectrum does not cover the characteristic polynomial degree")
+    return spectrum
+
+
 def _block_eigenvalues(size, entries):
     if size == 1:
         return [_wrap(entries.get((0, 0), sparse._REDUCTION_NATIVE_ZERO))]
@@ -257,17 +273,14 @@ def _block_eigenvalues(size, entries):
     rational, poly = _bounded_rational_factors(poly, size, entries)
     if poly is None:
         return rational
-    # Keep exactly expressible complex radicals. For an unresolved higher
-    # degree factor only exact real isolation can supply indexed identities.
+    # Keep complete explicit radical forms when available.
     radical = poly.roots()
     remaining = size - len(rational)
     if any(type(m) is not int or not 1 <= m <= remaining for m in radical.values()):
         raise RuntimeError("invalid radical eigenvalue multiplicity")
     if sum(radical.values()) == remaining:
         return rational + [root for root, m in radical.items() for _ in range(m)]
-    from ..polys.rootoftools import real_roots
-
-    return rational + real_roots(poly)
+    return rational + _indexed_spectrum(poly, remaining)
 
 
 def eigenvalue_multiplicities(matrix, *, dense):

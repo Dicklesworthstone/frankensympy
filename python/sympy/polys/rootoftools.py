@@ -83,6 +83,41 @@ def _factor_data(p: Any) -> tuple:
     return factors, real
 
 
+def _factor_root_multiplicities(poly, *, real_multiplicities=None, real_radicals=False):
+    """All exact factor-local indices, including nonreal conjugates and repetitions.
+
+    The native association checker binds the factors, their multiplicities
+    and their ordered real roots to the input polynomial. Each square-free
+    degree-d factor contributes exactly d distinct indices. Listing its
+    remaining indices needs no numerical complex isolation or ordering.
+    """
+    factors, real = _factor_data(poly)
+    if (real_multiplicities is not None
+            and [m for _, _, m in real] != list(real_multiplicities)):
+        raise ValueError("algebraic lifting changed the independently checked real-root multiplicities")
+    degree = len(_native_coefficients(poly)) - 1
+    degrees = [len(_native_coefficients(factor)) - 1 for factor, _ in factors]
+    multiplicities = [int(m) for _, m in factors]
+    if (not 1 <= degree <= 64 or any(d < 1 for d in degrees)
+            or any(not 1 <= m <= degree for m in multiplicities)
+            or sum(d*m for d, m in zip(degrees, multiplicities)) != degree):
+        raise ValueError("algebraic factors do not cover the full polynomial degree")
+
+    real_counts = [0] * len(factors)
+    roots = []
+    for number, index, multiplicity in real:
+        if (not 0 <= number < len(factors) or multiplicity != multiplicities[number]
+                or index != real_counts[number] or index >= degrees[number]):
+            raise ValueError("algebraic lifting has an invalid real factor index or multiplicity")
+        root = _make_root(CRootOf, factors[number][0], poly.gen, index, real_radicals, True)
+        roots.append((root, multiplicity))
+        real_counts[number] += 1
+    for (factor, _), count, d, mult in zip(factors, real_counts, degrees, multiplicities):
+        for index in range(count, d):
+            roots.append((_make_root(CRootOf, factor, poly.gen, index, False, False), mult))
+    return roots
+
+
 def _order(zs: list) -> list:
     """Legacy numerical order, used only in the explicitly nonreal lane."""
     scale = max([1.0] + [abs(z) for z in zs])

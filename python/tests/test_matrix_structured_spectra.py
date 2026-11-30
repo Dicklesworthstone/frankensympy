@@ -18,6 +18,14 @@ def test_defective_and_complex_blocks_keep_algebraic_multiplicity(cls):
     assert matrix.eigenvals() == {-I: 2, I: 2, 3: 38}
 
 
+def test_dense_eigenvalue_list_preserves_multiplicity_beyond_the_small_block_limit():
+    entries = {(0, 3): -1, (3, 0): 1, (0, 2): 7}
+    matrix = ImmutableMatrix(33, 33, lambda i, j: entries.get((i, j), 0))
+    values = matrix.eigenvalues()
+    assert len(values) == 33 and values.count(0) == 31
+    assert values.count(I) == values.count(-I) == 1
+
+
 def test_real_indexed_roots_compose_with_complex_radicals_across_distinct_blocks():
     x = Symbol("x")
     p = x**5 - 15*x**4 + 66*x**3 - 82*x**2 - 31*x + 54
@@ -41,15 +49,22 @@ def test_empty_symbolic_and_rectangular_sparse_spectra(cls):
         cls(5, 4, {}).eigenvals()
 
 
-def test_incomplete_nonreal_quintic_block_refuses_the_entire_spectrum():
+def test_nonreal_quintic_block_contributes_every_index_with_multiplicity():
     if not hasattr(SparseMatrix, "_native_storage"):
         pytest.skip("native exact indexed-root boundary")
     # x**5 - x + 1 has nonreal roots, and a disjoint known eigenvalue 2
     # must never be mistaken for the full spectrum.
     entries = {(i+1, i): 1 for i in range(4)}
     entries.update({(0, 4): -1, (1, 4): 1, (5, 5): 2})
-    with pytest.raises(ValueError, match="unsupported|complete"):
-        SparseMatrix(6, 6, entries).eigenvals()
+    # Repeat the quintic and retain a one-way off-block coupling.
+    entries.update({(r+6, c+6): v for (r, c), v in list(entries.items()) if r < 5})
+    entries[0, 7] = 3
+    spectrum = SparseMatrix(11, 11, entries).eigenvals()
+    assert spectrum.pop(2) == 1
+    assert len(spectrum) == 5 and set(spectrum.values()) == {2}
+    assert {root.index for root in spectrum} == set(range(5))
+    assert sum(root.is_real for root in spectrum) == 1
+    assert all(root.poly.all_coeffs() == [1, 0, 0, 0, -1, 1] for root in spectrum)
 
 
 @pytest.mark.parametrize("n,scale", [(33, 1), (34, 2)])

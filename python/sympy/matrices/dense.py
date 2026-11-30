@@ -855,10 +855,13 @@ class Matrix(MatrixBase):
         """Return a complete exact spectrum, retaining algebraic multiplicities.
 
         The native radical lane keeps its established forms. An unsupported
-        root degree may use exact indexed real roots, but only after the
-        characteristic polynomial is independently checked and every one of
-        its roots is proved real. Mixed unresolved complex spectra refuse.
+        root degree uses factor-local algebraic indices after independent
+        checks of the characteristic polynomial and its factor multiplicities.
         """
+        if self.rows > 32 and (type(self) is Matrix or type(self) is ImmutableMatrix):
+            from ._charpoly import eigenvalue_multiplicities
+            multiplicities = eigenvalue_multiplicities(self, dense=True)
+            return [root for root, count in multiplicities.items() for _ in range(count)]
         native = self._native
         try:
             return [_lift_native_result(e) for e in native.eigenvalues()]
@@ -869,16 +872,16 @@ class Matrix(MatrixBase):
                 "Exact eigenvalues unsupported for characteristic polynomial degree "
             ):
                 raise
-            algebraic = self._complete_real_algebraic_spectrum(native)
+            algebraic = self._complete_algebraic_spectrum(native)
             if algebraic is None:
                 raise
             return algebraic
 
-    def _complete_real_algebraic_spectrum(self, native):
-        """Compose checked rational characteristic coefficients and real roots."""
+    def _complete_algebraic_spectrum(self, native):
+        """Compose checked rational characteristic coefficients and exact root indices."""
         from ..core import Dummy, Half, Integer, NegativeOne, One, Zero
         from ..polys.polytools import Poly
-        from ..polys.rootoftools import real_roots
+        from ._charpoly import _indexed_spectrum
 
         if type(self) not in (Matrix, ImmutableMatrix) or not native.is_exact_rational:
             return None
@@ -897,20 +900,7 @@ class Matrix(MatrixBase):
         for coefficient in coefficients:
             polynomial = polynomial * parameter + coefficient
 
-        spectrum = []
-        seen = set()
-        for root, multiplicity in real_roots(
-            Poly(polynomial, parameter), multiple=False, radicals=True
-        ):
-            if (type(multiplicity) is not int or not 1 <= multiplicity <= dimension - len(spectrum)
-                    or root in seen):
-                raise ValueError("checked real spectrum has invalid root multiplicities")
-            seen.add(root)
-            spectrum.extend([root] * multiplicity)
-        # Exact real-root isolation establishes the entire real set. Its
-        # total algebraic multiplicity must equal the characteristic degree
-        # before that set can represent the complete complex spectrum.
-        return spectrum if len(spectrum) == dimension else None
+        return _indexed_spectrum(Poly(polynomial, parameter), dimension)
 
     def eigenvals(self):
         """Return a dict mapping eigenvalue -> multiplicity.

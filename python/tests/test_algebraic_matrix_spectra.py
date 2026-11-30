@@ -1,4 +1,4 @@
-"""Complete exact all-real matrix spectra through the actual native extension."""
+"""Complete exact real and nonreal matrix spectra through the actual native extension."""
 
 import pytest
 
@@ -110,29 +110,36 @@ def test_immutable_matrix_uses_the_same_complete_exact_lane():
     # because it lies below a binary64 root-classification threshold.
     Matrix([[1, -Rational(1, 10**80)], [1, 1]]),
 ])
-def test_unresolved_mixed_complex_spectrum_never_returns_only_real_roots(block, monkeypatch):
+def test_mixed_complex_spectrum_preserves_both_nonreal_conjugates(block, monkeypatch):
     monkeypatch.setattr(sympy, "_numeric_poly_roots", _forbid_approximation)
     monkeypatch.setattr(rootoftools, "_approximate_factor_roots", _forbid_approximation)
     matrix = diag(_jacobi(), block)
-    for operation in (matrix.eigenvalues, matrix.eigenvals):
-        with pytest.raises(ValueError):
-            operation()
+    values = matrix.eigenvalues()
+    assert len(values) == len(set(values)) == 7
+    assert set(root for root in values if root.is_real) == set(_roots())
+    nonreal = [root for root in values if not root.is_real]
+    assert {root.index for root in nonreal} == {0, 1}
+    quadratic = block.charpoly().all_coeffs()
+    for root in nonreal:
+        coeffs = root.poly.all_coeffs()
+        assert coeffs == [coeffs[0] * coefficient for coefficient in quadratic]
+    assert matrix.eigenvals() == dict.fromkeys(values, 1)
 
 
 def test_omitted_real_root_cannot_be_published_as_a_complete_spectrum(monkeypatch):
-    original = rootoftools.real_roots
+    original = rootoftools._factor_root_multiplicities
 
     def omit_one(*args, **kwargs):
         return original(*args, **kwargs)[:-1]
 
-    monkeypatch.setattr(rootoftools, "real_roots", omit_one)
-    with pytest.raises(ValueError, match="Exact eigenvalues unsupported"):
+    monkeypatch.setattr(rootoftools, "_factor_root_multiplicities", omit_one)
+    with pytest.raises(ValueError, match="does not cover"):
         _jacobi().eigenvalues()
 
 
 @pytest.mark.parametrize("mutation", ["multiplicity", "duplicate"])
 def test_malformed_real_root_multiplicity_is_rejected(monkeypatch, mutation):
-    original = rootoftools.real_roots
+    original = rootoftools._factor_root_multiplicities
 
     def corrupt(*args, **kwargs):
         roots = original(*args, **kwargs)
@@ -142,7 +149,7 @@ def test_malformed_real_root_multiplicity_is_rejected(monkeypatch, mutation):
             roots[-1] = roots[0]
         return roots
 
-    monkeypatch.setattr(rootoftools, "real_roots", corrupt)
+    monkeypatch.setattr(rootoftools, "_factor_root_multiplicities", corrupt)
     with pytest.raises(ValueError, match="invalid root multiplicities"):
         _jacobi().eigenvalues()
 
@@ -153,7 +160,7 @@ def test_root_isolation_failure_propagates_without_a_weaker_retry(monkeypatch):
     def fail(*args, **kwargs):
         raise failure
 
-    monkeypatch.setattr(rootoftools, "real_roots", fail)
+    monkeypatch.setattr(rootoftools, "_factor_root_multiplicities", fail)
     with pytest.raises(ValueError) as caught:
         _jacobi().eigenvalues()
     assert caught.value is failure
@@ -163,7 +170,9 @@ def test_native_resource_failure_does_not_enter_the_algebraic_fallback(monkeypat
     def forbidden(*args, **kwargs):
         raise AssertionError("a resource failure must remain terminal")
 
-    monkeypatch.setattr(Matrix, "_complete_real_algebraic_spectrum", forbidden)
+    monkeypatch.setattr(Matrix, "_complete_algebraic_spectrum", forbidden)
+    from sympy.matrices import _charpoly
+    monkeypatch.setattr(_charpoly, "_MAX_DIMENSION", 32)
     with pytest.raises(ValueError, match="dimensions up to 32"):
         Matrix.eye(33).eigenvalues()
 

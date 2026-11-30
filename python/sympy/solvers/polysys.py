@@ -176,40 +176,10 @@ def _checked_polynomial_solutions(wrapped_eqs, syms, *, allow_families,
 
 
 def _complete_algebraic_indices(eliminant, real_multiplicities):
-    """Enumerate all distinct factor roots without numerical root selection.
+    from ..polys.rootoftools import _factor_root_multiplicities
 
-    The native factor-association checker verifies the original monic product,
-    multiplicities, square-freeness and pairwise coprimality before returning
-    its ordered real-root associations. Each degree-d factor then contributes
-    exactly its d local indices, including all nonreal conjugates. Repeated
-    factors never duplicate a solution tuple. Complex entries follow stable
-    factor/local-index order; this does not certify their numerical ordering
-    or their complex evaluation.
-    """
-    from ..polys.rootoftools import CRootOf, _factor_data, _make_root, _native_coefficients
-
-    factors, real = _factor_data(eliminant)
-    if [multiplicity for _, _, multiplicity in real] != list(real_multiplicities):
-        raise ValueError("algebraic lifting changed the independently checked real-root multiplicities")
-    degree = len(_native_coefficients(eliminant)) - 1
-    degrees = [len(_native_coefficients(factor)) - 1 for factor, _ in factors]
-    if not 1 <= degree <= 64 or not degrees or any(d < 1 for d in degrees):
-        raise ValueError("algebraic system eliminant exceeds its bounded degree")
-    if sum(d * int(multiplicity) for d, (_, multiplicity) in zip(degrees, factors)) != degree:
-        raise ValueError("algebraic factors do not cover the full eliminant degree")
-    real_counts = [0] * len(factors)
-    roots = []
-    for factor, local, _ in real:
-        if not 0 <= factor < len(factors) or local != real_counts[factor] or local >= degrees[factor]:
-            raise ValueError("algebraic lifting has an invalid real factor index")
-        roots.append(_make_root(CRootOf, factors[factor][0], eliminant.gen, local, False, True))
-        real_counts[factor] += 1
-    for (factor, _), count, factor_degree in zip(factors, real_counts, degrees):
-        for local in range(count, factor_degree):
-            roots.append(_make_root(CRootOf, factor, eliminant.gen, local, False, False))
-    if len(roots) != sum(degrees):
-        raise ValueError("algebraic root indices do not cover every distinct solution")
-    return roots
+    return [root for root, _ in _factor_root_multiplicities(
+        eliminant, real_multiplicities=real_multiplicities)]
 
 
 def _lift_rational_component(parts, wrapped_eqs, syms):
