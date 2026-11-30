@@ -3829,9 +3829,13 @@ impl CertificationState {
                 parameters,
                 options,
                 ..
-            } => self
-                .compiled
-                .parametric_least_squares(program, &initial, &parameters, &options, budget),
+            } => self.compiled.parametric_least_squares(
+                program,
+                &initial,
+                &parameters,
+                &options,
+                budget,
+            ),
             CertificationRequest::SolveCompiledBoundedLeastSquares {
                 program,
                 initial,

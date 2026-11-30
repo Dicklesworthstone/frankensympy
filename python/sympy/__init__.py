@@ -812,6 +812,13 @@ def solveset(expression, variable=None, domain=None):
             domain = domain()
         if not isinstance(domain, Set):
             raise ValueError(f"{domain} is not a valid domain")
+    from .logic.boolalg import false, true
+    if expression is True or expression is true:
+        from .sets import Complexes
+        return Complexes() if domain is None else domain
+    if expression is False or expression is false:
+        from .sets import EmptySet
+        return EmptySet()
     from .solvers._absolute_real import solve_absolute_real
     absolute = solve_absolute_real(expression, variable, domain)
     if absolute is not None:

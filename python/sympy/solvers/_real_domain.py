@@ -416,38 +416,50 @@ def _rational_source(expression, variable):
     return expression, variable
 
 
-def _ground_domain_set(domain, polynomial, binding, count, complement):
+def _ground_domain_snapshot(domain):
+    kind = type(domain)
+    native_storage = _slot(Set, "_native_set")
+    range_storage = _slot(Range, "_range") if kind is Range else None
+    progression = range_storage.__get__(domain, Range) if range_storage is not None else None
+    if native_storage.__get__(domain, Set) is not None:
+        raise ValueError("exact discrete solveset requires a shell-owned domain")
+    if kind is Range and type(progression) is not range:
+        raise ValueError("exact solveset requires a built-in integer range")
+
+    def unchanged():
+        if (type(domain) is not kind or native_storage.__get__(domain, Set) is not None
+                or range_storage is not None and range_storage.__get__(domain, Range) is not progression):
+            raise RuntimeError("solveset domain mutated during exact evaluation")
+
+    return kind, progression, unchanged
+
+
+def _ground_domain_set(domain, snapshot, polynomial, binding, count, complement):
     from ..core import _active_callback_session, _charge_nested_if_active
     from ..polys._ground_roots import rational_ground_roots
 
     # A built-in range uses one congruence check per candidate, irrespective
     # of the size or direction of the requested progression.
-    kind = type(domain)
-    progression = None
-    if kind is Range:
-        storage = _slot(Range, "_range")
-        progression = storage.__get__(domain, Range)
-        if type(progression) is not range:
-            raise ValueError("exact solveset requires a built-in integer range")
+    kind, progression, unchanged = snapshot
     points = []
     if count:
         roots = rational_ground_roots(
             polynomial, binding, "QQ", _active_callback_session(),
-            integers_only=kind is not Rationals,
+            integers_only=kind is not Rationals, expected_distinct=count,
         )
         if len(roots) > count or any(m != 1 for m in roots.values()):
             raise ValueError("ground roots disagree with the square-free real equation")
         for value in roots:
             numerator = _native_expr(value).exact_numerator()
-            if kind is Naturals and numerator <= 0 or kind is Naturals0 and numerator < 0:
+            if (kind is Naturals and numerator <= 0) or (kind is Naturals0 and numerator < 0):
                 continue
             if progression is None or numerator in progression:
                 points.append(value)
     finite = FiniteSet(*points)
+    unchanged()
     result = Complement(domain, finite) if complement else finite
     _charge_nested_if_active(1)
-    if progression is not None and storage.__get__(domain, Range) is not progression:
-        raise RuntimeError("solveset range mutated during exact evaluation")
+    unchanged()
     return result
 
 
@@ -461,6 +473,7 @@ def solve_in_real_domain(expression, variable, domain):
     discrete = _is_exact(domain, (Rationals, Integers, Naturals, Naturals0, Range))
     if not discrete and not _is_exact(domain, _SET_TYPES):
         return None
+    ground = _ground_domain_snapshot(domain) if discrete else None
     source = _rational_source(expression, variable)
     if source is None:
         return None
@@ -477,7 +490,7 @@ def solve_in_real_domain(expression, variable, domain):
     if type(complement) is not bool or type(count) is not int or not 0 <= count <= 64:
         raise ValueError("invalid complete real equation result")
     if discrete:
-        return _ground_domain_set(domain, polynomial, _symbol_binding(variable), count, complement)
+        return _ground_domain_set(domain, ground, polynomial, _symbol_binding(variable), count, complement)
     if not count:
         result = domain if complement and snapshot.tree[0] != "EmptySet" else EmptySet()
     else:

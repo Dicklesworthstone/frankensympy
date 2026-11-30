@@ -165,8 +165,8 @@ def test_constants_and_empty_domains_keep_their_exact_meaning():
     domain = s.Union(s.Interval.open(-2, -1), s.FiniteSet(1))
     assert s.solveset(0, x, domain) is domain
     assert s.solveset(0, domain=domain) is domain
-    assert s.solveset(False, x, domain) is domain
-    assert s.solveset(True, x, domain) == s.S.EmptySet
+    assert s.solveset(True, x, domain) is domain
+    assert s.solveset(False, x, domain) == s.S.EmptySet
     assert s.solveset(7, x, domain) == s.S.EmptySet
     assert s.solveset(x**2-1, x, s.S.EmptySet) == s.S.EmptySet
 
@@ -419,3 +419,41 @@ def test_discrete_solveset_excludes_cancelled_numerator_root():
     inverse = s.Pow(x - 2, -1, evaluate=False)
     source = s.Mul(inverse, (x - 2)*(x - 5), evaluate=False)
     assert s.solveset(source, x, s.S.Integers) == s.FiniteSet(5)
+
+
+@pytest.mark.parametrize("domain", [s.S.Integers, s.S.Rationals, s.Range(8, -6, -2)])
+def test_boolean_equations_distinguish_truth_from_numeric_zero(domain):
+    x = s.Symbol("x")
+    for equation in (True, s.S.true, 0):
+        assert s.solveset(equation, x, domain) is domain
+    for equation in (False, s.S.false, 1):
+        assert s.solveset(equation, x, domain) == s.S.EmptySet
+
+
+def test_discrete_solveset_checks_original_range_during_reduction(monkeypatch):
+    x = s.Symbol("x")
+    domain = s.Range(1, 11, 2)
+    original = _native.solve_real_rational_native
+
+    def change_range(*args):
+        domain._range = range(0, 10, 2)
+        return original(*args)
+
+    monkeypatch.setattr(_native, "solve_real_rational_native", change_range)
+    with pytest.raises(RuntimeError, match="domain mutated"):
+        s.solveset(x - 3, x, domain)
+
+
+def test_discrete_solveset_refuses_a_range_with_unrelated_native_storage():
+    domain = s.Range(0, 4)
+    domain._native_set = s.Interval(5, 7)._native_set
+    x = s.Symbol("x")
+    with pytest.raises(ValueError, match="shell-owned domain"):
+        s.solveset(x - 2, x, domain)
+
+
+def test_discrete_solveset_rejects_missing_isolators_before_filtering(monkeypatch):
+    x = s.Symbol("x")
+    monkeypatch.setattr(_native, "real_root_analysis_native", lambda *args: [])
+    with pytest.raises(ValueError, match="ground-root isolators"):
+        s.solveset(x**2 - 1, x, s.S.Integers)

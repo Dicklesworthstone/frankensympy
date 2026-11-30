@@ -408,7 +408,10 @@ impl CompiledState {
             .get(&id)
             .ok_or(CertificationSessionError::UnknownCompiledSystem)?;
         let program = &resident.program;
-        fsym_numeric_consumer::validate_sparse_root_shape(program.num_vars(), program.num_residuals())?;
+        fsym_numeric_consumer::validate_sparse_root_shape(
+            program.num_vars(),
+            program.num_residuals(),
+        )?;
         let controls = super::compiled_solvers::least_squares_controls(options, budget)?;
         let (initial, parameters) = super::compiled_solvers::parametric_values(
             program.num_vars(),
@@ -418,7 +421,11 @@ impl CompiledState {
             budget,
         )?;
         let proposal = fsym_numeric_consumer::sparse_least_squares_parametric_with_meter(
-            program, &initial, &parameters, &controls, budget,
+            program,
+            &initial,
+            &parameters,
+            &controls,
+            budget,
         )?;
         let (unknowns, parameter_variables) = resident.parametric_axes(initial.len(), budget)?;
         let response = CertificationResponse::CompiledParametricLeastSquaresSolved {

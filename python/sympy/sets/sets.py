@@ -902,6 +902,16 @@ class Complement(Set):
             return self._py_args
         return (self,)
 
+    def __eq__(self, other: Any) -> bool:
+        args = getattr(self, "_py_args", None)
+        if args is None:
+            return super().__eq__(other)
+        return type(self) is type(other) and args == getattr(other, "_py_args", None)
+
+    def __hash__(self) -> int:
+        args = getattr(self, "_py_args", None)
+        return super().__hash__() if args is None else hash((type(self), args))
+
     def contains(self, other: Any) -> bool | None:
         if getattr(self, "_py_args", None) is None:
             return super().contains(other)

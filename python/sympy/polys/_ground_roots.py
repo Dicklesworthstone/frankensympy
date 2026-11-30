@@ -14,10 +14,12 @@ def _ratio(value):
     return Fraction(value.exact_numerator(), value.exact_denominator())
 
 
-def rational_ground_roots(raw, binding, domain, session, *, integers_only=False):
+def rational_ground_roots(raw, binding, domain, session, *, integers_only=False, expected_distinct=None):
     """Check the rational-root grid (or just the integers) in each isolator."""
     rows = queries._project(raw, [binding], domain, "lex", session)
     if not rows or rows[0][0][0] == 0:
+        if expected_distinct not in (None, 0):
+            raise ValueError("constant ground polynomial disagrees with the real root count")
         return {}
     degree = rows[0][0][0]
     if degree > 64:
@@ -27,6 +29,8 @@ def rational_ground_roots(raw, binding, domain, session, *, integers_only=False)
         coefficients[exponent] = _ratio(coefficient)
     lead = coefficients[-1]
     if degree == 1:
+        if expected_distinct not in (None, 1):
+            raise ValueError("linear ground polynomial disagrees with the real root count")
         root = -coefficients[0] / lead
         if integers_only and root.denominator != 1:
             return {}
@@ -46,6 +50,10 @@ def rational_ground_roots(raw, binding, domain, session, *, integers_only=False)
         raw, binding, "intervals", None, None, width,
         None, False, domain == "ZZ", session,
     )
+    if expected_distinct is not None and (
+        len(intervals) != expected_distinct or any(m != 1 for _, _, m in intervals)
+    ):
+        raise ValueError("ground-root isolators disagree with the square-free real equation")
     roots = {}
     for lower, upper, multiplicity in intervals:
         queries._charge(session, degree + 1)

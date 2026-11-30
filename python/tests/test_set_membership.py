@@ -35,6 +35,35 @@ class SetMembershipTests(unittest.TestCase):
     def setUp(self):
         self.x = s.Symbol("membership_x")
 
+    def test_cofinite_sets_have_ordered_structural_keys(self):
+        for domain in (s.S.Integers, s.S.Rationals, s.Range(10, 0, -1)):
+            a = s.Complement(domain, s.FiniteSet(1, 3))
+            b = s.Complement(domain, s.FiniteSet(3, 1))
+            self.assertEqual(a, a)
+            self.assertEqual(a, b)
+            self.assertEqual(hash(a), hash(b))
+            self.assertEqual({a: 17}[b], 17)
+            self.assertNotEqual(a, s.Complement(domain, s.FiniteSet(1)))
+            self.assertNotEqual(a, s.Complement(s.FiniteSet(1, 3), domain))
+            self.assertNotEqual(a, domain)
+        self.assertNotEqual(s.Complement(s.S.Integers, s.FiniteSet(1)),
+                            s.Complement(s.S.Rationals, s.FiniteSet(1)))
+
+    def test_structural_and_native_relative_complements_have_separate_keys(self):
+        shell = s.Complement(s.S.Integers, s.FiniteSet(1))
+        native = s.Complement(s.Interval(0, 3), s.FiniteSet(1))
+        duplicate = s.Complement(s.Interval(0, 3), s.FiniteSet(1))
+        self.assertEqual({native: 17}[duplicate], 17)
+        self.assertNotEqual(shell, native)
+        self.assertNotEqual(native, shell)
+
+    def test_singleton_progression_keys_retain_the_step(self):
+        unit, stride = s.Range(0, 1, 1), s.Range(0, 1, 2)
+        self.assertNotEqual(unit, stride)
+        self.assertEqual(unit, s.Range(0, 1, 1))
+        holes = s.FiniteSet(self.x)
+        self.assertNotEqual(s.Complement(unit, holes), s.Complement(stride, holes))
+
     def test_symbolic_finite_membership_is_not_a_negative_answer(self):
         values = s.FiniteSet(self.x)
         self.assertIs(values.contains(self.x), True)

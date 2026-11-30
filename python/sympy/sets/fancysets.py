@@ -300,7 +300,12 @@ class Range(Set):
         return None
 
     def __eq__(self, other: Any) -> bool:
-        return isinstance(other, Range) and self._range == other._range
+        if not isinstance(other, Range):
+            return False
+        # Equal value sequences can have distinct canonical Range arguments
+        # (a singleton with different steps). Preserve those structural keys.
+        left, right = self._range, other._range
+        return (left.start, left.stop, left.step) == (right.start, right.stop, right.step)
 
     def __hash__(self) -> int:
         return hash(("Range", self._range.start, self._range.stop, self._range.step))
