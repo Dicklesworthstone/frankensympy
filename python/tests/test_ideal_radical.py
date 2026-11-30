@@ -91,11 +91,40 @@ def test_unit_ideal_is_radical_and_admitted_in_its_original_ring(sources):
     assert original.is_radical is True
 
 
+@pytest.mark.parametrize("options", [{"domain": "QQ"}, {"domain": "ZZ"}, {"modulus": 5}])
+def test_monomial_radical_in_positive_dimension(options):
+    x, y, z = s.symbols("radical_component_x radical_component_y radical_component_z")
+    ideal = s.groebner([x], x, y, z, order="grevlex", **options)
+    # Nonminimal presentation; the support xyz is redundant, y*z and x*y are not.
+    ideal.exprs[:] = [0, 2*x**4*y**3, x*y*z, 3*y**2*z**2, y**4*z]
+    result = ideal.radical()
+    assert result.exprs == [x*y, y*z]
+    assert result.gens == (x, y, z) and result.order == "lex"
+    assert ideal.is_radical is False and result.is_radical is True
+    assert result.radical() == result
+    assert not result.contains(x) and not result.contains(y)
+    assert not result.contains(z) and not result.contains(x*z)
+
+
 @pytest.mark.parametrize("sources", [[], [0], ["x"], ["xy"]])
-def test_positive_dimensional_ideals_raise_instead_of_false_or_partial_results(sources):
+def test_zero_and_square_free_monomial_ideals_are_radical(sources):
     x, y = s.symbols("radical_dimension_x radical_dimension_y")
     sources = [x if value == "x" else x*y if value == "xy" else value for value in sources]
     original = GroebnerBasis(sources, (x, y), "QQ", "lex")
+    assert original.is_radical is True
+    assert original.radical().exprs == [expr for expr in sources if expr != 0]
+
+
+def test_redundant_powers_do_not_change_an_already_radical_ideal():
+    x, y = s.symbols("radical_redundant_x radical_redundant_y")
+    original = GroebnerBasis([x*y, x**3*y**2, x*y], (x, y), "QQ", "grlex")
+    assert original.radical().exprs == [x*y]
+    assert original.is_radical is True
+
+
+def test_general_positive_dimensional_ideal_still_raises():
+    x, y = s.symbols("radical_curve_x radical_curve_y")
+    original = GroebnerBasis([(y-x**2)**2], (x, y), "QQ", "lex")
     with pytest.raises(ValueError, match="zero-dimensional"):
         original.radical()
     with pytest.raises(ValueError, match="zero-dimensional"):

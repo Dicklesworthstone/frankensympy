@@ -1,4 +1,4 @@
-//! Checked radicals of bounded zero-dimensional ideals over QQ.
+//! Checked radicals of monomial and bounded zero-dimensional ideals over QQ.
 //!
 //! For every coordinate, generation obtains a univariate annihilator in the
 //! original ideal and proposes its square-free part h_i. The independent
@@ -12,10 +12,12 @@
 //! checked Groebner and division identities, not new portable kernel claims.
 //! Separate cumulative generator/verifier meters cover all nested operations.
 //! Coordinate degree and nilpotence exponent are at most 64; powered witness
-//! degree remains at most 256. Positive-dimensional ideals refuse explicitly.
+//! degree remains at most 256. Monomial presentations in any dimension have a
+//! separate support-based generator and divisibility verifier.
 
 #![forbid(unsafe_code)]
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use fsym_budget::BudgetMeter;
@@ -24,7 +26,7 @@ use num_traits::{One, Zero};
 
 use crate::division::{
     MAX_BASIS, MAX_DEGREE, MAX_VARIABLES, PolynomialWork, Terms, accumulate, copy_poly,
-    divide_with_work, multiply_polynomials, refused, ring_storage, same_ring, validate_poly,
+    divide_with_work, divides, multiply_polynomials, refused, ring_storage, same_ring, validate_poly,
 };
 use crate::{
     MultivariatePoly, PolyError, TermOrder, VerifiedGroebnerBasis, checked_elimination_ideal,
@@ -601,4 +603,187 @@ pub fn checked_zero_dimensional_radical(
         &mut generation,
         &mut verification,
     )
+}
+
+/// Canonical reduced Lex generators of a checked monomial radical.
+pub struct CheckedMonomialRadical<P> {
+    pub(crate) basis: Vec<P>,
+    pub(crate) changed: bool,
+}
+
+impl<P> CheckedMonomialRadical<P> {
+    pub fn basis(&self) -> &[P] {
+        &self.basis
+    }
+
+    pub fn changed_ideal(&self) -> bool {
+        self.changed
+    }
+}
+
+/// Generate support-minimal monomials. The verifier works directly with the
+/// source exponents, independently of the masks used during generation.
+pub(crate) fn monomial_radical_powers<'a, C: 'a>(
+    inputs: impl ExactSizeIterator<Item = &'a BTreeMap<Vec<u32>, C>>,
+    width: usize,
+    generation: &mut PolynomialWork<'_, impl BudgetMeter>,
+    verification: &mut PolynomialWork<'_, impl BudgetMeter>,
+) -> Result<Option<CheckedMonomialRadical<Vec<u32>>>, PolyError> {
+    if width > MAX_VARIABLES || inputs.len() > MAX_BASIS {
+        return Err(refused(
+            "monomial radical exceeds its ring or generator bound",
+        ));
+    }
+    let count = inputs.len();
+    generation.allocate(count * std::mem::size_of::<&[u32]>())?;
+    generation.allocate(count * std::mem::size_of::<u16>())?;
+    let mut originals = Vec::with_capacity(count);
+    let mut supports = Vec::with_capacity(count);
+    for terms in inputs {
+        generation.tick(width + 1)?;
+        if terms.len() > 1 {
+            return Ok(None);
+        }
+        if let Some(powers) = terms.keys().next() {
+            let mut mask = 0_u16;
+            for (axis, &power) in powers.iter().enumerate() {
+                if power > 0 {
+                    mask |= 1 << axis;
+                }
+            }
+            originals.push(powers.as_slice());
+            supports.push(mask);
+        }
+    }
+    generation.tick(supports.len() * supports.len() + 1)?;
+    supports.sort_unstable();
+    supports.dedup();
+    generation.allocate(supports.len() * std::mem::size_of::<Vec<u32>>())?;
+    let mut basis: Vec<Vec<u32>> = Vec::with_capacity(supports.len());
+    for &mask in &supports {
+        generation.tick(supports.len() + width)?;
+        if !supports
+            .iter()
+            .any(|&other| other != mask && other & mask == other)
+        {
+            generation.allocate(width * std::mem::size_of::<u32>())?;
+            basis.push(
+                (0..width)
+                    .map(|i| u32::from(mask & (1 << i) != 0))
+                    .collect(),
+            );
+        }
+    }
+    generation.tick(basis.len() * basis.len() * (width + 1) + 1)?;
+    basis.sort_unstable_by(|a, b| b.cmp(a));
+    let changed = verify_monomial_radical(&originals, &basis, width, verification)?;
+    generation.tick(1)?;
+    Ok(Some(CheckedMonomialRadical { basis, changed }))
+}
+
+fn verify_monomial_radical(
+    originals: &[&[u32]],
+    basis: &[Vec<u32>],
+    width: usize,
+    verification: &mut PolynomialWork<'_, impl BudgetMeter>,
+) -> Result<bool, PolyError> {
+    // I ⊆ J. Every source must be a multiple of an output generator.
+    for &source in originals {
+        verification.tick((basis.len() + 1) * (width + 1))?;
+        if !basis.iter().any(|candidate| divides(candidate, source)) {
+            return Err(refused("monomial radical omits an input"));
+        }
+    }
+
+    let mut changed = false;
+    for (index, candidate) in basis.iter().enumerate() {
+        verification.tick((basis.len() + 2 * originals.len() + 3) * (width + 1))?;
+        // A square-free monomial ideal is radical. Minimality and descending
+        // Lex order establish that its monic output is the reduced basis.
+        if candidate.len() != width
+            || candidate.iter().any(|&e| e > 1)
+            || (index > 0 && basis[index - 1] <= *candidate)
+            || basis
+                .iter()
+                .enumerate()
+                .any(|(j, m)| j != index && divides(m, candidate))
+        {
+            return Err(refused("invalid reduced square-free monomial basis"));
+        }
+        // J ⊆ radical(I). A power of this candidate is a multiple of an
+        // original generator exactly when it includes that generator's support.
+        if !originals.iter().any(|source| {
+            source
+                .iter()
+                .zip(candidate)
+                .all(|(&e, &c)| e == 0 || c == 1)
+        }) {
+            return Err(refused("monomial radical lacks a source power witness"));
+        }
+        changed |= !originals.iter().any(|source| divides(source, candidate));
+    }
+    verification.tick(1)?;
+    Ok(changed)
+}
+
+/// Compute the radical of any ideal presented by monomials over QQ, including
+/// the zero ideal in positive dimension. Nonmonomial sources yield None after
+/// admission, allowing the caller to use the general zero-dimensional kernel.
+pub fn checked_monomial_radical(
+    inputs: &[MultivariatePoly],
+    generators: &[Symbol],
+    generator: &mut impl BudgetMeter,
+    verifier: &mut impl BudgetMeter,
+) -> Result<Option<CheckedMonomialRadical<MultivariatePoly>>, PolyError> {
+    let mut generation = PolynomialWork::new(generator);
+    let mut verification = PolynomialWork::new(verifier);
+    admit(inputs, generators, &mut generation)?;
+    let Some(powers) = monomial_radical_powers(
+        inputs.iter().map(MultivariatePoly::terms),
+        generators.len(),
+        &mut generation,
+        &mut verification,
+    )?
+    else {
+        return Ok(None);
+    };
+    generation.allocate(powers.basis.len() * std::mem::size_of::<MultivariatePoly>())?;
+    let mut basis = Vec::with_capacity(powers.basis.len());
+    for monomial in powers.basis {
+        generation.allocate(ring_storage(generators) + 256)?;
+        let mut polynomial = MultivariatePoly::zero(generators.to_vec());
+        polynomial.terms.insert(monomial, BigRational::one());
+        basis.push(polynomial);
+    }
+    generation.tick(1)?;
+    verification.tick(1)?;
+    Ok(Some(CheckedMonomialRadical {
+        basis,
+        changed: powers.changed,
+    }))
+}
+
+#[cfg(test)]
+mod monomial_tests {
+    use super::*;
+    use fsym_budget::Unbounded;
+
+    #[test]
+    fn verifier_rejects_missing_added_nonsquarefree_and_nonminimal_generators() {
+        let source: &[&[u32]] = &[&[2, 1, 0], &[0, 3, 2]];
+        let xy = vec![1, 1, 0];
+        let yz = vec![0, 1, 1];
+        let mut meter = Unbounded;
+        let mut work = PolynomialWork::new(&mut meter);
+        assert!(verify_monomial_radical(source, &[xy.clone(), yz.clone()], 3, &mut work).unwrap());
+        for wrong in [
+            vec![xy.clone()],
+            vec![vec![0, 1, 0]],
+            vec![vec![2, 1, 0], yz.clone()],
+            vec![vec![1, 1, 1], xy.clone(), yz.clone()],
+            vec![yz, xy],
+        ] {
+            assert!(verify_monomial_radical(source, &wrong, 3, &mut work).is_err());
+        }
+    }
 }

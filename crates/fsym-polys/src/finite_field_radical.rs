@@ -1,4 +1,4 @@
-//! Complete checked radicals of bounded zero-dimensional ideals over F_p.
+//! Complete checked radicals of monomial and bounded zero-dimensional ideals over F_p.
 //!
 //! Coordinate elimination gives univariate annihilators. Complete, independently
 //! Rabin-checked factorization removes every multiplicity, including inseparable
@@ -16,7 +16,8 @@
 //! augmented basis also has at most32 generators, and h^k has degree at most64.
 //! All nested work and output copies share separate cumulative 20M-step/128MiB
 //! generation and verification caps. These are immutable in-process receipts,
-//! not a new portable proof family. Positive-dimensional nonconstant ideals refuse.
+//! not a new portable proof family. Monomial ideals additionally admit a support-based
+//! radical computation in arbitrary dimension.
 
 #![forbid(unsafe_code)]
 
@@ -36,6 +37,7 @@ use crate::{
     checked_prime_field_elimination_ideal, checked_prime_field_factorization,
     checked_prime_field_groebner_basis,
 };
+use crate::radical::{CheckedMonomialRadical, monomial_radical_powers};
 use fsym_budget::BudgetMeter;
 use fsym_core::Symbol;
 
@@ -545,4 +547,44 @@ pub fn checked_prime_field_zero_dimensional_radical(
     generation.tick(1)?;
     verification.tick(1)?;
     Ok(result)
+}
+
+/// Compute a monomial ideal radical in its original prime field, in any dimension.
+pub fn checked_prime_field_monomial_radical(
+    generators: &[Symbol],
+    prime: u64,
+    inputs: &[Polynomial],
+    generator: &mut impl BudgetMeter,
+    verifier: &mut impl BudgetMeter,
+) -> Result<Option<CheckedMonomialRadical<Polynomial>>, PolyError> {
+    let mut generation = PolynomialWork::new(generator);
+    let mut verification = PolynomialWork::new(verifier);
+    admit(generators, prime, inputs, &mut generation)?;
+    let Some(powers) = monomial_radical_powers(
+        inputs.iter().map(Polynomial::terms),
+        generators.len(),
+        &mut generation,
+        &mut verification,
+    )?
+    else {
+        return Ok(None);
+    };
+    generation.allocate(powers.basis.len() * std::mem::size_of::<Polynomial>())?;
+    let mut basis = Vec::with_capacity(powers.basis.len());
+    for monomial in powers.basis {
+        generation.allocate(128)?;
+        let terms = Terms::from([(monomial, 1)]);
+        basis.push(copied_polynomial(
+            generators,
+            prime,
+            &terms,
+            &mut generation,
+        )?);
+    }
+    generation.tick(1)?;
+    verification.tick(1)?;
+    Ok(Some(CheckedMonomialRadical {
+        basis,
+        changed: powers.changed,
+    }))
 }

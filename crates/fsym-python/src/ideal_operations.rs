@@ -362,12 +362,11 @@ pub(crate) fn lift_basis(
     Ok(values)
 }
 
-/// The complete radical of a bounded zero-dimensional ideal over QQ.
+/// The complete radical of a monomial or bounded zero-dimensional ideal over QQ.
 ///
-/// The immutable native receipt checks nilpotence membership, square-free
-/// coordinate annihilators and the exact augmented ideal before publication.
-/// The returned flag reports whether the ideal changed, not whether its
-/// algebraic zero set changed. Positive-dimensional ideals remain unsupported.
+/// Monomial ideals use independently checked support and divisibility identities.
+/// Other finite quotients use nilpotence and square-free coordinate witnesses.
+/// The returned flag reports whether removal of multiplicities changed the ideal.
 #[pyfunction]
 pub fn ideal_radical_native(
     equations: &Bound<'_, PyList>,
@@ -376,6 +375,18 @@ pub fn ideal_radical_native(
     let (mut generator, mut verifier) = (budget(), budget());
     let variables = symbols(variables, &mut generator)?;
     let inputs = polynomials(equations, &variables, &mut generator)?;
+    let ring_bytes = variables.iter().map(|symbol| symbol.name.len() + 128).sum();
+    if let Some(monomial) = fsym_polys::checked_monomial_radical(
+        &inputs,
+        &variables,
+        &mut generator,
+        &mut verifier,
+    )
+    .map_err(to_value_error)?
+    {
+        let values = lift_basis(monomial.basis(), ring_bytes, &mut generator, &mut verifier)?;
+        return Ok((values, monomial.changed_ideal()));
+    }
     let result = fsym_polys::checked_zero_dimensional_radical(
         &inputs,
         &variables,
@@ -384,7 +395,6 @@ pub fn ideal_radical_native(
     )
     .map_err(to_value_error)?;
     let changed = result.changed_ideal();
-    let ring_bytes = variables.iter().map(|symbol| symbol.name.len() + 128).sum();
     let values = lift_basis(
         result.basis().basis(),
         ring_bytes,

@@ -106,10 +106,20 @@ def test_explicit_constant_fields_are_already_reduced():
     assert zero.is_radical is True and unit.is_radical is True
 
 
-@pytest.mark.parametrize("zero", [False, True])
-def test_positive_dimensional_ideal_raises_instead_of_partial_radical(zero):
+def test_positive_dimensional_monomial_sources_reduce_in_their_field():
     x, y = s.symbols("finite_radical_dimension_x finite_radical_dimension_y")
-    original = s.groebner([] if zero else [x*x], x, y, modulus=3)
+    original = s.groebner([x], x, y, modulus=3, symmetric=False, polys=True)
+    original.exprs[:] = [3*y**2, 2*x**3*y]
+    result = original.radical()
+    assert result.exprs == [x*y] and result.is_radical is True
+    assert result[0].get_modulus() == 3 and result._symmetric is False
+    original.exprs[:] = [3*y**2]
+    assert original.radical().exprs == [] and original.is_radical is True
+
+
+def test_nonmonomial_positive_dimensional_ideal_still_raises():
+    x, y = s.symbols("finite_radical_curve_x finite_radical_curve_y")
+    original = s.groebner([(x+y)**2], x, y, modulus=3)
     with pytest.raises(ValueError, match="zero-dimensional"):
         original.radical()
     with pytest.raises(ValueError, match="zero-dimensional"):

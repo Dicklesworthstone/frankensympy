@@ -16,7 +16,8 @@ use fsym_core::Symbol;
 use fsym_polys::{
     PrimeFieldMultivariatePolynomial as Polynomial, checked_prime_field_elimination_ideal,
     checked_prime_field_ideal_intersection, checked_prime_field_ideal_quotient,
-    checked_prime_field_ideal_saturation, checked_prime_field_zero_dimensional_radical,
+    checked_prime_field_ideal_saturation, checked_prime_field_monomial_radical,
+    checked_prime_field_zero_dimensional_radical,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -55,8 +56,8 @@ fn publish(
     Ok(result)
 }
 
-/// Remove all nilpotents from a finite quotient without restricting geometric
-/// solutions to F_p-valued points. Every retained source is admitted before
+/// Remove all nilpotents from a monomial ideal or finite quotient, preserving
+/// the full geometric locus. Every retained source is admitted before
 /// unit-ideal or dimension decisions; results use the complete reduced Lex basis.
 #[pyfunction]
 #[pyo3(signature = (sources, variables, prime, symmetric=true, source_variables=None))]
@@ -82,6 +83,18 @@ pub fn prime_field_ideal_radical_native(
         &mut generator,
         &mut verifier,
     )?;
+    if let Some(monomial) = checked_prime_field_monomial_radical(
+        &variables,
+        prime,
+        &inputs,
+        &mut generator,
+        &mut verifier,
+    )
+    .map_err(polynomial_error)?
+    {
+        let values = publish(monomial.basis(), symmetric, &mut generator, &mut verifier)?;
+        return Ok((values, monomial.changed_ideal()));
+    }
     let receipt = checked_prime_field_zero_dimensional_radical(
         &variables,
         prime,
