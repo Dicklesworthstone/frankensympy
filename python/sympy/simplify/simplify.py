@@ -762,70 +762,198 @@ def ratsimp(expr: Any) -> Any:
     return cancel(together(expr))
 
 
-def radsimp(expr: Any, **kwargs: Any) -> Any:
-    """Rationalize the denominator of a radical expression."""
+def radsimp(expr: Any, symbolic: bool = True, max_terms: int = 4) -> Any:
+    """Rationalize simple exact square-root denominators with bounded work.
+
+    This slice handles a reciprocal square root and a binomial containing
+    one or two square roots. ``symbolic=False`` leaves denominators with
+    free symbols unchanged; ``max_terms`` bounds the radical terms. As in
+    SymPy, symbolic conjugation is a formal expression transformation and
+    may introduce removable poles. It is not a global domain certificate.
+
+    Original held arguments are retained. Opaque/noncommutative expressions,
+    nested radicals and denominators with internal poles stay unchanged.
+    """
+    from ..core import (
+        Dummy, Half, NegativeOne, One, Zero, _admitted_exact_int,
+        _charge_nested_if_active, _keep_coeff,
+    )
+    from ..core._opaque_arithmetic import contains_opaque, stored_args
+    from ..polys._evaluation_owners import require_original_owners
+    from ..polys.polytools import _RationalCancelSource
+
+    require_original_owners()
+    if type(symbolic) is not bool:
+        raise TypeError("radsimp symbolic must be a bool")
+    limit = int(max_terms) if type(max_terms) is bool else _admitted_exact_int(max_terms)
+    if limit is None:
+        raise TypeError("radsimp max_terms must be an integer")
     expr = sympify(expr)
-    if isinstance(expr, (Mul, Add)):
-        parts = [radsimp(a, **kwargs) for a in expr.args]
-        if parts != list(expr.args):
-            from ..core import expand as _expand
-
-            rebuilt = Mul(*parts) if isinstance(expr, Mul) else Add(*parts)
-            return _expand(rebuilt) if isinstance(expr, Mul) else rebuilt
+    # Conversion can be a supervised Python effect; recheck owners before
+    # the retained-source reader consults any built-in scalar protocol.
+    require_original_owners()
+    if contains_opaque(expr):
         return expr
-    # Oracle-pinned: Pow(c, -1/2) rationalizes to sqrt(c)/2
-    # (radsimp(1/sqrt(2)) -> Mul(Rational(1, 2), Pow(2, 1/2))).
-    if isinstance(expr, Pow) and isinstance(expr.args[1], Rational) and expr.args[1] == Rational(-1, 2):
-        return Mul(Rational(1, 2), sqrt(expr.args[0]))
-    if isinstance(expr, Pow) and expr.args[1] == -1:
-        den = expr.args[0]
-        if isinstance(den, Pow) and den.args[1] == Rational(1, 2):
-            c = den.args[0]
-            return Mul(sqrt(c), Pow(c, -1))
-        if isinstance(den, Add) and len(den.args) == 2:
-            term1, term2 = den.args
+    source = _RationalCancelSource(expr, ())
+    remaining = 65_536
+    cache = {}
+    numbers = (Integer, Rational, Zero, One, NegativeOne, Half)
 
-            def _get_sqrt(t: Any):
-                if isinstance(t, Pow) and t.args[1] == Rational(1, 2):
-                    return Integer(1), t.args[0]
-                if isinstance(t, Mul):
-                    for f in t.args:
-                        if isinstance(f, Pow) and f.args[1] == Rational(1, 2):
-                            rest = [x for x in t.args if x != f]
-                            coeff = Mul(*rest) if len(rest) > 1 else rest[0]
-                            return coeff, f.args[0]
+    def charge(depth=0):
+        nonlocal remaining
+        cost = 1 + 2 * len(source.nodes)
+        if depth > 64 or cost > remaining:
+            raise ValueError("radsimp exceeds its work/depth limit")
+        remaining -= cost
+        require_original_owners()
+        source.unchanged()
+        _charge_nested_if_active(cost)
+        require_original_owners()
+        source.unchanged()
+
+    def children(value):
+        identity = id(value)
+        if identity not in cache:
+            retained = stored_args(value)
+            args = value.args if retained is None else retained
+            cache[identity] = (value, args, retained is not None)
+        return cache[identity][1]
+
+    def number(value):
+        return Fraction(value.p, value.q) if type(value) in numbers else None
+
+    def shape(value, depth=0):
+        """Preflight polynomial work before squaring a retained coefficient."""
+        charge(depth)
+        ratio = number(value)
+        if ratio is not None:
+            result = 1, 0, max(ratio.numerator.bit_length(), ratio.denominator.bit_length())
+        elif type(value) in (Symbol, Dummy):
+            result = 1, 1, 1
+        elif type(value) in (Add, Mul):
+            args = children(value)
+            if len(args) > 16:
                 return None
+            result = (0, 0, 0) if type(value) is Add else (1, 0, 0)
+            for child in args:
+                child_shape = shape(child, depth + 1)
+                if child_shape is None:
+                    return None
+                terms, degree, bits = result
+                count, power, size = child_shape
+                result = ((terms + count, max(degree, power), max(bits, size) + 1)
+                          if type(value) is Add else
+                          (terms * count, degree + power, bits + size + 1))
+                if result[0] > 64 or result[1] > 16 or result[2] > 512:
+                    return None
+        elif type(value) is Pow:
+            base, exponent = children(value)
+            power = number(exponent)
+            if power is None or power.denominator != 1 or not 1 <= power <= 16:
+                return None
+            base_shape = shape(base, depth + 1)
+            if base_shape is None:
+                return None
+            count, degree, bits = base_shape
+            power = power.numerator
+            result = count**power, degree*power, (bits + count.bit_length())*power
+        else:
+            return None
+        return result if result[0] <= 64 and result[1] <= 16 and result[2] <= 512 else None
 
-            s1 = _get_sqrt(term1)
-            s2 = _get_sqrt(term2)
-            if s2 is not None and s1 is None:
-                a = term1
-                b, c = s2
-                conj = a - b * sqrt(c)
-                den_norm = a**2 - b**2 * c
-                if isinstance(conj, Add):
-                    return Add(*(t / den_norm for t in conj.args))
-                return conj / den_norm
-            elif s1 is not None and s2 is None:
-                a = term2
-                b, c = s1
-                conj = a - b * sqrt(c)
-                den_norm = a**2 - b**2 * c
-                if isinstance(conj, Add):
-                    return Add(*(t / den_norm for t in conj.args))
-                return conj / den_norm
-    # Oracle-pinned: an all-negative-power Add fuses over the common
-    # denominator (radsimp(1/x + 1/y) -> Pow(x, -1) * Pow(y, -1) * (x + y)).
-    from ..polys import together
-    if isinstance(expr, Add) and expr.args and all(
-        isinstance(t, Pow)
-        and isinstance(t.args[0], Symbol)
-        and isinstance(t.args[1], Integer)
-        and t.args[1].p < 0
-        for t in expr.args
-    ):
-        return together(expr)
-    return expr
+    def plain(value):
+        """A small polynomial grammar, excluding original poles and branches."""
+        return shape(value) is not None
+
+    def fraction(numerator, denominator, original):
+        # A zero norm can occur for a nonzero source when formal radical
+        # generators are dependent. Never manufacture 0/0 in that case.
+        if denominator == 0:
+            return original
+        ratio = number(denominator)
+        if ratio is not None:
+            scale = Rational(ratio.denominator, ratio.numerator)
+            if ratio < 0:
+                numerator, scale = -numerator, -scale
+            return _keep_coeff(scale, numerator)
+        # Evaluating this Mul would immediately fold sqrt(x)/x back to
+        # x**(-1/2), or cancel a held input's original denominator.
+        return Mul(numerator, Pow(denominator, -1), evaluate=False)
+
+    def root(term):
+        if type(term) is Pow:
+            base, exponent = children(term)
+            if number(exponent) == Fraction(1, 2) and plain(base):
+                return Integer(1), base
+        if type(term) is Mul:
+            args = children(term)
+            for index, factor in enumerate(args):
+                if type(factor) is not Pow:
+                    continue
+                base, exponent = children(factor)
+                rest = args[:index] + args[index + 1:]
+                if (number(exponent) == Fraction(1, 2) and plain(base)
+                        and all(plain(value) for value in rest)):
+                    return Mul(*rest), base
+        return None
+
+    def visit(value, depth=0):
+        charge(depth)
+        if type(value) in (Mul, Add):
+            args = children(value)
+            parts = tuple(visit(arg, depth + 1) for arg in args)
+            if all(left is right for left, right in zip(parts, args)):
+                return value
+            return type(value)(*parts, evaluate=not cache[id(value)][2])
+        if type(value) is not Pow:
+            return value
+        base, exponent = children(value)
+        power = number(exponent)
+        if power not in (Fraction(-1, 2), -1):
+            return value
+        if not symbolic and base.free_symbols:
+            return value
+        if power == Fraction(-1, 2):
+            # The pinned numeric Pow evaluates to its rationalized form even
+            # when max_terms=0; the limit applies to symbolic conjugation.
+            if limit < 1 and base.free_symbols:
+                return value
+            if not plain(base) or number(base) == 0:
+                return value
+            return fraction(sqrt(base), base, value)
+        radical = root(base)
+        if radical is not None:
+            if limit < 1 and base.free_symbols:
+                return value
+            coefficient, radicand = radical
+            if coefficient == 0 or number(radicand) == 0:
+                return value
+            return fraction(sqrt(radicand), coefficient * radicand, value)
+        if type(base) is not Add or len(children(base)) != 2:
+            return value
+        first, second = children(base)
+        left, right = root(first), root(second)
+        count = int(left is not None) + int(right is not None)
+        if not count or count > limit:
+            return value
+        if left is not None and right is not None:
+            a, b = left
+            c, d = right
+            return fraction(first - second, a**2*b - c**2*d, value)
+        ordinary, radical = (first, right) if right is not None else (second, left)
+        if not plain(ordinary):
+            return value
+        coefficient, radicand = radical
+        return fraction(ordinary - coefficient * sqrt(radicand),
+                        ordinary**2 - coefficient**2 * radicand, value)
+
+    charge()
+    if any(symbol.is_commutative is False for symbol in expr.free_symbols):
+        charge()
+        return expr
+    result = visit(expr)
+    charge()
+    return result
 
 
 def logcombine(expr: Any, force: bool = False, **kwargs: Any) -> Any:
