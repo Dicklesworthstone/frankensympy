@@ -604,6 +604,23 @@ pub enum CertificationRequest {
         radii: Vec<String>,
         precision_digits: u32,
     },
+    /// Solve at the parameter midpoint to select the common unknown box, then
+    /// adaptively split parameter coordinates and independently check every
+    /// cell. The leaf limit bounds the search. An unresolved cell refuses
+    /// the entire family, including when the midpoint solver converged.
+    SolveAndCertifyCompiledParametricCover {
+        schema_version: u32,
+        program: CompiledResidualSystemId,
+        problem: ParametricProblemId,
+        family: ParametricFamilyId,
+        initial: Vec<String>,
+        parameter_domain: Vec<ExactInterval>,
+        #[serde(default)]
+        options: CompiledRootSolveOptions,
+        radii: Vec<String>,
+        precision_digits: u32,
+        max_leaves: usize,
+    },
     /// Propose a numerical root, then independently check its original sources
     /// on an exact box. Positive decimal/rational radii and precision are explicit;
     /// no widening or backend fallback occurs. Only a successful protected check
@@ -1137,6 +1154,7 @@ impl CertificationRequest {
             | Self::SolveCompiledParametricSystem { schema_version, .. }
             | Self::SolveCompiledSparseParametricSystem { schema_version, .. }
             | Self::SolveAndCertifyCompiledParametricSystem { schema_version, .. }
+            | Self::SolveAndCertifyCompiledParametricCover { schema_version, .. }
             | Self::SolveAndCertifyCompiledResidualSystem { schema_version, .. }
             | Self::SolveCompiledLeastSquares { schema_version, .. }
             | Self::SolveCompiledParametricLeastSquares { schema_version, .. }
@@ -3368,6 +3386,12 @@ impl CertificationState {
             ));
         }
         budget.checkpoint()?;
+        let cover_leaf_limit = match &request {
+            CertificationRequest::SolveAndCertifyCompiledParametricCover { max_leaves, .. } => {
+                Some(*max_leaves)
+            }
+            _ => None,
+        };
         match request {
             CertificationRequest::SolveRealPolynomialSystem { system, .. } => {
                 let problem = self
@@ -3729,6 +3753,17 @@ impl CertificationState {
                 radii,
                 precision_digits,
                 ..
+            }
+            | CertificationRequest::SolveAndCertifyCompiledParametricCover {
+                program,
+                problem,
+                family,
+                initial,
+                parameter_domain,
+                options,
+                radii,
+                precision_digits,
+                ..
             } => {
                 let (_, frozen_context, compiled) = self
                     .compiled
@@ -3751,6 +3786,7 @@ impl CertificationState {
                         options: &options,
                         radii: &radii,
                         precision_digits,
+                        cover_leaf_limit,
                     },
                     context_digest,
                     budget,

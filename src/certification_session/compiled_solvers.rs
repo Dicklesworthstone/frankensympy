@@ -12,7 +12,7 @@ use super::{CertificationSessionError, charge, parse_scalar};
 use crate::request_budget::RequestBudget;
 use fsym_budget::BudgetMeter;
 use fsym_calculus::{VerifiedObjective, VerifiedResidualSystem};
-use fsym_core::{BigRational, ParametricRootBoxWitness, RealBall, RootBoxWitness};
+use fsym_core::{BigRational, ParametricRootBoxWitness, RealBall, RootBoxError, RootBoxWitness};
 use fsym_numeric_consumer::{
     LeastSquaresOptions, LeastSquaresProposal, MAX_CONSUMER_NEWTON_ITERATIONS,
     MAX_CONSUMER_VARIABLES, MAX_LEAST_SQUARES_RESIDUALS, MAX_MINIMIZE_ITERATIONS,
@@ -307,10 +307,63 @@ pub(super) fn parametric_values(
     Ok((initial, parameters))
 }
 
-/// Solve at the parameter midpoint and propose one exact uniform witness.
-/// The midpoint is only a numerical aid: the full exact parameter domain is
-/// retained for the caller's protected independent original-source check.
-pub(super) fn propose_parametric_witness(
+/// A midpoint solve supplies only a center. Uniform checking also needs a
+/// numerical inverse proposal; the adaptive search computes its own exact
+/// midpoint preconditioners and uses only the common unknown box.
+pub(super) struct ParametricMidpoint {
+    root: Vec<f64>,
+    parameters: Vec<f64>,
+    radii: Vec<BigRational>,
+}
+
+impl ParametricMidpoint {
+    pub(super) fn uniform_witness(
+        self,
+        system: &VerifiedResidualSystem,
+        parameter_domain: &[RealBall],
+        precision_digits: u32,
+        budget: &mut RequestBudget<'_>,
+    ) -> Result<ParametricRootBoxWitness, CertificationSessionError> {
+        Ok(propose_parametric_root_box_with_meter(
+            system,
+            &self.root,
+            &self.parameters,
+            &self.radii,
+            parameter_domain,
+            precision_digits,
+            budget,
+        )?)
+    }
+
+    pub(super) fn into_unknown_domain(
+        self,
+        budget: &mut RequestBudget<'_>,
+    ) -> Result<Vec<RealBall>, CertificationSessionError> {
+        charge(
+            budget,
+            self.root.len(),
+            self.root.len() * size_of::<RealBall>(),
+        )?;
+        let mut domain = Vec::new();
+        domain
+            .try_reserve_exact(self.root.len())
+            .map_err(|_| crate::certification::CertificationError::AllocationFailure)?;
+        for (value, radius) in self.root.into_iter().zip(self.radii) {
+            // Exact binary64 conversion requires at most 1075 bits per component.
+            crate::certification::charge(budget, 8192, 16 * 1024, 32)?;
+            let center = fsym_numeric_consumer::exact_binary64_rational(value)
+                .ok_or(CertificationSessionError::InvalidNumericPoint)?;
+            domain.push(
+                RealBall::new(center, radius)
+                    .map_err(RootBoxError::from)
+                    .map_err(crate::certification::CertificationError::from)?,
+            );
+        }
+        Ok(domain)
+    }
+}
+
+pub(super) fn solve_parametric_midpoint(
     system: &VerifiedResidualSystem,
     initial: &[String],
     parameter_domain: &[RealBall],
@@ -318,7 +371,7 @@ pub(super) fn propose_parametric_witness(
     radii: &[String],
     precision_digits: u32,
     budget: &mut RequestBudget<'_>,
-) -> Result<ParametricRootBoxWitness, CertificationSessionError> {
+) -> Result<ParametricMidpoint, CertificationSessionError> {
     budget.checkpoint()?;
     let unknowns = system.num_residuals();
     let total = system.num_vars();
@@ -371,15 +424,11 @@ pub(super) fn propose_parametric_witness(
     let initial = numeric_values(initial, unknowns, "initial unknowns", budget)?;
     let proposal =
         newton_refine_parametric_with_meter(system, &initial, &parameters, &guards, budget)?;
-    Ok(propose_parametric_root_box_with_meter(
-        system,
-        &proposal.root,
-        &parameters,
-        &exact_radii,
-        parameter_domain,
-        precision_digits,
-        budget,
-    )?)
+    Ok(ParametricMidpoint {
+        root: proposal.root,
+        parameters,
+        radii: exact_radii,
+    })
 }
 
 fn root_controls(

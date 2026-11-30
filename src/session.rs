@@ -1251,6 +1251,7 @@ impl Session {
                     | "SolveCompiledParametricSystem"
                     | "SolveCompiledSparseParametricSystem"
                     | "SolveAndCertifyCompiledParametricSystem"
+                    | "SolveAndCertifyCompiledParametricCover"
                     | "SolveAndCertifyCompiledResidualSystem"
                     | "SolveCompiledLeastSquares"
                     | "SolveCompiledParametricLeastSquares"

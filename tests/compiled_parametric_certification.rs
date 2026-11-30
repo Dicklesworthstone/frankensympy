@@ -374,3 +374,97 @@ fn the_accepted_family_exports_replays_and_checks_sensitivity_in_a_fresh_native_
         String::from_utf8_lossy(&status.stderr)
     );
 }
+
+fn certify_cover(session: &mut Session, mut request: Value, max_leaves: usize) -> Value {
+    request["max_leaves"] = json!(max_leaves);
+    call(session, "SolveAndCertifyCompiledParametricCover", request)
+}
+
+#[test]
+fn adaptive_compiled_solve_covers_a_family_that_has_no_uniform_midpoint_contraction() {
+    // x(p) = 1/(1+p^2). At p=1 the midpoint inverse is 1/2, but at p=2
+    // its defect is 1 - (1/2)*5 = -3/2. Subcells need their own inverses.
+    let mut session = setup(limits(), "(1+p^2)*x-1");
+    let request = payload("0", "0", "2", "1");
+    refused(certify(&mut session, request.clone()), "refused");
+    no_family(&session);
+    let before = session.budget_snapshot();
+    refused(
+        certify_cover(&mut session, request.clone(), 1),
+        "inconclusive",
+    );
+    no_family(&session);
+    assert_eq!(
+        before.verifier_pool,
+        session.budget_snapshot().verifier_pool
+    );
+    let result = success(certify_cover(&mut session, request, 128));
+    let count = result["leaf_count"].as_u64().unwrap();
+    assert!(count > 1);
+    assert_eq!(result["unknown_domain"], json!([interval("-1/2", "3/2")]));
+    assert_eq!(result["parameter_domain"], json!([interval("0", "2")]));
+    assert!(session.budget_snapshot().verifier_pool < before.verifier_pool);
+
+    let artifact = success(call(
+        &mut session,
+        "ExportParametricFamily",
+        json!({"family": FAMILY}),
+    ));
+    let replayed = success(call(
+        &mut session,
+        "ReplayParametricFamily",
+        json!({
+            "family": "family:replayed", "problem": PROBLEM, "artifact": artifact["artifact"],
+            "unknown_domain": result["unknown_domain"], "parameter_domain": result["parameter_domain"],
+        }),
+    ));
+    assert_eq!(replayed["leaf_count"], count);
+    assert_eq!(replayed["root_enclosure"], result["root_enclosure"]);
+    let sensitivity = success(call(
+        &mut session,
+        "EncloseParametricSensitivity",
+        json!({
+            "family": "family:replayed", "sensitivity": "sensitivity:covered",
+        }),
+    ));
+    assert_eq!(sensitivity["leaf_count"], count);
+    let receipt = session
+        .parametric_sensitivity(
+            &frankensympy::ParametricSensitivityId::new("sensitivity:covered").unwrap(),
+        )
+        .unwrap();
+    for (root, derivative) in [
+        (q(1, 1), q(0, 1)),
+        (q(1, 2), q(-1, 2)),
+        (q(1, 5), q(-4, 25)),
+    ] {
+        assert!(receipt.root_enclosure()[0].contains(&root));
+        assert!(receipt.solution_jacobian()[0][0].contains(&derivative));
+    }
+}
+
+#[test]
+fn adaptive_compiled_solve_publishes_nothing_for_an_uncovered_endpoint_or_exhausted_verifier() {
+    // A Newton solution at p=1 does not cover the endpoint p=0.
+    let mut singular = setup(limits(), "p*x-1");
+    let request = payload("0", "0", "2", "2");
+    refused(
+        certify_cover(&mut singular, request.clone(), 8),
+        "inconclusive",
+    );
+    no_family(&singular);
+    for invalid_limit in [0, fsym_core::MAX_PARAMETRIC_ROOT_COVER_LEAVES + 1] {
+        refused(
+            certify_cover(&mut singular, request.clone(), invalid_limit),
+            "resource_limit_exceeded",
+        );
+        no_family(&singular);
+    }
+
+    let mut bounded = limits();
+    let baseline = setup(limits(), "x-p");
+    bounded.verifier_pool = AMPLE - baseline.budget_snapshot().verifier_pool + 1;
+    let mut limited = setup(bounded, "x-p");
+    refused(certify_cover(&mut limited, request, 8), "budget_exhausted");
+    no_family(&limited);
+}

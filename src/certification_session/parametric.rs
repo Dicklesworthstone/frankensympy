@@ -21,7 +21,8 @@ use fsym_calculus::VerifiedResidualSystem;
 use fsym_calculus::parametric_cover::ParametricRootCoverOptions;
 use fsym_calculus::program_artifact::check_program_source_binding;
 use fsym_core::{
-    ParametricRootBoxWitness, ParametricRootCoverError, ParametricSensitivityReceipt, RootBoxError,
+    MAX_PARAMETRIC_ROOT_COVER_LEAVES, ParametricRootBoxWitness, ParametricRootCoverError,
+    ParametricSensitivityReceipt, RealBall, RootBoxError,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
@@ -126,6 +127,24 @@ fn parse_uniform_witness(
     })
 }
 
+fn certify_cover(
+    source: &ParametricProblem,
+    unknown_domain: &[RealBall],
+    parameter_domain: &[RealBall],
+    options: ParametricRootCoverOptions,
+    budget: &mut RequestBudget<'_>,
+    lease: &VerifierLease,
+) -> Result<ParametricFamilyReceipt, CertificationSessionError> {
+    let witness = source.propose_cover(unknown_domain, parameter_domain, options, budget)?;
+    let receipt = source.verify_cover(
+        unknown_domain,
+        parameter_domain,
+        &witness,
+        &mut budget.verifier_meter(lease).map_err(MeterError::from)?,
+    )?;
+    Ok(ParametricFamilyReceipt::Cover(receipt))
+}
+
 struct ResidentFamily {
     problem: ParametricProblemId,
     receipt: ParametricFamilyReceipt,
@@ -153,6 +172,7 @@ pub(super) struct CompiledFamilyRequest<'a> {
     pub(super) options: &'a CompiledRootSolveOptions,
     pub(super) radii: &'a [String],
     pub(super) precision_digits: u32,
+    pub(super) cover_leaf_limit: Option<usize>,
 }
 
 #[derive(Default)]
@@ -252,7 +272,16 @@ impl ParametricState {
         )?;
         let parameter_domain =
             parse_domain(request.parameter_domain, source.parameters().len(), budget)?;
-        let witness = super::compiled_solvers::propose_parametric_witness(
+        if request
+            .cover_leaf_limit
+            .is_some_and(|limit| !(1..=MAX_PARAMETRIC_ROOT_COVER_LEAVES).contains(&limit))
+        {
+            return Err(ParametricError::from(RootBoxError::ResourceLimit(
+                "requested parameter-cover leaf count must be 1 through 1024",
+            ))
+            .into());
+        }
+        let midpoint = super::compiled_solvers::solve_parametric_midpoint(
             request.program,
             request.initial,
             &parameter_domain,
@@ -261,14 +290,38 @@ impl ParametricState {
             request.precision_digits,
             budget,
         )?;
-        let receipt = source.verify_root_box(
-            &witness,
-            &mut budget.verifier_meter(lease).map_err(MeterError::from)?,
-        )?;
+        let receipt = match request.cover_leaf_limit {
+            Some(max_leaves) => {
+                let unknown_domain = midpoint.into_unknown_domain(budget)?;
+                certify_cover(
+                    source,
+                    &unknown_domain,
+                    &parameter_domain,
+                    ParametricRootCoverOptions {
+                        precision_digits: request.precision_digits,
+                        max_leaves,
+                    },
+                    budget,
+                    lease,
+                )?
+            }
+            None => {
+                let witness = midpoint.uniform_witness(
+                    request.program,
+                    &parameter_domain,
+                    request.precision_digits,
+                    budget,
+                )?;
+                ParametricFamilyReceipt::RootBox(source.verify_root_box(
+                    &witness,
+                    &mut budget.verifier_meter(lease).map_err(MeterError::from)?,
+                )?)
+            }
+        };
         self.publish_family(
             request.problem,
             request.family,
-            ParametricFamilyReceipt::RootBox(receipt),
+            receipt,
             context_digest,
             budget,
         )
@@ -496,7 +549,8 @@ impl ParametricState {
                     parse_domain(&parameter_domain, source.parameters().len(), budget)?;
                 let lease =
                     lease.ok_or(MeterError::Budget(BudgetError::VerifierPoolAccessDenied))?;
-                let witness = source.propose_cover(
+                let receipt = certify_cover(
+                    source,
                     &unknown_domain,
                     &parameter_domain,
                     ParametricRootCoverOptions {
@@ -504,20 +558,9 @@ impl ParametricState {
                         max_leaves,
                     },
                     budget,
+                    lease,
                 )?;
-                let receipt = source.verify_cover(
-                    &unknown_domain,
-                    &parameter_domain,
-                    &witness,
-                    &mut budget.verifier_meter(lease).map_err(MeterError::from)?,
-                )?;
-                self.publish_family(
-                    problem,
-                    family,
-                    ParametricFamilyReceipt::Cover(receipt),
-                    context_digest,
-                    budget,
-                )
+                self.publish_family(problem, family, receipt, context_digest, budget)
             }
             CertificationRequest::EncloseParametricSensitivity {
                 family,
