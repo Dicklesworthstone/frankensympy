@@ -485,30 +485,23 @@ fn solve_poly_system_expr(
     var1: &str,
     var2: &str,
 ) -> PyResult<Vec<(String, String)>> {
-    let x = Symbol::new(var1);
-    let y = Symbol::new(var2);
-    let gens = vec![x.clone(), y.clone()];
-    let mut polys = Vec::with_capacity(eq_sources.len());
-    for s in &eq_sources {
-        let e = parse_expr(s)?;
-        let p = fsym_polys::multivariate::MultivariatePoly::from_expr(&e, &gens)
-            .map_err(to_value_error)?;
-        polys.push(p);
+    let vars = [Symbol::new(var1), Symbol::new(var2)];
+    let equations = eq_sources
+        .iter()
+        .map(|s| parse_expr(s))
+        .collect::<PyResult<Vec<_>>>()?;
+    let solutions = fsym_solvers::polysys::solve_polynomial_system(&equations, &vars)
+        .map_err(to_value_error)?;
+    if solutions.is_empty() {
+        return Err(to_value_error(fsym_solvers::SolverError::NoSolution));
     }
-    let solutions = fsym_solvers::solve_2var_poly_system(&polys, &x, &y).map_err(to_value_error)?;
-    let mut out = Vec::with_capacity(solutions.len());
-    for sol in solutions {
-        let x_str = sol
-            .get(&x)
-            .map(|e| e.to_string())
-            .unwrap_or_else(|| "0".to_string());
-        let y_str = sol
-            .get(&y)
-            .map(|e| e.to_string())
-            .unwrap_or_else(|| "0".to_string());
-        out.push((x_str, y_str));
-    }
-    Ok(out)
+    solutions
+        .into_iter()
+        .map(|row| match row.as_slice() {
+            [x, y] => Ok((x.to_string(), y.to_string())),
+            _ => Err(PyValueError::new_err("invalid bivariate solution width")),
+        })
+        .collect()
 }
 
 /// Univariate polynomial coefficients in descending degree order.
@@ -3113,6 +3106,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(sols, vec![("3".to_string(), "2".to_string())]);
+    }
+
+    #[test]
+    fn bivariate_string_bridge_preserves_all_nonlinear_coordinates() {
+        let mut roots =
+            solve_poly_system_expr(vec!["x**2-4".into(), "y**2-9".into()], "x", "y").unwrap();
+        roots.sort();
+        assert_eq!(
+            roots,
+            [("-2", "-3"), ("-2", "3"), ("2", "-3"), ("2", "3")]
+                .map(|(x, y)| (x.to_owned(), y.to_owned()))
+        );
+        assert!(solve_poly_system_expr(vec!["x*y".into()], "x", "y").is_err());
+        assert!(solve_poly_system_expr(vec!["x".into(), "x-1".into()], "x", "y").is_err());
     }
 
     #[test]

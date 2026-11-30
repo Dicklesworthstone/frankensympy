@@ -1059,26 +1059,52 @@ mod tests {
     }
 
     #[test]
-    fn two_variable_solver_refuses_nonlinear_back_substitution() {
+    fn two_variable_solver_enumerates_all_nonlinear_fibers() {
         let x = Symbol::new("x");
         let y = Symbol::new("y");
-        let generators = vec![x.clone(), y.clone()];
-
-        let mut x_squared_terms = std::collections::BTreeMap::new();
-        x_squared_terms.insert(vec![2, 0], BigRational::one());
-        let x_squared =
-            fsym_polys::multivariate::MultivariatePoly::new(generators.clone(), x_squared_terms)
-                .unwrap();
-
-        let mut y_terms = std::collections::BTreeMap::new();
-        y_terms.insert(vec![0, 1], BigRational::one());
-        let y_equation =
-            fsym_polys::multivariate::MultivariatePoly::new(generators, y_terms).unwrap();
-
-        assert_eq!(
-            solve_2var_poly_system(&[x_squared, y_equation], &x, &y),
-            Err(SolverError::UnsupportedDegree(2))
+        let vars = [x.clone(), y.clone()];
+        // Above y=0 the x*y constraint vanishes. Both x=-1 and x=0
+        // survive there, while y=1 and y=2 each admit only x=0.
+        let sources = ["x*y", "x**2+x", "y*(y-1)*(y-2)"].map(|src| fsym_core::parse(src).unwrap());
+        let polys = sources
+            .iter()
+            .map(|e| fsym_polys::MultivariatePoly::from_expr(e, &vars).unwrap())
+            .collect::<Vec<_>>();
+        let solutions = solve_2var_poly_system(&polys, &x, &y).unwrap();
+        assert_eq!(solutions.len(), 4);
+        for (a, b) in [(-1, 0), (0, 0), (0, 1), (0, 2)] {
+            assert!(
+                solutions.iter().any(|point| {
+                    point[&x] == Expr::from_i64(a) && point[&y] == Expr::from_i64(b)
+                })
+            );
+        }
+        assert!(
+            solutions
+                .iter()
+                .all(|point| verify_poly_system_solution(&sources, point))
         );
+    }
+
+    #[test]
+    fn two_variable_solver_does_not_publish_partial_or_parametric_fibers() {
+        let x = Symbol::new("x");
+        let y = Symbol::new("y");
+        let vars = [x.clone(), y.clone()];
+        let sparse = |src| {
+            fsym_polys::MultivariatePoly::from_expr(&fsym_core::parse(src).unwrap(), &vars).unwrap()
+        };
+        assert_eq!(
+            solve_2var_poly_system(&[sparse("x*y"), sparse("y*(y-1)")], &x, &y),
+            Err(SolverError::InfiniteSolutions)
+        );
+        // The rational branch y=0 is easy, but the other fiber contains
+        // roots of an irreducible quintic outside the radical solver.
+        let incomplete = [sparse("x-y"), sparse("y*(y**5-y-1)")];
+        assert!(matches!(
+            solve_2var_poly_system(&incomplete, &x, &y),
+            Err(SolverError::IncompleteSolutionSet(_) | SolverError::UnsupportedDegree(_))
+        ));
     }
 
     #[test]

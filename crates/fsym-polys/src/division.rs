@@ -16,6 +16,8 @@ pub(crate) const MAX_VARIABLES: usize = 8;
 pub(crate) const MAX_BASIS: usize = 64;
 pub(crate) const MAX_TERMS: usize = 4096;
 pub(crate) const MAX_DEGREE: u64 = 256;
+/// Maximum total monomial degree admitted by bounded division and Gröbner operations.
+pub const MAX_BOUNDED_MONOMIAL_DEGREE: u64 = MAX_DEGREE;
 const MAX_BITS: u64 = 4096;
 const MAX_COMPUTE: u64 = 20_000_000;
 const MAX_MEMORY: u64 = 128 * 1024 * 1024;

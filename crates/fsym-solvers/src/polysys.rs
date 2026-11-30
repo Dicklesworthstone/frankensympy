@@ -29,13 +29,13 @@ use std::collections::HashMap;
 use fsym_budget::{Budget, BudgetLimits, BudgetMeter, Dimension};
 use fsym_core::{Constant, Expr, Symbol};
 use fsym_polys::multivariate::{MultivariatePoly, TermOrder};
-use fsym_polys::{bounded_polynomial_from_expr, checked_groebner_basis};
+use fsym_polys::{VerifiedGroebnerBasis, bounded_polynomial_from_expr, checked_groebner_basis};
 
 use crate::SolverError;
 use crate::univariate::{solve_univariate, sort_roots, zero_status};
 
 const MAX_SOLUTIONS: usize = 256;
-const MAX_EQUATIONS: usize = 64;
+pub(super) const MAX_EQUATIONS: usize = 64;
 const MAX_VARIABLES: usize = 8;
 const MAX_EXPRESSION_NODES: usize = 4096;
 const MAX_EXPRESSION_DEPTH: usize = 64;
@@ -188,11 +188,10 @@ fn leading_var(p: &MultivariatePoly) -> Option<usize> {
     (0..p.generators().len()).find(|&i| p.degree_in(i) > 0)
 }
 
-/// Specializes `p` at the assigned trailing variables and returns it as an
-/// expression in the remaining variables.
-fn specialize(
+/// Lift sparse polynomials only after the checked basis admits their shape,
+/// degrees and coefficient heights. Bound symbol-name copying as well as nodes.
+pub(super) fn lift_checked_polynomial(
     p: &MultivariatePoly,
-    assignment: &HashMap<Symbol, Expr>,
     meter: &mut impl BudgetMeter,
 ) -> Result<Expr, SolverError> {
     let projected = p.terms().len().saturating_mul(p.generators().len() * 4 + 2);
@@ -200,13 +199,33 @@ fn specialize(
         return Err(refuse("polynomial-system lifting growth limit"));
     }
     charge(meter, projected)?;
-    let e = p
-        .to_expr()
-        .map_err(|err| SolverError::InvalidSystem(err.to_string()))?;
+    let name_bytes: usize = p.generators().iter().map(|var| var.name.len()).sum();
+    meter
+        .charge(
+            Dimension::MemoryBytes,
+            (p.terms().len() * name_bytes) as u64,
+        )
+        .map_err(|err| refuse(err.to_string()))?;
+    p.to_expr()
+        .map_err(|err| SolverError::InvalidSystem(err.to_string()))
+}
+
+/// Specializes `p` at the assigned trailing variables and returns it as an
+/// expression in the remaining variables.
+fn specialize(
+    p: &MultivariatePoly,
+    assignment: &HashMap<Symbol, Expr>,
+    meter: &mut impl BudgetMeter,
+) -> Result<Expr, SolverError> {
+    let e = lift_checked_polynomial(p, meter)?;
     let value = substitute(&e, assignment, meter)?;
     let value = fsym_simplify::expand_with(&value, meter).map_err(|e| refuse(e.to_string()))?;
     expression_size(&value)?;
     Ok(value)
+}
+
+pub(super) fn system_budget() -> Budget {
+    Budget::new(BudgetLimits::uniform(256 * 1024 * 1024, 0))
 }
 
 /// All solutions of `eqs = 0` in `vars`, each a vector aligned with `vars`.
@@ -214,12 +233,7 @@ pub fn solve_polynomial_system(
     eqs: &[Expr],
     vars: &[Symbol],
 ) -> Result<Vec<Vec<Expr>>, SolverError> {
-    metered_solve_polynomial_system(
-        eqs,
-        vars,
-        &mut Budget::new(BudgetLimits::uniform(256 * 1024 * 1024, 0)),
-        &mut Budget::new(BudgetLimits::uniform(256 * 1024 * 1024, 0)),
-    )
+    metered_solve_polynomial_system(eqs, vars, &mut system_budget(), &mut system_budget())
 }
 
 /// Solve an admitted exact polynomial system with distinct cumulative meters
@@ -296,6 +310,19 @@ pub(crate) fn metered_checked_polynomial_system(
     }
     let checked = checked_groebner_basis(&polys, TermOrder::Lex, generator_meter, verifier_meter)
         .map_err(|err| refuse(format!("Groebner basis computation failed: {err}")))?;
+    let solutions = finite_tuples(&checked, eqs, vars, generator_meter, verifier_meter)?;
+    finish_system(polys, vars, solutions, generator_meter, verifier_meter)
+}
+
+/// Enumerate the fibers of a checked lexicographic basis and test every
+/// resulting tuple against the original equations in their supplied order.
+pub(super) fn finite_tuples(
+    checked: &VerifiedGroebnerBasis,
+    eqs: &[Expr],
+    vars: &[Symbol],
+    generator_meter: &mut impl BudgetMeter,
+    verifier_meter: &mut impl BudgetMeter,
+) -> Result<Vec<Vec<Expr>>, SolverError> {
     let gb = checked.basis();
     if gb.iter().any(|p| !p.is_zero() && leading_var(p).is_none()) {
         generator_meter
@@ -304,7 +331,7 @@ pub(crate) fn metered_checked_polynomial_system(
         verifier_meter
             .checkpoint()
             .map_err(|e| refuse(e.to_string()))?;
-        return finish_system(polys, vars, Vec::new(), generator_meter, verifier_meter);
+        return Ok(Vec::new());
     }
     if !checked.is_zero_dimensional() {
         return Err(SolverError::InfiniteSolutions);
@@ -394,7 +421,7 @@ pub(crate) fn metered_checked_polynomial_system(
             verifier_meter
                 .checkpoint()
                 .map_err(|e| refuse(e.to_string()))?;
-            return finish_system(polys, vars, Vec::new(), generator_meter, verifier_meter);
+            return Ok(Vec::new());
         }
     }
     let mut out = Vec::new();
@@ -419,7 +446,7 @@ pub(crate) fn metered_checked_polynomial_system(
     verifier_meter
         .checkpoint()
         .map_err(|e| refuse(e.to_string()))?;
-    finish_system(polys, vars, out, generator_meter, verifier_meter)
+    Ok(out)
 }
 
 /// Sorts solution tuples lexicographically by the upstream root order of
