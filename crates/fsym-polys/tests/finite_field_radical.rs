@@ -536,3 +536,22 @@ fn principal_radical_uses_frobenius_and_preserves_the_free_axis() {
     assert_eq!(radical.basis(), &[expected]);
     assert!(radical.changed_ideal());
 }
+
+#[test]
+fn different_frobenius_thickenings_give_the_same_reduced_line() {
+    let variables = ring(&["x", "y", "z"]);
+    let q = p(&variables, 3, &[(&[3, 0, 0], 1), (&[0, 3, 0], 1)]);
+    let z = p(&variables, 3, &[(&[0, 0, 3], 1)]);
+    let result = fsym_polys::checked_prime_field_ideal_radical(
+        &variables,
+        3,
+        &[q, z],
+        &mut Unbounded,
+        &mut Unbounded,
+    )
+    .unwrap();
+    assert!(result.changed_ideal());
+    let xy = p(&variables, 3, &[(&[1, 0, 0], 1), (&[0, 1, 0], 1)]);
+    let z = p(&variables, 3, &[(&[0, 0, 1], 1)]);
+    assert_eq!(result.basis(), &[xy, z]);
+}

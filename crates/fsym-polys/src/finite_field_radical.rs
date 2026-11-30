@@ -38,7 +38,7 @@ use crate::{
     checked_prime_field_elimination_ideal, checked_prime_field_factorization,
     checked_prime_field_groebner_basis,
 };
-use crate::radical::{CheckedIdealRadical, monomial_radical_powers};
+use crate::radical::{CheckedIdealRadical, lex_initial_ideal, monomial_radical_powers};
 use fsym_budget::BudgetMeter;
 use fsym_core::Symbol;
 
@@ -611,6 +611,24 @@ pub fn checked_prime_field_monomial_radical(
     }))
 }
 
+fn finish_radical(
+    generators: &[Symbol],
+    prime: u64,
+    polynomials: &[Polynomial],
+    changed: bool,
+    generation: &mut PolynomialWork<'_, impl BudgetMeter>,
+    verification: &mut PolynomialWork<'_, impl BudgetMeter>,
+) -> Result<CheckedIdealRadical<Polynomial>, PolyError> {
+    generation.allocate(polynomials.len() * size_of::<Polynomial>())?;
+    let basis = polynomials
+        .iter()
+        .map(|p| copied_polynomial(generators, prime, p.terms(), generation))
+        .collect::<Result<Vec<_>, _>>()?;
+    generation.tick(1)?;
+    verification.tick(1)?;
+    Ok(CheckedIdealRadical { basis, changed })
+}
+
 /// Compute the radical in the original prime field, including complete
 /// principal-ideal radicals from the checked square-free decomposition. Its
 /// Frobenius descent retains all extension-field components.
@@ -666,20 +684,78 @@ pub fn checked_prime_field_ideal_radical(
         });
     }
 
+    let initial = lex_initial_ideal(
+        source.basis().iter().map(Polynomial::terms),
+        generators.len(),
+        &mut verification,
+    )?;
+    if initial.square_free {
+        return finish_radical(
+            generators,
+            prime,
+            source.basis(),
+            false,
+            &mut generation,
+            &mut verification,
+        );
+    }
+    if !initial.finite {
+        generation.allocate(source.basis().len() * size_of::<Polynomial>())?;
+        let mut parts = Vec::with_capacity(source.basis().len());
+        let mut repeated = false;
+        for polynomial in source.basis() {
+            let decomposition = crate::checked_prime_field_multivariate_square_free(
+                polynomial,
+                &mut generation,
+                &mut verification,
+            )?;
+            let (_, factors, part) = decomposition.into_parts();
+            generation.tick(factors.len())?;
+            repeated |= factors.iter().any(|factor| factor.multiplicity > 1);
+            parts.push(part);
+        }
+        if repeated {
+            let reduced = checked_prime_field_groebner_basis(
+                generators,
+                prime,
+                &parts,
+                TermOrder::Lex,
+                &mut generation,
+                &mut verification,
+            )?;
+            let initial = lex_initial_ideal(
+                reduced.basis().iter().map(Polynomial::terms),
+                generators.len(),
+                &mut verification,
+            )?;
+            if initial.square_free {
+                let changed = reduced.basis() != source.basis();
+                return finish_radical(
+                    generators,
+                    prime,
+                    reduced.basis(),
+                    changed,
+                    &mut generation,
+                    &mut verification,
+                );
+            }
+        }
+        return Err(refused(
+            "positive-dimensional radical lacks a square-free initial ideal certificate",
+        ));
+    }
+
     let radical = checked_prime_field_zero_dimensional_radical_from_basis(
         source,
         &mut generation,
         &mut verification,
     )?;
-    let changed = radical.changed_ideal();
-    generation.allocate(radical.basis().basis().len() * size_of::<Polynomial>())?;
-    let basis = radical
-        .basis()
-        .basis()
-        .iter()
-        .map(|p| copied_polynomial(generators, prime, p.terms(), &mut generation))
-        .collect::<Result<Vec<_>, _>>()?;
-    generation.tick(1)?;
-    verification.tick(1)?;
-    Ok(CheckedIdealRadical { basis, changed })
+    finish_radical(
+        generators,
+        prime,
+        radical.basis().basis(),
+        radical.changed_ideal(),
+        &mut generation,
+        &mut verification,
+    )
 }

@@ -777,9 +777,68 @@ pub fn checked_monomial_radical(
     }))
 }
 
-/// Compute radicals of principal and monomial ideals in any dimension and of
-/// general finite quotients. Normalize nonmonomial presentations through a
-/// checked Lex basis before classifying the ideal.
+pub(crate) struct LexInitialIdeal {
+    pub(crate) square_free: bool,
+    pub(crate) finite: bool,
+}
+
+/// For a checked Lex basis, the last exponent vector in each BTreeMap is the
+/// leading monomial. If the leading ideal is square-free, the ideal is radical:
+/// a nonzero normal form r outside I has LM(r) outside in(I), so LM(r)^n is
+/// outside in(I) for every positive n. Consequently no power of r lies in I.
+pub(crate) fn lex_initial_ideal<'a, C: 'a>(
+    inputs: impl Iterator<Item = &'a BTreeMap<Vec<u32>, C>>,
+    width: usize,
+    verification: &mut PolynomialWork<'_, impl BudgetMeter>,
+) -> Result<LexInitialIdeal, PolyError> {
+    if width > MAX_VARIABLES {
+        return Err(refused("initial ideal exceeds its variable bound"));
+    }
+    let mut pure_power = [false; MAX_VARIABLES];
+    let mut unit = false;
+    let mut square_free = true;
+    for polynomial in inputs {
+        verification.tick(polynomial.len() + 2 * width + 1)?;
+        let (head, _) = polynomial
+            .last_key_value()
+            .ok_or_else(|| refused("zero polynomial in a reduced Groebner basis"))?;
+        if head.len() != width {
+            return Err(refused("initial monomial has the wrong ring width"));
+        }
+        square_free &= head.iter().all(|&power| power <= 1);
+        let mut axes = head.iter().enumerate().filter(|&(_, power)| *power != 0);
+        match (axes.next(), axes.next()) {
+            (None, _) => unit = true,
+            (Some((axis, _)), None) => pure_power[axis] = true,
+            _ => {}
+        }
+    }
+    verification.tick(width + 1)?;
+    Ok(LexInitialIdeal {
+        square_free,
+        finite: unit || pure_power[..width].iter().all(|&pure| pure),
+    })
+}
+
+fn finish_radical(
+    polynomials: &[MultivariatePoly],
+    changed: bool,
+    generation: &mut PolynomialWork<'_, impl BudgetMeter>,
+    verification: &mut PolynomialWork<'_, impl BudgetMeter>,
+) -> Result<CheckedIdealRadical<MultivariatePoly>, PolyError> {
+    generation.allocate(polynomials.len() * size_of::<MultivariatePoly>())?;
+    let basis = polynomials
+        .iter()
+        .map(|p| copy_poly(p, generation))
+        .collect::<Result<Vec<_>, _>>()?;
+    generation.tick(1)?;
+    verification.tick(1)?;
+    Ok(CheckedIdealRadical { basis, changed })
+}
+
+/// Compute checked radicals of principal and monomial ideals, finite quotients,
+/// and ideals certified by a square-free initial ideal. Nonmonomial sources
+/// are normalized through a checked Lex basis before choosing the method.
 pub fn checked_ideal_radical(
     inputs: &[MultivariatePoly],
     generators: &[Symbol],
@@ -818,6 +877,59 @@ pub fn checked_ideal_radical(
         });
     }
 
+    let initial = lex_initial_ideal(
+        source.basis().iter().map(MultivariatePoly::terms),
+        generators.len(),
+        &mut verification,
+    )?;
+    if initial.square_free {
+        return finish_radical(source.basis(), false, &mut generation, &mut verification);
+    }
+    if !initial.finite {
+        // Each generator is divisible by its square-free part, and divides
+        // a power of that part. Replacing all generators preserves the radical.
+        // At most one such pass and one new checked basis are attempted.
+        generation.allocate(source.basis().len() * size_of::<MultivariatePoly>())?;
+        let mut parts = Vec::with_capacity(source.basis().len());
+        let mut repeated = false;
+        for polynomial in source.basis() {
+            let decomposition = crate::checked_multivariate_square_free(
+                polynomial,
+                &mut generation,
+                &mut verification,
+            )?;
+            let (_, factors, part) = decomposition.into_parts();
+            generation.tick(factors.len())?;
+            repeated |= factors.iter().any(|factor| factor.multiplicity > 1);
+            parts.push(part);
+        }
+        if repeated {
+            let reduced = checked_groebner_basis(
+                &parts,
+                TermOrder::Lex,
+                &mut generation,
+                &mut verification,
+            )?;
+            let initial = lex_initial_ideal(
+                reduced.basis().iter().map(MultivariatePoly::terms),
+                generators.len(),
+                &mut verification,
+            )?;
+            if initial.square_free {
+                let changed = reduced.basis() != source.basis();
+                return finish_radical(
+                    reduced.basis(),
+                    changed,
+                    &mut generation,
+                    &mut verification,
+                );
+            }
+        }
+        return Err(refused(
+            "positive-dimensional radical lacks a square-free initial ideal certificate",
+        ));
+    }
+
     generation.allocate(size_of::<VerifiedGroebnerBasis>() + 64)?;
     let radical = checked_zero_dimensional_radical_from_basis(
         Arc::new(source),
@@ -825,17 +937,12 @@ pub fn checked_ideal_radical(
         &mut generation,
         &mut verification,
     )?;
-    let changed = radical.changed_ideal();
-    generation.allocate(radical.basis().basis().len() * size_of::<MultivariatePoly>())?;
-    let basis = radical
-        .basis()
-        .basis()
-        .iter()
-        .map(|p| copy_poly(p, &mut generation))
-        .collect::<Result<Vec<_>, _>>()?;
-    generation.tick(1)?;
-    verification.tick(1)?;
-    Ok(CheckedIdealRadical { basis, changed })
+    finish_radical(
+        radical.basis().basis(),
+        radical.changed_ideal(),
+        &mut generation,
+        &mut verification,
+    )
 }
 
 #[cfg(test)]

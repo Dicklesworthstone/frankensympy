@@ -140,10 +140,10 @@ def test_redundant_generators_preserve_components_over_extension_fields():
 
 def test_nonmonomial_positive_dimensional_ideal_still_raises():
     x, y, z = s.symbols("finite_radical_curve_x finite_radical_curve_y finite_radical_curve_z")
-    original = s.groebner([(x+y)**2, z**2], x, y, z, modulus=3)
-    with pytest.raises(ValueError, match="zero-dimensional"):
+    original = s.groebner([x**2-1, y**2-1], x, y, z, modulus=3)
+    with pytest.raises(ValueError, match="square-free initial ideal"):
         original.radical()
-    with pytest.raises(ValueError, match="zero-dimensional"):
+    with pytest.raises(ValueError, match="square-free initial ideal"):
         _ = original.is_radical
 
 

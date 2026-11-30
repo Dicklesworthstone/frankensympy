@@ -340,3 +340,21 @@ fn principal_hypersurface_is_recognized_from_a_redundant_presentation() {
     assert_eq!(radical.basis(), &[polynomial("x**2-y**2", &ring)]);
     assert!(radical.changed_ideal());
 }
+
+#[test]
+fn square_free_lex_heads_certify_a_nonprincipal_determinantal_ideal() {
+    let variables: Vec<_> = ["a", "b", "c", "d", "e", "f"]
+        .iter()
+        .map(|name| Symbol::new(*name))
+        .collect();
+    let inputs = polynomials(&["a*e-b*d", "a*f-c*d", "b*f-c*e"], &variables);
+    let answer = fsym_polys::checked_ideal_radical(
+        &inputs,
+        &variables,
+        &mut Unbounded,
+        &mut Unbounded,
+    )
+    .unwrap();
+    assert!(!answer.changed_ideal());
+    assert_eq!(answer.basis(), inputs.as_slice());
+}

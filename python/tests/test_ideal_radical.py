@@ -159,13 +159,55 @@ def test_monomial_ideal_can_be_hidden_by_nonmonomial_generators(options):
     assert ideal.is_radical is False
 
 
-def test_general_positive_dimensional_ideal_still_raises():
+@pytest.mark.parametrize("options", [{"domain": "QQ"}, {"modulus": 3}])
+def test_rank_one_determinantal_ideal_is_radical(options):
+    a, b, c, d, e, f = s.symbols("minor_a minor_b minor_c minor_d minor_e minor_f")
+    # The three maximal minors of [[a,b,c], [d,e,f]]. Their Lex heads
+    # are ae, af, bf. No single minor defines the full rank-one locus.
+    minors = [a*e-b*d, a*f-c*d, b*f-c*e]
+    original = s.groebner(minors, a, b, c, d, e, f, **options)
+    assert original.is_radical is True
+    assert original.radical() == original
+    assert not original.contains(a) and not original.contains(e)
+
+
+@pytest.mark.parametrize("options", [{"domain": "QQ"}, {"modulus": 2}, {"modulus": 3}])
+def test_repeated_generators_of_a_line_are_removed_together(options):
+    x, y, z = s.symbols("radical_line_x radical_line_y radical_line_z")
+    original = s.groebner([(x+y)**2, z**2], x, y, z, **options)
+    result = original.radical()
+    assert result.exprs == [x+y, z]
+    assert original.is_radical is False and result.is_radical is True
+
+
+def test_square_free_generators_without_a_leading_ideal_proof_remain_inconclusive():
     x, y, z = s.symbols("radical_curve_x radical_curve_y radical_curve_z")
-    original = GroebnerBasis([(x+y)**2, z**2], (x, y, z), "QQ", "lex")
-    with pytest.raises(ValueError, match="zero-dimensional"):
+    original = GroebnerBasis([x**2-1, y**2-1], (x, y, z), "QQ", "lex")
+    with pytest.raises(ValueError, match="square-free initial ideal"):
         original.radical()
-    with pytest.raises(ValueError, match="zero-dimensional"):
+    with pytest.raises(ValueError, match="square-free initial ideal"):
         _ = original.is_radical
+
+
+@pytest.mark.parametrize("options", [{"domain": "QQ"}, {"modulus": 3}])
+def test_individually_square_free_generators_can_have_a_nonreduced_intersection(options):
+    x, y, z = s.symbols("radical_fiber_x radical_fiber_y radical_fiber_z")
+    ideal = s.groebner([x**2-y, y**2-y], x, y, z, **options)
+    # At y=0 the fiber satisfies x**2=0. Both input polynomials are square-free.
+    h = x*(1-y)
+    assert not ideal.contains(h) and ideal.contains(h**2)
+    assert ideal.radical_contains(h) is True
+    with pytest.raises(ValueError, match="square-free initial ideal"):
+        _ = ideal.is_radical
+
+
+def test_one_square_free_pass_cannot_publish_a_partial_ideal():
+    x, y, z, w = s.symbols("radical_chain_x radical_chain_y radical_chain_z radical_chain_w")
+    # The free w-axis keeps this positive-dimensional. x**8 vanishes modulo I.
+    # Replacing z**2 by z still leaves nilpotents in the quotient.
+    original = GroebnerBasis([x**2-y, y**2-z, z**2], (x, y, z, w), "QQ", "lex")
+    with pytest.raises(ValueError, match="square-free initial ideal"):
+        original.radical()
 
 
 @pytest.mark.parametrize("kind", ["pole", "held_cancel", "nonfinite", "undeclared"])
