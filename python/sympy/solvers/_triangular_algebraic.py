@@ -2,6 +2,7 @@
 
 from itertools import product
 from math import gcd, lcm
+from types import SimpleNamespace
 
 from ..core import Integer, Symbol, _native, _native_expr, _surface_binding_key, _wrap
 from ..polys.polytools import Poly
@@ -77,11 +78,15 @@ def _root_scaling(polynomial):
     return scale, Poly.from_list(transformed[::-1], gens=polynomial.gen)
 
 
+class _NonrealProjection(NotImplementedError):
+    """The checked ordered real roots cover only part of a finite projection."""
+
+
 def _coordinate_roots(request, axis, pivot):
     p = _coordinate_polynomial(request, axis, pivot)
     roots = real_roots(p, multiple=False, radicals=False)
     if sum(multiplicity for _, multiplicity in roots) != p.degree():
-        raise NotImplementedError("triangular algebraic solving requires totally real coordinate projections")
+        raise _NonrealProjection("this triangular fiber requires totally real coordinate projections")
     scale, normalized = _root_scaling(p)
     visible = roots if scale == 1 else real_roots(normalized, multiple=False, radicals=False)
     if [m for _, m in roots] != [m for _, m in visible]:
@@ -99,10 +104,12 @@ def _coordinate_roots(request, axis, pivot):
     return result
 
 
-def _graph_points(request, pivots, blocks):
+def _graph_points(request, pivots, blocks, *, preserve_real=True, budget=None):
     """Lift a finite Cartesian set of parameters through its polynomial graph."""
     from ..polys import _coefficient_queries as queries
 
+    if budget is None:
+        budget = [256, 8192]  # Remaining points and formula evaluation work.
     if any(len(block) != 1 for block in blocks):
         return None
     parameters = [i for i, pivot in enumerate(pivots)
@@ -138,14 +145,14 @@ def _graph_points(request, pivots, blocks):
         count = sum(factor.degree() for factor, _ in factors)
         nonreal |= len(real) < count
         size *= count
-        if size > 256:
+        if size > budget[0]:
             raise ValueError("triangular graph exceeds its 256-point branch limit")
         projections.append((scale, normalized.gen, factors))
-    if dependent and not nonreal:
+    if preserve_real and dependent and not nonreal:
         # The totally real lane presents each coordinate as its own indexed
         # root. Keep that representation for these existing results.
         return None
-    if size * cost > 8192:
+    if size * cost > budget[1]:
         raise ValueError("algebraic triangular graph exceeds its evaluation budget")
 
     for source in request.raw:
@@ -181,6 +188,8 @@ def _graph_points(request, pivots, blocks):
                 value += term
             point[axis] = value
         result.append(tuple(point))
+    budget[0] -= size
+    budget[1] -= size * cost
     return result
 
 
@@ -189,6 +198,65 @@ def algebraic_points(request, pivots, blocks):
     graph = _graph_points(request, pivots, blocks)
     if graph is not None:
         return graph
+    try:
+        return _real_points(request, pivots, blocks)
+    except _NonrealProjection:
+        # The root count established a mathematical domain boundary before
+        # residual enumeration. Operational/budget failures are never retried.
+        return _factor_fiber_points(request, pivots)
+
+
+def _factor_fiber_points(request, pivots):
+    """Partition a finite ideal by the coprime factors of one coordinate pivot."""
+    from ._triangulated import _triangular_blocks
+
+    selected = None
+    for axis in reversed(range(len(pivots))):
+        pivot = pivots[axis]
+        if len(pivot.free_symbol_bindings) != 1:
+            continue
+        polynomial = _coordinate_polynomial(request, axis, pivot)
+        factors, _ = _factor_data(polynomial)
+        if len(factors) > 1 and (selected is None or len(factors) < len(selected[1])):
+            selected = axis, factors
+            if len(factors) == 2:
+                break
+    if selected is None:
+        raise NotImplementedError("unresolved coupled fiber requires totally real coordinate projections")
+    axis, factors = selected
+    if len(factors) > 32 or len(request.raw) >= 64:
+        raise ValueError("triangular fiber decomposition exceeds its factor or equation limit")
+
+    # Every original point satisfies the pivot. Its coordinate is therefore
+    # a root of exactly one of the distinct, verified coprime factors. Adding
+    # each factor specializes the entire original ideal, including fibers
+    # where an original leading coefficient vanishes.
+    result = []
+    budget = [256, 8192]
+    for factor, _ in factors:
+        equation = Integer(0)
+        for coefficient in reversed(_native_coefficients(factor)):
+            equation = equation * request.gens[axis] + _wrap(coefficient)
+        component = SimpleNamespace(
+            raw=[*request.raw, _native_expr(equation)],
+            bindings=request.bindings,
+            gens=request.gens,
+        )
+        request.unchanged()
+        basis = _native.groebner_basis_native(component.raw, component.bindings, "lex")
+        triangular = _triangular_blocks(basis, component.bindings)
+        if triangular is None:
+            continue
+        component_pivots, blocks = triangular
+        points = _graph_points(component, component_pivots, blocks, preserve_real=False, budget=budget)
+        if points is None:
+            raise NotImplementedError("unresolved coupled fiber requires totally real coordinate projections")
+        result.extend(points)
+    request.unchanged()
+    return result
+
+
+def _real_points(request, pivots, blocks):
     coordinates = [_coordinate_roots(request, i, pivot) for i, pivot in enumerate(pivots)]
     variables = [_native_expr(axis) for axis in request.gens]
     keys = [_surface_binding_key(binding) for binding in request.bindings]

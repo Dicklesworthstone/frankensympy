@@ -239,8 +239,9 @@ def solve_triangulated(polys, *gens, **args):
     follow the requested generator order. With extension=True, exact indexed
     roots cover independent coordinates and their polynomial graphs over the
     complex numbers. Every dependent coordinate is evaluated using the same
-    parameter embeddings. Coupled systems with totally real coordinate
-    projections use exact residual checks. Other unresolved fibers raise.
+    parameter embeddings. Coprime factors of a coordinate pivot can separate
+    exceptional fibers into distinct graphs. Coupled systems with totally
+    real coordinate projections use exact residual checks. Unresolved fibers raise.
     """
     from ._triangulated import solve_triangular
 

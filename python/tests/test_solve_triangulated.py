@@ -197,3 +197,45 @@ def test_excessive_complex_graph_refuses_before_publishing_any_points():
     equations = [x-u-v-w, u**7-1, v**7-1, w**7-1]
     with pytest.raises(ValueError, match="256-point branch limit"):
         solve_triangulated(equations, x, u, v, w, extension=True)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_vanishing_leading_coefficient_keeps_every_exceptional_complex_fiber(reverse):
+    x, y = symbols("x y")
+    a, b = y**2+1, y**2+2
+    # a*x=0 kills x only away from a=0. Over the zero set of a both
+    # branches of x*(x-1) survive, including all nonreal embeddings.
+    equations = [a*x, x*(x-1), a**2*b]
+    ra = [CRootOf(x**2+1, k) for k in range(2)]
+    rb = [CRootOf(x**2+2, k) for k in range(2)]
+    expected = {(v, root) for root in ra for v in (0, 1)} | {(0, root) for root in rb}
+    axes = (y, x) if reverse else (x, y)
+    if reverse:
+        expected = {(root, v) for v, root in expected}
+    assert set(solve_triangulated(equations, *axes, extension=True)) == expected
+
+
+def test_regular_and_exceptional_fibers_both_contribute_points():
+    x, y = symbols("x y")
+    equations = [x*y, x*(x-1), y*(y**2+1)]
+    roots = [CRootOf(x**2+1, k) for k in range(2)]
+    assert set(solve_triangulated(equations, x, y, extension=True)) == {
+        (0, 0), (1, 0), (0, roots[0]), (0, roots[1])}
+
+
+def test_operational_failure_never_restarts_a_factor_decomposition(monkeypatch):
+    from sympy.solvers import _triangular_algebraic as algebraic
+
+    x, y = symbols("x y")
+    source = [x*y, x*(x-1), y*(y**2+1)]
+
+    def exhausted(*args):
+        raise ValueError("root isolation budget exhausted")
+
+    def unexpected(*args):
+        pytest.fail("a resource failure started another solver")
+
+    monkeypatch.setattr(algebraic, "_coordinate_roots", exhausted)
+    monkeypatch.setattr(algebraic, "_factor_fiber_points", unexpected)
+    with pytest.raises(ValueError, match="root isolation budget exhausted"):
+        solve_triangulated(source, x, y, extension=True)
