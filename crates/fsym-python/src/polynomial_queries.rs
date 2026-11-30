@@ -315,6 +315,10 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         "PolynomialQueryCoefficientError",
         module.py().get_type::<PolynomialQueryCoefficientError>(),
     )?;
+    module.add_function(wrap_pyfunction!(
+        crate::ideal_operations::groebner_hilbert_native,
+        module
+    )?)?;
     module.add_function(wrap_pyfunction!(polynomial_terms_native, module)?)?;
     module.add_function(wrap_pyfunction!(
         polynomial_query_generic_source_native,

@@ -218,6 +218,96 @@ pub(crate) fn polynomials(
         .collect()
 }
 
+/// Recompute the basis in graded lex order even for a lex input. For a
+/// nonhomogeneous ideal only a degree-compatible initial ideal describes
+/// the total-degree filtration. Both fields share the same integer counts.
+#[pyfunction]
+#[pyo3(signature = (sources, variables, prime=None, source_variables=None))]
+pub fn groebner_hilbert_native(
+    sources: &Bound<'_, PyList>,
+    variables: &Bound<'_, PyList>,
+    prime: Option<u64>,
+    source_variables: Option<&Bound<'_, PyList>>,
+) -> PyResult<(Vec<i128>, i32, i128)> {
+    use crate::finite_field_groebner::admit_sources;
+    use crate::finite_field_multivariate::monomial_cmp;
+    use crate::finite_field_polynomial::polynomial_error;
+    use fsym_polys::{TermOrder, checked_groebner_basis, checked_prime_field_groebner_basis};
+
+    let (mut generator, mut verifier) = (budget(), budget());
+    let ring = symbols(variables, &mut generator)?;
+    let order = TermOrder::DegLex;
+    let mut leading = Vec::new();
+    if let Some(prime) = prime {
+        if sources.len() > 32 {
+            return Err(PyValueError::new_err(
+                "Hilbert input exceeds 32 prime-field polynomials",
+            ));
+        }
+        let inputs = admit_sources(
+            sources,
+            &ring,
+            prime,
+            source_variables,
+            &mut generator,
+            &mut verifier,
+        )?;
+        let basis = checked_prime_field_groebner_basis(
+            &ring,
+            prime,
+            &inputs,
+            order,
+            &mut generator,
+            &mut verifier,
+        )
+        .map_err(polynomial_error)?;
+        for poly in basis.basis() {
+            charge(
+                &mut generator,
+                (poly.terms().len() + 1) * (ring.len() + 1),
+                128,
+            )?;
+            let monomial = poly
+                .terms()
+                .keys()
+                .max_by(|a, b| monomial_cmp(a, b, order))
+                .ok_or_else(|| PyValueError::new_err("zero polynomial in checked basis"))?;
+            leading.push(monomial.to_vec());
+        }
+    } else {
+        if source_variables.is_some() {
+            return Err(PyValueError::new_err("unexpected prime-field source rings"));
+        }
+        let mut inputs = polynomials(sources, &ring, &mut generator)?;
+        if inputs.is_empty() {
+            inputs.push(MultivariatePoly::zero(ring.clone()));
+        }
+        let basis = checked_groebner_basis(&inputs, order, &mut generator, &mut verifier)
+            .map_err(to_value_error)?;
+        for poly in basis.basis() {
+            charge(
+                &mut generator,
+                (poly.terms().len() + 1) * (ring.len() + 1),
+                128,
+            )?;
+            leading.push(
+                poly.leading_monomial(order)
+                    .ok_or_else(|| PyValueError::new_err("zero polynomial in checked basis"))?,
+            );
+        }
+    }
+    let series = fsym_polys::hilbert::checked_monomial_hilbert_series(
+        ring.len(),
+        &leading,
+        &mut generator,
+        &mut verifier,
+    )
+    .map_err(PyValueError::new_err)?;
+    generator.checkpoint().map_err(to_value_error)?;
+    verifier.checkpoint().map_err(to_value_error)?;
+    Ok(series.into_parts())
+}
+
 fn lift(
     result: VerifiedIdealOperation,
     generator: &mut Budget,

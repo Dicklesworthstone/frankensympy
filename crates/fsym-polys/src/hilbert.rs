@@ -152,7 +152,9 @@ fn verify(
         }
         stride *= axis.len();
     }
-    let mut reference = vec![0_i128; degrees.iter().max().copied().unwrap_or(0) + 1];
+    let length = degrees.iter().max().copied().unwrap_or(0) + 1;
+    charge(meter, cells + length, length * 16)?;
+    let mut reference = vec![0_i128; length];
     for (weight, degree) in indicator.into_iter().zip(degrees) {
         reference[degree] += weight;
     }
@@ -224,6 +226,8 @@ pub fn checked_monomial_hilbert_series(
     if at_one != multiplicity {
         return Err("Hilbert multiplicity disagrees with standard cells".into());
     }
+    generator_meter.checkpoint().map_err(|e| e.to_string())?;
+    verifier_meter.checkpoint().map_err(|e| e.to_string())?;
     Ok(HilbertSeries {
         numerator,
         dimension,

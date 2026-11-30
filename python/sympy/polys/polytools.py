@@ -2406,6 +2406,91 @@ class GroebnerBasis:
             return finite.is_zero_dimensional(self)
         return _native.groebner_is_zero_dimensional_native(*self._native_basis())
 
+    def _hilbert_data(self, lift):
+        from ..core import _active_callback_session
+        from . import _finitefield_groebner as finite
+
+        if _active_callback_session() is not None:
+            raise NotImplementedError("Hilbert queries require a synchronous native request")
+        if finite.has_field_marker(self):
+            state = finite._BasisState(self)
+            request, retained = state.request()
+            try:
+                data = _native.groebner_hilbert_native(
+                    request.raw, request.bindings, state.prime, request.source_bindings)
+            except _native.PrimeFieldCoefficientError as error:
+                from .polyerrors import CoercionFailed
+                raise CoercionFailed("Hilbert queries require prime-field coefficients") from error
+            guards = (request.unchanged, retained.unchanged, state.unchanged)
+        else:
+            snapshot = _IdealQuotientSnapshot(self)
+            (_, _, equations, bindings), = snapshot.inputs()
+            data = _native.groebner_hilbert_native(equations, bindings)
+            guards = (snapshot.unchanged,)
+        for guard in guards:
+            guard()
+        result = lift(*data)
+        for guard in guards:
+            guard()
+        return result
+
+    def hilbert_series(self, variable=None):
+        """Return the quotient's Hilbert series for the total-degree filtration.
+
+        The coefficient of t**k counts independent classes of degree at most
+        k modulo classes of lower degree. Homogeneous ideals give the usual
+        graded series. Nonhomogeneous ideals use a checked degree-compatible
+        basis even when this object's monomial order is lex. QQ, the rational
+        extension of ZZ, and retained prime fields are supported.
+        """
+        from ..core import Add, Dummy
+        if variable is None:
+            variable = Symbol("t")
+        if type(variable) is not Symbol and type(variable) is not Dummy:
+            raise TypeError("Hilbert series variable must be an exact symbol")
+
+        def render(coefficients, dimension, multiplicity):
+            if dimension < 0:
+                return Integer(0)
+            numerator = Add(*(Integer(c) * variable**i
+                              for i, c in enumerate(coefficients) if c))
+            return numerator / (1 - variable)**dimension if dimension else numerator
+
+        return self._hilbert_data(render)
+
+    def hilbert_function(self, degree):
+        """Return one coefficient of the total-degree Hilbert series exactly."""
+        from ..core import NegativeOne, One, Zero
+        if type(degree) is int:
+            n = degree
+        elif _finitefield._exact(degree, (Integer, NegativeOne, One, Zero)):
+            n = degree.p
+        else:
+            raise TypeError("Hilbert degree must be an exact integer")
+        if n < 0 or n.bit_length() > 256:
+            raise ValueError("Hilbert degree must be nonnegative and at most 256 bits")
+
+        def coefficient(values, dimension, multiplicity):
+            if dimension <= 0:
+                return Integer(values[n] if n < len(values) else 0)
+            return Integer(sum(c * math.comb(n - i + dimension - 1, dimension - 1)
+                               for i, c in enumerate(values) if c and i <= n))
+
+        return self._hilbert_data(coefficient)
+
+    @property
+    def dimension(self):
+        """Krull dimension over the coefficient field, with -1 for the zero ring."""
+        return self._hilbert_data(lambda values, dimension, degree: dimension)
+
+    @property
+    def degree(self):
+        """Affine degree, including multiplicity, with zero for the empty scheme.
+
+        In dimension zero this is the vector-space length of the quotient.
+        """
+        return self._hilbert_data(lambda values, dimension, degree: degree)
+
     def reduce(self, expr: Any, auto: bool = True) -> tuple:
         """Return exact quotients and the reduced remainder in the basis order.
 
