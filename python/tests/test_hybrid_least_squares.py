@@ -264,3 +264,13 @@ def test_nearly_active_corner_is_reached_despite_rounding_of_the_merit():
     assert fit.point == (1, 1, 1)
     assert fit.gradient == pytest.approx([-.625]*3)
     assert fit.projected_gradient_norm == 0
+
+
+def test_box_accepts_the_first_blocking_face_when_projected_gradient_components_tie():
+    x, y, z, w = s.symbols("tied_box_x tied_box_y tied_box_z tied_box_w")
+    model = s.compile_hybrid_residual_system(6-x-y+z-2*w, (x, y, z, w), callbacks={})
+    result = model.solve_bounded_least_squares([.5, .5, .5, 1], [(-1, 1)]*4)
+    assert result.point == (1, 1, -1, 1)
+    assert result.cost == pytest.approx(.5)
+    assert result.gradient == pytest.approx([-1, -1, 1, -2])
+    assert result.projected_gradient_norm == 0

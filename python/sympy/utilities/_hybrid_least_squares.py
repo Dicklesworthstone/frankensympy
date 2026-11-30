@@ -220,21 +220,28 @@ def solve_least_squares(system, initial, gtol, maxiter, max_step_norm, linear_so
                             for a, b in zip(sample.residuals, candidate[0].residuals)
                         )
                         rounded = decrease == 0
-                        if box is not None and candidate[3] < gradient_norm:
-                            # Landing on a face can improve projected stationarity even
-                            # when evaluating nearly unchanged residuals rounds upwards.
-                            # Exclude constant rows from the rounding allowance.
-                            near = all(abs(a-b) <= 1.5e-8 * max(1.0, abs(a), abs(b))
-                                       for a, b in zip(point, trial))
-                            if near and decrease >= 0:
-                                rounded = True
-                            elif near:
-                                noise = math.fsum(math.ulp(max(abs(a), abs(b))) * max(abs(a), abs(b))
-                                                  for a, b in zip(sample.residuals, candidate[0].residuals)
-                                                  if a != b)
-                                rounded = -decrease <= 4 * noise
+                        improved = candidate[3] < gradient_norm
+                        if box is not None:
+                            # Several coordinates can tie for the largest projected
+                            # gradient. Reaching a blocking face can reduce the other
+                            # components while leaving that maximum unchanged.
+                            if candidate[3] == gradient_norm:
+                                _system_work(budget, active, 4 * columns + 1)
+                                scale = gradient_norm  # positive away from stationarity
+                                improved = (math.hypot(*(v / scale for v in candidate[4]))
+                                            < math.hypot(*(v / scale for v in projected)))
+                            if improved:
+                                near = all(abs(a-b) <= 1.5e-8 * max(1.0, abs(a), abs(b))
+                                           for a, b in zip(point, trial))
+                                if near and decrease >= 0:
+                                    rounded = True
+                                elif near:
+                                    noise = math.fsum(math.ulp(max(abs(a), abs(b))) * max(abs(a), abs(b))
+                                                      for a, b in zip(sample.residuals, candidate[0].residuals)
+                                                      if a != b)
+                                    rounded = -decrease <= 4 * noise
                         if ((decrease > 0 and decrease >= target / (1 << backtracks))
-                                or (rounded and candidate[3] < gradient_norm)):
+                                or (rounded and improved)):
                             point, observation = trial, candidate
                             accepted = True
                             break
