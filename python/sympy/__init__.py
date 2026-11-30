@@ -857,6 +857,13 @@ def solveset(expression, variable=None, domain=None):
     if expression is False or expression is false:
         from .sets import EmptySet
         return EmptySet()
+    # Admit restricted real rational sources before function probes lower the
+    # input. This checks foreign owners, original poles and source bounds
+    # while the retained equation and its operands are still available.
+    from .solvers._real_domain import solve_in_real_domain
+    restricted = solve_in_real_domain(expression, variable, domain)
+    if restricted is not None:
+        return restricted
     from .solvers._absolute_real import solve_absolute_real
     absolute = solve_absolute_real(expression, variable, domain)
     if absolute is not None:
@@ -877,13 +884,6 @@ def solveset(expression, variable=None, domain=None):
     radical = solve_radical_real(expression, variable, domain)
     if radical is not None:
         return radical
-    # Restricted real domains use the same complete rational root engine as
-    # Reals, retaining original equation holes before ordinary subtraction.
-    # Domain filtering uses checked algebraic order, never floating roots.
-    from .solvers._real_domain import solve_in_real_domain
-    restricted = solve_in_real_domain(expression, variable, domain)
-    if restricted is not None:
-        return restricted
     if _is_inequality(expression):
         if variable is None:
             variable = _inequality_symbol([expression], ())
