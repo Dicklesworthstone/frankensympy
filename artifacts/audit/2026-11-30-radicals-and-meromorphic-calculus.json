@@ -1,0 +1,140 @@
+{
+  "date": "2026-11-30",
+  "local_validation_base": "f98ed282b32688c3e69e1ba0fe6d723a8447d5f0",
+  "scope": [
+    "exact radical rationalization and public options",
+    "reciprocal circular/hyperbolic Laurent poles and directional limits",
+    "elementary meromorphic residue admission",
+    "bounded structural commutative coefficient extraction"
+  ],
+  "selection": "Comprehensive plan and open residual beads were read before implementation; functionality follows the WS18 analytic-calculus and exact-arithmetic/public-shell gaps.",
+  "verified_commits": [
+    {
+      "sha": "4506857b804171986f5558b07c43f483e8de8bae",
+      "subject": "Fix exact radical rationalization and honor public options"
+    },
+    {
+      "sha": "fb6423a65c58731e7e8de48164bb87254ba899af",
+      "subject": "Retain radical sources when polynomial conjugate norms vanish"
+    },
+    {
+      "sha": "5aa1b1c73c1e05a293ca546dec2e6cd1c8ea928d",
+      "subject": "Expand reciprocal elementary poles with exact Laurent coefficients"
+    },
+    {
+      "sha": "93121f3160514ba38b9d70b2a025265db07e1731",
+      "subject": "Compute residues of admitted reciprocal elementary functions"
+    },
+    {
+      "sha": "6d43b2cbbb04ddcbf9dfb87f3fb8e00e33c2bd5b",
+      "subject": "Extract exact structural coefficients from commutative expressions"
+    }
+  ],
+  "native_calculus": {
+    "toolchain": "nightly-2026-08-20",
+    "compiler_flags": "-Z unstable-options --jobs=1",
+    "cargo_jobs": 1,
+    "commands": [
+      "cargo test --locked -p fsym-calculus --test reciprocal_pole_series -j1",
+      "cargo test --locked -p fsym-calculus --test inverse_branch_series --test inverse_endpoint_series -j1",
+      "cargo test --locked -p fsym-calculus --lib limit -j1"
+    ],
+    "results": {
+      "new_pole_tests": 12,
+      "existing_inverse_branch": 12,
+      "existing_inverse_endpoint": 7,
+      "existing_limit_unit_tests": 9,
+      "failed": 0,
+      "ignored": 0,
+      "filtered_limit_unit_tests": 85
+    },
+    "source_blobs": {
+      "crates/fsym-calculus/src/series.rs": "9b32cbf5fd3f262bc38577ef432415188a622f6f",
+      "crates/fsym-calculus/src/lib.rs": "ddc59015b0b5368d05624c81add09c43bb9b8b91",
+      "crates/fsym-calculus/tests/reciprocal_pole_series.rs": "afdf23a24504a87fa6d727ed018a6fc9bd7dccbd"
+    },
+    "development_failures": "The initial native suite exposed exact-center and held-source defects (6/12 and then 8/12 passed). Expectations were retained; bounded exact-center evaluation, original-domain admission and directional-limit routing were corrected before the final 12/12 pass."
+  },
+  "independent_oracle": {
+    "version": "SymPy 1.14.0 in an isolated installed Python environment",
+    "radical_shared_methods_passed": 13,
+    "radical_candidate_only_methods_skipped": 10,
+    "radical_exact_reconstruction_subcases": 24,
+    "pole_positive_groups_passed": 5,
+    "residue_exact_cases": 56,
+    "residue_direct_matches": 42,
+    "residue_entire_quotient_matches": 56,
+    "discrepancy_record": "artifacts/discrepancies/2026-11-30-hyperbolic-residues.json",
+    "scope": "Reference-package results only. Repository-specific refusals, bilateral divergent-limit handling and the 14 recorded direct hyperbolic-residue discrepancies are not blanket oracle parity claims. The 56 residue-case record predates the added exp(1/cot(x))/x**3 and complex-slope cases.",
+    "coefficient_shared_methods_passed": 14,
+    "coefficient_candidate_only_methods_skipped": 6
+  },
+  "public_candidate": {
+    "status": "not executed; full production extension unavailable",
+    "new_test_methods": {
+      "radical_rationalization": 23,
+      "structural_coefficients": 20,
+      "reciprocal_pole_series": 9,
+      "reciprocal_function_residues": 13
+    },
+    "ci_selection": "All four suites and the existing meromorphic-residue suite are selected after the actual full production extension build in G3."
+  },
+  "production_build": {
+    "last_completed_attempt": "full original production dependency graph with serialized compiler and 2 GiB address-space cap",
+    "exit_code": 101,
+    "failure": "Pinned asupersync failed to mmap dependency metadata and aborted with an explicit allocation failure; no Python extension was produced.",
+    "peak_child_rss_kib": 1474964,
+    "elapsed_seconds": 147.625,
+    "source_hashes_unchanged": true,
+    "note": "No mathematical implementation, dependency pin or runtime binding was replaced. The final wider-cap attempt is recorded separately below.",
+    "final_wider_cap_attempt": {
+      "command": "cargo build --locked -p fsym-python --features extension-module -j1",
+      "address_space_cap_bytes": 3221225472,
+      "available_memory_at_start_kib": 2076124,
+      "status": "interrupted; no observed exit status",
+      "last_log_entry": "Compiling asupersync v0.6.0",
+      "session_poll_result": "Unknown process id 27406",
+      "five_checked_cargo_and_cache_locks": "all free",
+      "production_extension": "not produced",
+      "native_source_hashes_unchanged": true,
+      "cause": "unknown; no explicit OOM, allocator or compiler diagnostic was captured",
+      "retry_after_interruption": false
+    }
+  },
+  "scoped_clippy": {
+    "status": "blocked",
+    "command": "cargo clippy --locked -p fsym-calculus --tests --no-deps -- -D warnings",
+    "exit_code": 101,
+    "failure": "clippy-driver was killed during dependency checking before a lint result; no lint pass is claimed"
+  },
+  "format_and_syntax": {
+    "cargo_fmt_check": "passed",
+    "changed_file_rustfmt": "passed with pinned toolchain",
+    "python_ast": "8 changed Python source/test files parsed",
+    "workflow": "YAML parsed; six embedded Python scripts parsed; final workflow blob 4fdcab4f10c917e5594df17fd8e395fbf5ecd3c2",
+    "diff_whitespace": "passed after final source and audit edits",
+    "workspace_gates": "full workspace check/test and full-workspace Clippy remain unverified"
+  },
+  "concurrent_main_work": "Unrelated matrix, integration, solver and session commits were preserved when writing to main. Local tests are against the stated base plus session changes, not an exact full remote-head workspace gate.",
+  "status_policy": "No bead was closed and no claim tier, compatibility profile, portable-proof claim or performance gate was promoted.",
+  "related_open_beads": [
+    "fra-a5x"
+  ],
+  "public_source_blobs": {
+    "python/sympy/core/__init__.py": "10d23f11156faf3e6be9d9a51f1a6618745f8158",
+    "python/sympy/core/_coeff.py": "41521fbd23924c903556c9ee54041eba2ece3287",
+    "python/sympy/simplify/simplify.py": "f226e69cddc253c9df45fb293669488f88eb26f8",
+    "python/sympy/series/__init__.py": "3acd81c187b72162e18b37094d745151f629f09f",
+    "python/tests/test_radical_rationalization.py": "e7dc4103d039b251081c1ee403d9ac713bbe1940",
+    "python/tests/test_structural_coefficients.py": "26555128ce449a0d2717bcd12018f5de2f56e900",
+    "python/tests/test_reciprocal_pole_series.py": "58b14d8a65478506da850a8ecfd6f455a18eb98f",
+    "python/tests/test_reciprocal_function_residues.py": "b66c2a41e0cbffb6ae7b71d5f544cb7c1b3a9422"
+  },
+  "hosted_ci": {
+    "last_observed_head": "6d43b2cbbb04ddcbf9dfb87f3fb8e00e33c2bd5b",
+    "run_id": 46490127453,
+    "status": "queued",
+    "url": "https://github.com/Dicklesworthstone/frankensympy/actions/runs/46490127453"
+  }
+}
+
