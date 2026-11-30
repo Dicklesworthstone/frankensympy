@@ -114,7 +114,9 @@ fn uniform_family_and_derivatives_in_physical_units() {
     );
     assert_eq!(receipt.contraction_bound(), &q(1, 4));
     let sensitivity = enclose_parametric_root_sensitivity(&receipt).unwrap();
-    assert_eq!(sensitivity.contraction_bound(), receipt.contraction_bound());
+    // On the accepted image |x| <= 1/2 and |y| <= 3/16. In the same
+    // 8:1 box scaling, the row sums are now bounded by 3/16 and 1/16.
+    assert_eq!(sensitivity.contraction_bound(), &q(3, 16));
     // y=1/8, x=1/16 gives p=4095/32768 and dx/dp=dy/dp=1024/1023.
     // A spurious unweighted Neumann remainder of 1/3 would lose dx/dp.
     assert!(family.parameter_domain[0].contains(&q(4095, 32768)));

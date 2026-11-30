@@ -582,3 +582,169 @@ fn output_refusal_cannot_publish_a_completed_family_or_sensitivity() {
         );
     }
 }
+
+fn restrict(parent: &str, child: &str, lower: &str, upper: &str) -> CertificationRequest {
+    CertificationRequest::RestrictParametricFamily {
+        schema_version: 1,
+        source_family: family(parent),
+        family: family(child),
+        parameter_domain: vec![interval(lower, upper)],
+        max_leaves: 128,
+    }
+}
+
+#[test]
+fn covered_branch_can_be_restricted_across_partitions_and_specialized_at_a_closed_endpoint() {
+    let mut session = Session::with_budget_limits(BudgetLimits::uniform(1 << 40, 1 << 40), 256);
+    register(&mut session, &["(1+p^2)*x-1"], &["x"], &["p"]);
+    session
+        .certification_request(adaptive("parent", 128))
+        .unwrap();
+    let master = session.parametric_family(&family("parent")).unwrap();
+    assert!(master.leaf_count() > 1);
+    let parent_parameters = master.parameter_domain().to_vec();
+    let parent_unknowns = master.unknown_domain().to_vec();
+    // The interior subbox crosses the parent's initial split at p=1.
+    let CertificationResponse::ParametricFamilyCertified {
+        parameter_domain, ..
+    } = session
+        .certification_request(restrict("parent", "subbox", "1/2", "3/2"))
+        .unwrap()
+    else {
+        panic!("restricted family");
+    };
+    assert_eq!(parameter_domain, [interval("1/2", "3/2")]);
+    for (point, expected_x, expected_dx) in
+        [("0", "1", "0"), ("1", "1/2", "-1/2"), ("2", "1/5", "-4/25")]
+    {
+        let id = format!("point-{point}");
+        let CertificationResponse::ParametricFamilyCertified {
+            root_enclosure,
+            leaf_count,
+            ..
+        } = session
+            .certification_request(restrict("parent", &id, point, point))
+            .unwrap()
+        else {
+            panic!("specialized family");
+        };
+        assert_eq!(leaf_count, 1);
+        assert_eq!(root_enclosure, [interval(expected_x, expected_x)]);
+        let CertificationResponse::ParametricSensitivityEnclosed {
+            solution_jacobian, ..
+        } = session
+            .certification_request(differentiate(&id, &id))
+            .unwrap()
+        else {
+            panic!("specialized solution Jacobian");
+        };
+        assert_eq!(
+            solution_jacobian,
+            [vec![interval(expected_dx, expected_dx)]]
+        );
+        assert_eq!(
+            session
+                .parametric_family(&family(&id))
+                .unwrap()
+                .unknown_domain(),
+            parent_unknowns
+        );
+    }
+    assert_eq!(
+        session
+            .parametric_family(&family("parent"))
+            .unwrap()
+            .parameter_domain(),
+        parent_parameters
+    );
+}
+
+#[test]
+fn restriction_refuses_extrapolation_and_publishes_only_after_independent_verification() {
+    let mut session = registered(&["x-p"], &["x"], &["p"]);
+    session
+        .certification_request(certify("parent", witness()))
+        .unwrap();
+    let before = session.budget_snapshot();
+    for (lower, upper) in [("-2", "0"), ("0", "2"), ("2", "2"), ("0", "-1")] {
+        assert_eq!(
+            session
+                .certification_request(restrict("parent", "child", lower, upper))
+                .unwrap_err()
+                .code(),
+            "invalid_input"
+        );
+        assert!(session.parametric_family(&family("child")).is_none());
+    }
+    assert_eq!(
+        session.budget_snapshot().verifier_pool,
+        before.verifier_pool
+    );
+    let CertificationResponse::ParametricFamilyCertified { root_enclosure, .. } = session
+        .certification_request(restrict("parent", "child", "1/3", "1/3"))
+        .unwrap()
+    else {
+        panic!("exact rational specialization");
+    };
+    assert_eq!(root_enclosure, [interval("1/3", "1/3")]);
+    assert!(session.budget_snapshot().verifier_pool < before.verifier_pool);
+    assert_eq!(
+        session
+            .certification_request(restrict("child", "other", "0", "0"))
+            .unwrap_err()
+            .code(),
+        "invalid_input"
+    );
+    assert!(session.parametric_family(&family("other")).is_none());
+
+    let mut bounded = limits();
+    bounded.verifier_pool = limits().verifier_pool - before.verifier_pool + 1;
+    let mut limited = Session::with_budget_limits(bounded, 256);
+    register(&mut limited, &["x-p"], &["x"], &["p"]);
+    limited
+        .certification_request(certify("parent", witness()))
+        .unwrap();
+    assert_eq!(
+        limited
+            .certification_request(restrict("parent", "child", "0", "0"))
+            .unwrap_err()
+            .code(),
+        "budget_exhausted"
+    );
+    assert!(limited.parametric_family(&family("child")).is_none());
+    assert!(limited.parametric_family(&family("parent")).is_some());
+}
+
+#[test]
+fn restriction_keeps_distinct_implicit_branches_at_the_same_parameter_point() {
+    let mut session = Session::with_budget_limits(BudgetLimits::uniform(1 << 40, 1 << 40), 256);
+    register(&mut session, &["x^2-p"], &["x"], &["p"]);
+    for (name, sign) in [("positive", 1), ("negative", -1)] {
+        let lower = if sign > 0 { "3/2" } else { "-5/2" };
+        let upper = if sign > 0 { "5/2" } else { "-3/2" };
+        let mut proposal = witness();
+        proposal.unknown_domain = vec![interval(lower, upper)];
+        proposal.parameter_domain = vec![interval("15/4", "17/4")];
+        proposal.center = vec![(2 * sign).to_string()];
+        proposal.preconditioner = vec![vec![format!("{sign}/4")]];
+        let parent = certify(name, proposal);
+        session.certification_request(parent).unwrap();
+
+        let child = format!("{name}-at-four");
+        let point = restrict(name, &child, "4", "4");
+        session.certification_request(point).unwrap();
+        let derivative = differentiate(&child, &child);
+        session.certification_request(derivative).unwrap();
+
+        let id = sensitivity(&child);
+        let receipt = session.parametric_sensitivity(&id).unwrap();
+        let root = BigRational::from_integer((2 * sign).into());
+        let slope = BigRational::new(sign.into(), 4.into());
+        assert!(receipt.root_enclosure()[0].contains(&root));
+        assert!(receipt.solution_jacobian()[0][0].contains(&slope));
+        // A branch switch or a hull mixing the two solutions cannot pass.
+        let zero = BigRational::from_integer(0.into());
+        assert!(!receipt.root_enclosure()[0].contains(&zero));
+        assert!(!receipt.solution_jacobian()[0][0].contains(&zero));
+    }
+}

@@ -11,9 +11,9 @@ use crate::certification::{
     CertificationError, JsonNesting, MAX_CERTIFICATION_NAME_BYTES, MAX_ROOT_CERTIFICATE_BYTES,
     charge, check_problem_sources, encode, encoding_error,
 };
+use crate::parametric::scalar_error;
 use crate::parametric::{ParametricError, ParametricFamilyReceipt, ParametricProblem};
 use fsym_budget::BudgetMeter;
-use fsym_core::arith::RationalArithmeticError;
 use fsym_core::{
     BigInt, BigRational, Expr, MAX_PARAMETRIC_ROOT_COVER_DEPTH, MAX_PARAMETRIC_ROOT_COVER_LEAVES,
     MAX_PARAMETRIC_ROOT_COVER_NODES, MAX_ROOT_BOX_LIMBS, MAX_ROOT_BOX_PRECISION,
@@ -316,20 +316,6 @@ impl IntegerInput {
         }
         let value = BigInt::from_bytes_le(&bytes);
         Ok(if self.sign < 0 { -value } else { value })
-    }
-}
-
-fn scalar_error(error: RationalArithmeticError) -> CertificationError {
-    match error {
-        RationalArithmeticError::Meter(error) => error.into(),
-        RationalArithmeticError::AllocationFailure => CertificationError::AllocationFailure,
-        RationalArithmeticError::SizeOverflow => {
-            RootBoxError::ResourceLimit("parameter-family scalar work size").into()
-        }
-        RationalArithmeticError::DivisionByZero
-        | RationalArithmeticError::InvariantViolation(_) => {
-            CertificationError::Encoding("parameter-family scalar normalization failed".into())
-        }
     }
 }
 

@@ -1309,6 +1309,7 @@ impl Session {
                     | "RegisterParametricProblem"
                     | "CertifyParametricRoot"
                     | "CertifyParametricCover"
+                    | "RestrictParametricFamily"
                     | "EncloseParametricSensitivity"
                     | "ExportParametricFamily"
                     | "ReplayParametricFamily"

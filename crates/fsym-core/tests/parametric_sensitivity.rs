@@ -85,7 +85,10 @@ fn square_root_sensitivity_covers_analytic_extremes_not_just_the_midpoint() {
     let family = certify_parametric_root_box(&source, &[x], &[p], &proposal).unwrap();
     let result = enclose_parametric_root_sensitivity(&family).unwrap();
     let derivative = &result.solution_jacobian()[0][0];
-    assert_eq!(result.contraction_bound(), &q(1, 3));
+    assert_eq!(family.contraction_bound(), &q(1, 3));
+    // The accepted image is [5/4,23/12]. On this interval the derivative
+    // defect 1-2*x/3 is in [-5/18,1/6].
+    assert_eq!(result.contraction_bound(), &q(5, 18));
     assert!(derivative.lower() > q(0, 1));
     // dx/dp = 1/(2 sqrt(p)); its extreme squares on [2,3] are 1/12 and 1/8.
     assert!(&derivative.lower() * &derivative.lower() <= q(1, 12));

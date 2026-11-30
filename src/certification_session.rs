@@ -693,6 +693,16 @@ pub enum CertificationRequest {
         precision_digits: u32,
         max_leaves: usize,
     },
+    /// Recompute a resident family's root enclosure on a closed subset of
+    /// its parameter box. Fixed coordinates are exact point intervals. The
+    /// common unknown box and original source identify the same root branch.
+    RestrictParametricFamily {
+        schema_version: u32,
+        source_family: ParametricFamilyId,
+        family: ParametricFamilyId,
+        parameter_domain: Vec<ExactInterval>,
+        max_leaves: usize,
+    },
     EncloseParametricSensitivity {
         schema_version: u32,
         family: ParametricFamilyId,
@@ -1163,6 +1173,7 @@ impl CertificationRequest {
             | Self::RegisterParametricProblem { schema_version, .. }
             | Self::CertifyParametricRoot { schema_version, .. }
             | Self::CertifyParametricCover { schema_version, .. }
+            | Self::RestrictParametricFamily { schema_version, .. }
             | Self::EncloseParametricSensitivity { schema_version, .. }
             | Self::ExportParametricFamily { schema_version, .. }
             | Self::ReplayParametricFamily { schema_version, .. }
@@ -3906,6 +3917,7 @@ impl CertificationState {
             | CertificationRequest::CertifyParametricCover { .. }
             | CertificationRequest::ExportParametricFamily { .. }
             | CertificationRequest::ReplayParametricFamily { .. }
+            | CertificationRequest::RestrictParametricFamily { .. }
             | CertificationRequest::EncloseParametricSensitivity { .. }) => {
                 self.parametric
                     .handle(request, context_digest, budget, lease)

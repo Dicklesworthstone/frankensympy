@@ -64,7 +64,7 @@ impl ParametricSensitivityReceipt {
     pub fn solution_jacobian(&self) -> &[Vec<RealBall>] {
         &self.solution_jacobian
     }
-    /// Maximum independently recomputed contraction bound over every cell.
+    /// Maximum certified contraction bound on the solution graph across all cells.
     pub fn contraction_bound(&self) -> &BigRational {
         &self.contraction_bound
     }
@@ -187,12 +187,15 @@ fn enclose_accepted_family(
         work.charge(
             1,
             (n * total * 512 + total * 256 + n * p * 512) as u64
-                + binding_bytes(family.unknowns, family.unknown_domain)
+                + binding_bytes(family.unknowns, leaf.root_enclosure())
                 + binding_bytes(family.parameters, &leaf.witness().parameter_domain),
             (n * 2 + total + 8) as u64,
         )?;
-        let domain: Vec<_> = family
-            .unknown_domain
+        // The implicit derivative is evaluated along the accepted solution.
+        // Its entire graph lies in this leaf's checked Krawczyk image, even
+        // when the search box used to prove uniqueness is much wider.
+        let domain: Vec<_> = leaf
+            .root_enclosure()
             .iter()
             .chain(&leaf.witness().parameter_domain)
             .cloned()
@@ -206,11 +209,12 @@ fn enclose_accepted_family(
         }
         let defect = jacobian_defect(&jets, &leaf.witness().preconditioner, &mut work)?;
         let metric = leaf.contraction_norm();
-        let q = metric.bound(&defect, family.unknown_domain, &mut work)?;
-        work.arithmetic(&[], &[&q])?;
-        if q >= BigRational::one() {
-            return Err(RootBoxError::NotContractive);
-        }
+        // Both bounds apply on the solution graph in the same norm. Keep
+        // the original positive unknown-box radii as fixed scaling weights
+        // even when a component of the sharper root enclosure is a point.
+        let local = metric.bound(&defect, family.unknown_domain, &mut work)?;
+        work.arithmetic(&[], &[&local, leaf.contraction_bound()])?;
+        let q = local.min(leaf.contraction_bound().clone());
         work.arithmetic(&[], &[&q, &contraction_bound])?;
         contraction_bound = contraction_bound.max(q.clone());
         let mut rhs = vec![vec![RealBall::from_i64(0); p]; n];

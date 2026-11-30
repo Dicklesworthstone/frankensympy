@@ -184,6 +184,17 @@ fn adaptive_cli_refuses_incomplete_families_then_certifies_and_differentiates_th
         assert!(interval["lower"].is_string());
         assert!(interval["upper"].is_string());
     }
+    let restricted = cli.send(
+        json!({"id":"restrict","type":"RestrictParametricFamily","payload":{
+            "schema_version":1, "source_family":"family:accepted", "family":"family:endpoint",
+            "parameter_domain":[{"lower":"2","upper":"2"}], "max_leaves":1
+        }}),
+    );
+    assert_eq!(restricted["status"], "success", "{restricted}");
+    assert_eq!(
+        restricted["result"]["root_enclosure"],
+        json!([{"lower":"1/5","upper":"1/5"}])
+    );
     assert_eq!(cli.send(cover(128))["code"], "duplicate_object");
     cli.finish();
 }

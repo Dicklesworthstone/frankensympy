@@ -13,10 +13,11 @@ use crate::certification::{
 };
 use fsym_budget::BudgetMeter;
 use fsym_calculus::parametric_cover::{ParametricRootCoverOptions, propose_parametric_root_cover};
+use fsym_core::arith::RationalArithmeticError;
 use fsym_core::{
-    Expr, MAX_ROOT_BOX_VARIABLES, ParametricRootBoxReceipt, ParametricRootBoxWitness,
-    ParametricRootCoverError, ParametricRootCoverReceipt, ParametricRootCoverWitness,
-    ParametricSensitivityReceipt, RealBall, RootBoxError, Symbol,
+    Expr, MAX_ROOT_BOX_LIMBS, MAX_ROOT_BOX_VARIABLES, ParametricRootBoxReceipt,
+    ParametricRootBoxWitness, ParametricRootCoverError, ParametricRootCoverReceipt,
+    ParametricRootCoverWitness, ParametricSensitivityReceipt, RealBall, RootBoxError, Symbol,
     metered_enclose_parametric_cover_sensitivity, metered_enclose_parametric_root_sensitivity,
     verify_parametric_root_box, verify_parametric_root_cover,
 };
@@ -45,6 +46,20 @@ fn cover_error(error: ParametricRootCoverError) -> ParametricError {
         // into an incomplete mathematical answer or restart its ledger.
         ParametricRootCoverError::Verification(error) => error.into(),
         error => error.into(),
+    }
+}
+
+pub(crate) fn scalar_error(error: RationalArithmeticError) -> CertificationError {
+    match error {
+        RationalArithmeticError::Meter(error) => error.into(),
+        RationalArithmeticError::AllocationFailure => CertificationError::AllocationFailure,
+        RationalArithmeticError::SizeOverflow => {
+            RootBoxError::ResourceLimit("parameter-family scalar work size").into()
+        }
+        RationalArithmeticError::DivisionByZero
+        | RationalArithmeticError::InvariantViolation(_) => {
+            CertificationError::Encoding("parameter-family scalar normalization failed".into())
+        }
     }
 }
 
@@ -287,6 +302,62 @@ impl ParametricFamilyReceipt {
             Self::RootBox(receipt) => &receipt.witness().parameter_domain,
             Self::Cover(receipt) => receipt.parameter_domain(),
         }
+    }
+
+    /// Whether a proposed closed parameter box lies inside this accepted
+    /// family's full domain. Point coordinates and shared faces are included.
+    /// Comparisons and endpoint construction use exact metered rational arithmetic.
+    pub fn contains_parameter_domain(
+        &self,
+        domain: &[RealBall],
+        meter: &mut impl BudgetMeter,
+    ) -> Result<bool, ParametricError> {
+        meter.checkpoint().map_err(CertificationError::from)?;
+        if domain.len() != self.parameter_domain().len() {
+            return Err(RootBoxError::DimensionMismatch.into());
+        }
+        for (outer, inner) in self.parameter_domain().iter().zip(domain) {
+            for value in [inner.midpoint(), inner.radius()] {
+                if value.numer().limb_count() > MAX_ROOT_BOX_LIMBS
+                    || value.denom().limb_count() > MAX_ROOT_BOX_LIMBS
+                {
+                    return Err(
+                        RootBoxError::ResourceLimit("parameter-domain rational height").into(),
+                    );
+                }
+            }
+            let lower = inner
+                .midpoint()
+                .metered_sub(inner.radius(), meter)
+                .map_err(scalar_error)?;
+            let outer_lower = outer
+                .midpoint()
+                .metered_sub(outer.radius(), meter)
+                .map_err(scalar_error)?;
+            if lower
+                .metered_cmp(&outer_lower, meter)
+                .map_err(scalar_error)?
+                .is_lt()
+            {
+                return Ok(false);
+            }
+            let upper = inner
+                .midpoint()
+                .metered_add(inner.radius(), meter)
+                .map_err(scalar_error)?;
+            let outer_upper = outer
+                .midpoint()
+                .metered_add(outer.radius(), meter)
+                .map_err(scalar_error)?;
+            if upper
+                .metered_cmp(&outer_upper, meter)
+                .map_err(scalar_error)?
+                .is_gt()
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     pub fn root_enclosure(&self) -> &[RealBall] {

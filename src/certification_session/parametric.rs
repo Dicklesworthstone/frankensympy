@@ -191,6 +191,25 @@ impl ParametricState {
         self.families.get(id).map(|entry| &entry.receipt)
     }
 
+    fn bound_family(
+        &self,
+        id: &ParametricFamilyId,
+        context_digest: [u8; 32],
+    ) -> Result<&ResidentFamily, CertificationSessionError> {
+        let family = self
+            .families
+            .get(id)
+            .ok_or(CertificationSessionError::UnknownParametricFamily)?;
+        if family.context_digest != context_digest {
+            return Err(CertificationError::UniverseMismatch {
+                found: family.context_digest,
+                expected: context_digest,
+            }
+            .into());
+        }
+        Ok(family)
+    }
+
     pub(super) fn sensitivity(
         &self,
         id: &ParametricSensitivityId,
@@ -562,6 +581,44 @@ impl ParametricState {
                 )?;
                 self.publish_family(problem, family, receipt, context_digest, budget)
             }
+            CertificationRequest::RestrictParametricFamily {
+                source_family,
+                family,
+                parameter_domain,
+                max_leaves,
+                ..
+            } => {
+                self.admit_family(&family, budget)?;
+                let parent = self.bound_family(&source_family, context_digest)?;
+                let source = self
+                    .problems
+                    .get(&parent.problem)
+                    .ok_or(CertificationSessionError::UnknownParametricProblem)?;
+                let domain = parse_domain(&parameter_domain, source.parameters().len(), budget)?;
+                if !parent.receipt.contains_parameter_domain(&domain, budget)? {
+                    return Err(CertificationSessionError::InvalidDomain);
+                }
+                let lease =
+                    lease.ok_or(MeterError::Budget(BudgetError::VerifierPoolAccessDenied))?;
+                let receipt = certify_cover(
+                    source,
+                    parent.receipt.unknown_domain(),
+                    &domain,
+                    ParametricRootCoverOptions {
+                        precision_digits: parent.receipt.precision_digits(),
+                        max_leaves,
+                    },
+                    budget,
+                    lease,
+                )?;
+                self.publish_family(
+                    parent.problem.clone(),
+                    family,
+                    receipt,
+                    context_digest,
+                    budget,
+                )
+            }
             CertificationRequest::EncloseParametricSensitivity {
                 family,
                 sensitivity,
@@ -573,17 +630,7 @@ impl ParametricState {
                 if self.sensitivities.len() >= MAX_SENSITIVITIES {
                     return Err(CertificationSessionError::ObjectLimit);
                 }
-                let source = self
-                    .families
-                    .get(&family)
-                    .ok_or(CertificationSessionError::UnknownParametricFamily)?;
-                if source.context_digest != context_digest {
-                    return Err(CertificationError::UniverseMismatch {
-                        found: source.context_digest,
-                        expected: context_digest,
-                    }
-                    .into());
-                }
+                let source = self.bound_family(&family, context_digest)?;
                 charge(budget, 1, 4096)?;
                 let lease =
                     lease.ok_or(MeterError::Budget(BudgetError::VerifierPoolAccessDenied))?;
