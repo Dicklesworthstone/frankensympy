@@ -754,6 +754,7 @@ source and replay it under new session-local names:
 The product is `[-5,3,0]`. The received handle also supports
 `EvaluateResidualJacobian`, `EvaluateJacobianTransposeVectorProduct`,
 `SolveCompiledResidualSystem`, `SolveCompiledParametricSystem`,
+`SolveCompiledSparseParametricSystem`,
 `SolveCompiledLeastSquares`, reexport, and
 `ReleaseCompiledResidualSystem` just like a locally compiled program.
 
@@ -833,6 +834,7 @@ the registered source, or select a replacement backend after a refusal.
 | --- | --- | --- |
 | `SolveCompiledResidualSystem` | `frankennumpy`, `frankenscipy`, `frankenscipy_analytic`, or `sparse` | A point meeting the residual tolerance in every row. Sparse accepts square, overdetermined and underdetermined systems with 1–256 variables and 1–4096 rows. The other backends require square systems |
 | `SolveCompiledParametricSystem` | Fixed `frankennumpy` | A root of the unknown prefix at the supplied fixed parameter suffix |
+| `SolveCompiledSparseParametricSystem` | Sparse | A point meeting the residual tolerance on every row at fixed parameters, including rectangular systems |
 | `SolveCompiledLeastSquares` | `dense` or `sparse` | A point meeting the tolerance for the gradient of `0.5 * sum(residuals^2)` |
 | `SolveCompiledBoundedLeastSquares` | Sparse | A feasible point meeting the projected-gradient tolerance on the supplied box |
 | `MinimizeCompiledObjective` | `dense` (default, 1–16 variables) or `sparse` (1–64 variables) | A point meeting the objective-gradient tolerance |
@@ -964,6 +966,16 @@ This request uses the same cumulative ledger and FrankenNumPy controls as
 keeps all parameter values fixed, and performs no recompilation or backend
 fallback. Its response has `outcome: "approximate"` and
 `numeric_model: "binary64"`; it does not publish a family certificate.
+
+For rectangular systems use `SolveCompiledSparseParametricSystem` with the
+same fields. The length of `initial` selects the unknown prefix and
+`parameters` supplies every remaining coordinate. For example, the residuals
+`["x-p","2*x-2*p"]` on axes `["x","p"]` with `initial: ["0"]` and
+`parameters: ["3"]` give an approximate root near `[3]`. Every original row
+must meet the tolerance. The result identifies the sparse backend and returns
+the unknown axes and fixed parameters in their declared order. An
+underdetermined solve returns one candidate. Registered sources retain the
+session limits of 16 axes and 64 residuals.
 
 The Python interface exposes the same reusable path:
 

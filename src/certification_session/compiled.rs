@@ -295,6 +295,7 @@ impl CompiledState {
         id: CompiledResidualSystemId,
         initial: &[String],
         parameters: &[String],
+        method: super::compiled_solvers::ParametricRootMethod,
         options: &CompiledRootSolveOptions,
         budget: &mut RequestBudget<'_>,
     ) -> Result<CertificationResponse, CertificationSessionError> {
@@ -307,6 +308,7 @@ impl CompiledState {
             &resident.program,
             initial,
             parameters,
+            method,
             options,
             budget,
         )?;
@@ -317,12 +319,12 @@ impl CompiledState {
             axes.iter().map(|axis| axis.name.len() + 128).sum::<usize>()
                 + resident.source.as_str().len(),
         )?;
-        let dimension = resident.program.num_residuals();
+        let dimension = proposal.root.len();
         let response = CertificationResponse::CompiledParametricSystemSolved {
             schema_version: CERTIFICATION_REQUEST_SCHEMA,
             system: resident.source.clone(),
             program: id,
-            backend: CompiledRootBackend::FrankenNumpy,
+            backend: method.backend(),
             outcome: "approximate",
             numeric_model: "binary64",
             unknowns: axes[..dimension].to_vec(),

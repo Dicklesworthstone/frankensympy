@@ -349,3 +349,71 @@ fn ndjson_fresh_process_replays_and_solves_the_full_parameterized_program() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+fn sparse_solve(session: &mut Session, initial: &[&str], parameters: &[&str]) -> Value {
+    call(
+        session,
+        "SolveCompiledSparseParametricSystem",
+        json!({"program":PROGRAM, "initial":initial, "parameters":parameters}),
+    )
+}
+
+#[test]
+fn sparse_parameter_sweep_uses_the_unknown_prefix_on_every_original_row() {
+    let mut session = compiled(limits(), &["x-p", "2*x-2*p"], &["x", "p"]);
+    let verifier = session.budget_snapshot().verifier_pool;
+    for (parameter, value) in [("4", 4.0), ("-3", -3.0)] {
+        let result = success(sparse_solve(&mut session, &["1"], &[parameter]));
+        let root = result["root"][0].as_f64().unwrap();
+        assert_eq!(result["backend"], "sparse");
+        assert_eq!(result["outcome"], "approximate");
+        assert_eq!(result["parameters"], json!([value]));
+        assert_eq!(result["unknowns"][0]["name"], "x");
+        assert_eq!(result["parameter_variables"][0]["name"], "p");
+        assert!((root - value).abs() < 1e-10);
+        assert_eq!(
+            result["residual_norm"].as_f64().unwrap(),
+            (2.0 * root - 2.0 * value).abs()
+        );
+        assert_eq!(session.budget_snapshot().verifier_pool, verifier);
+    }
+    refused(solve(&mut session, &["0"], &["4"]), "invalid_input");
+}
+
+#[test]
+fn sparse_projection_preserves_unused_axes_and_fixed_parameter_domains() {
+    let mut session = compiled(limits(), &["x-p"], &["unused", "x", "p"]);
+    let result = success(sparse_solve(&mut session, &["5", "0"], &["2"]));
+    assert_eq!(result["root"][0], 5.0);
+    assert!((result["root"][1].as_f64().unwrap() - 2.0).abs() < 1e-10);
+    assert_eq!(result["unknowns"].as_array().unwrap().len(), 2);
+    assert_eq!(result["parameter_variables"][0]["name"], "p");
+    for (initial, parameters) in [
+        (vec![], vec!["1", "2", "3"]),
+        (vec!["1", "2", "3"], vec![]),
+        (vec!["0"], vec!["1"]),
+        (vec!["0"], vec!["1", "NaN"]),
+    ] {
+        refused(
+            sparse_solve(&mut session, &initial, &parameters),
+            "invalid_input",
+        );
+    }
+    let mut singular = compiled(limits(), &["x-sqrt(p)"], &["x", "p"]);
+    refused(
+        sparse_solve(&mut singular, &["0"], &["0"]),
+        "numeric_evaluation_refused",
+    );
+    let result = success(sparse_solve(&mut singular, &["1"], &["1"]));
+    assert_eq!(result["iterations"], 0);
+}
+
+#[test]
+fn sparse_parameter_root_refuses_stationary_nonzero_residual() {
+    let mut session = compiled(limits(), &["x-p", "x-p-2"], &["x", "p"]);
+    refused(
+        sparse_solve(&mut session, &["4"], &["3"]),
+        "numeric_no_convergence",
+    );
+    retained(&session);
+}

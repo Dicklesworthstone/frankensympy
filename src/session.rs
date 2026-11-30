@@ -1249,6 +1249,7 @@ impl Session {
                     | "EvaluateJacobianTransposeVectorProduct"
                     | "SolveCompiledResidualSystem"
                     | "SolveCompiledParametricSystem"
+                    | "SolveCompiledSparseParametricSystem"
                     | "SolveAndCertifyCompiledParametricSystem"
                     | "SolveAndCertifyCompiledResidualSystem"
                     | "SolveCompiledLeastSquares"

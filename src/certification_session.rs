@@ -578,6 +578,16 @@ pub enum CertificationRequest {
         #[serde(default)]
         options: CompiledRootSolveOptions,
     },
+    /// Refine the leading unknowns of a rectangular system at fixed parameters.
+    /// The length of the initial point selects the unknown prefix.
+    SolveCompiledSparseParametricSystem {
+        schema_version: u32,
+        program: CompiledResidualSystemId,
+        initial: Vec<String>,
+        parameters: Vec<String>,
+        #[serde(default)]
+        options: CompiledRootSolveOptions,
+    },
     /// Solve at the exact parameter box's midpoint, then independently check
     /// one unique unknown root for every value in that complete box. The
     /// registered problem must bind the same original sources and typed axes
@@ -1115,6 +1125,7 @@ impl CertificationRequest {
             | Self::EvaluateJacobianTransposeVectorProduct { schema_version, .. }
             | Self::SolveCompiledResidualSystem { schema_version, .. }
             | Self::SolveCompiledParametricSystem { schema_version, .. }
+            | Self::SolveCompiledSparseParametricSystem { schema_version, .. }
             | Self::SolveAndCertifyCompiledParametricSystem { schema_version, .. }
             | Self::SolveAndCertifyCompiledResidualSystem { schema_version, .. }
             | Self::SolveCompiledLeastSquares { schema_version, .. }
@@ -3656,9 +3667,28 @@ impl CertificationState {
                 parameters,
                 options,
                 ..
-            } => self
-                .compiled
-                .solve_parametric(program, &initial, &parameters, &options, budget),
+            } => self.compiled.solve_parametric(
+                program,
+                &initial,
+                &parameters,
+                compiled_solvers::ParametricRootMethod::Dense,
+                &options,
+                budget,
+            ),
+            CertificationRequest::SolveCompiledSparseParametricSystem {
+                program,
+                initial,
+                parameters,
+                options,
+                ..
+            } => self.compiled.solve_parametric(
+                program,
+                &initial,
+                &parameters,
+                compiled_solvers::ParametricRootMethod::Sparse,
+                &options,
+                budget,
+            ),
             CertificationRequest::SolveAndCertifyCompiledParametricSystem {
                 program,
                 problem,

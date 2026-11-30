@@ -23,7 +23,8 @@ use fsym_numeric_consumer::{
     least_squares_with_meter, minimize_with_meter, newton_refine_parametric_with_meter,
     newton_refine_with_meter, propose_parametric_root_box_with_meter, propose_root_box_with_meter,
     propose_stationary_box_with_meter, sparse_least_squares_with_meter, sparse_minimize_with_meter,
-    sparse_newton_refine_with_meter, validate_sparse_root_shape,
+    sparse_newton_refine_parametric_with_meter, sparse_newton_refine_with_meter,
+    validate_sparse_root_shape,
 };
 use serde::{Deserialize, Serialize};
 
@@ -227,6 +228,21 @@ pub(super) fn solve_root(
     Ok(proposal)
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum ParametricRootMethod {
+    Dense,
+    Sparse,
+}
+
+impl ParametricRootMethod {
+    pub(super) fn backend(self) -> CompiledRootBackend {
+        match self {
+            Self::Dense => CompiledRootBackend::FrankenNumpy,
+            Self::Sparse => CompiledRootBackend::Sparse,
+        }
+    }
+}
+
 /// Keep the parameter coordinates fixed in the complete, checked source.
 /// The returned parameter vector is exactly the binary64 input used in every
 /// evaluation, so callers cannot confuse a proposal with an exact input claim.
@@ -234,23 +250,40 @@ pub(super) fn solve_parametric_root(
     system: &VerifiedResidualSystem,
     initial: &[String],
     parameters: &[String],
+    method: ParametricRootMethod,
     options: &CompiledRootSolveOptions,
     budget: &mut RequestBudget<'_>,
 ) -> Result<(RootProposal, Vec<f64>), CertificationSessionError> {
     budget.checkpoint()?;
-    let unknowns = system.num_residuals();
     let total = system.num_vars();
-    if unknowns == 0 || unknowns >= total || total > MAX_CONSUMER_VARIABLES {
+    let unknowns = match method {
+        ParametricRootMethod::Sparse => {
+            validate_sparse_root_shape(total, system.num_residuals())?;
+            initial.len()
+        }
+        ParametricRootMethod::Dense => system.num_residuals(),
+    };
+    if !(1..total).contains(&unknowns) {
         return Err(SystemConsumerError::InvalidRequest(
-            "parametric roots require one unknown per residual, at least one parameter, and at most 16 total variables",
+            "parametric roots require nonempty unknown and parameter groups",
         )
         .into());
     }
     let guards = root_controls(options, budget)?;
     let initial = numeric_values(initial, unknowns, "initial unknowns", budget)?;
     let parameters = numeric_values(parameters, total - unknowns, "parameters", budget)?;
-    let proposal =
-        newton_refine_parametric_with_meter(system, &initial, &parameters, &guards, budget)?;
+    let proposal = match method {
+        ParametricRootMethod::Sparse => sparse_newton_refine_parametric_with_meter(
+            system,
+            &initial,
+            &parameters,
+            &guards,
+            budget,
+        ),
+        ParametricRootMethod::Dense => {
+            newton_refine_parametric_with_meter(system, &initial, &parameters, &guards, budget)
+        }
+    }?;
     budget.checkpoint()?;
     Ok((proposal, parameters))
 }
