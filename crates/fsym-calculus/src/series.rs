@@ -18,7 +18,8 @@
 //! circular/hyperbolic families and their inverses at finite points via
 //! exact Taylor coefficients, Laurent expansions at finite poles of reciprocal
 //! circular/hyperbolic functions, real one-sided square-root branch points of
-//! `asin`/`acos` at +/-1 and `acosh` at +1, and `atan`/`acot` at infinite arguments.
+//! `asin`/`acos` at +/-1 and `acosh` at +1, logarithmic branch points of
+//! `atanh`/`acoth` at +/-1, and `atan`/`acot` at infinite arguments.
 //! Anything else is refused with a typed error rather than approximated.
 
 #![forbid(unsafe_code)]
@@ -905,6 +906,13 @@ fn expand_function(name: &str, arg: &Expr, target: &BigRational, ctx: &mut Ctx) 
             }
             if let Some(expanded) = meromorphic_pole(name, arg, &a, target, ctx)? {
                 return Ok(expanded);
+            }
+            if matches!(name, "atanh" | "acoth")
+                && let Some(center) = a.terms.get(&BigRational::zero())
+                && let Some(rewritten) =
+                    inverse::logarithmic_endpoint_rewrite(name, arg, center, ctx.t)?
+            {
+                return expand_at(&rewritten, target, ctx);
             }
             if matches!(name, "asin" | "acos" | "acosh")
                 && let Some(center) = a.terms.get(&BigRational::zero())

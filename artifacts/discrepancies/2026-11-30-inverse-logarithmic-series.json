@@ -1,0 +1,80 @@
+{
+  "date": "2026-11-30",
+  "oracle": "isolated installed SymPy 1.14.0",
+  "coordinate": "real positive x tending to zero",
+  "scope": "Principal logarithmic endpoint series of atanh/acoth at +/-1, with exact complete-path branch selection. These discrepancies do not establish a compatibility-profile promotion or analytic remainder certificate.",
+  "ordinary_direction_checks": {
+    "cases": 24,
+    "direct_and_log_identity_matches": 24,
+    "directions": "At each endpoint of both functions: slopes +/-1, +/-I, 1+I, 1-I, through x**2."
+  },
+  "late_direction_checks": {
+    "cases": 8,
+    "direct_matches": 4,
+    "direct_phase_discrepancies": 4,
+    "explicit_log_series_has_same_four_discrepancies": true,
+    "order": 2,
+    "late_imaginary_power": 9
+  },
+  "exponential_composition_checks": {
+    "cases": 1,
+    "direct_result_unevaluated": 1
+  },
+  "reference_pytest_methods": {
+    "passed": 5,
+    "failed": 2,
+    "native_only_skipped": 3,
+    "note": "The two failing method groups are the complete-path phase cases and the unevaluated exponential composition. Expected results were retained."
+  },
+  "discrepancies": [
+    {
+      "source": "atanh(I*x**9 + x + 1)",
+      "order": 2,
+      "expected": "x/4 - log(x)/2 + log(2)/2 + I*pi/2",
+      "direct_result": "x/4 - log(x)/2 + log(2)/2 - I*pi/2",
+      "direct_difference": "-I*pi",
+      "log_identity_result": "x/4 - log(x)/2 + log(2)/2 - I*pi/2",
+      "log_identity_difference": "-I*pi",
+      "independent_justification": "For real x>0, 1-z=-x-I*x**9 approaches the negative axis from below. Its principal argument tends to -pi, so the minus-log term in atanh gives +I*pi/2."
+    },
+    {
+      "source": "-atanh(I*x**9 + x + 1)",
+      "order": 2,
+      "expected": "-x/4 + log(x)/2 - log(2)/2 - I*pi/2",
+      "direct_result": "-x/4 + log(x)/2 - log(2)/2 + I*pi/2",
+      "direct_difference": "I*pi",
+      "log_identity_result": "-x/4 + log(x)/2 - log(2)/2 + I*pi/2",
+      "log_identity_difference": "I*pi",
+      "independent_justification": "For real x>0, 1+z=-x-I*x**9 approaches the negative axis from below. The plus-log term in atanh therefore gives -I*pi/2."
+    },
+    {
+      "source": "-acoth(I*x**9 + x - 1)",
+      "order": 2,
+      "expected": "-x/4 - log(x)/2 + log(2)/2 + I*pi/2",
+      "direct_result": "-x/4 - log(x)/2 + log(2)/2 - I*pi/2",
+      "direct_difference": "-I*pi",
+      "log_identity_result": "-x/4 - log(x)/2 + log(2)/2 - I*pi/2",
+      "log_identity_difference": "-I*pi",
+      "independent_justification": "For z=1-x-I*x**9 and sufficiently small real x>0, 1-1/z approaches the negative axis from below. Its minus-log contribution to acoth tends to +I*pi/2."
+    },
+    {
+      "source": "acoth(I*x**9 + x - 1)",
+      "order": 2,
+      "expected": "x/4 + log(x)/2 - log(2)/2 - I*pi/2",
+      "direct_result": "x/4 + log(x)/2 - log(2)/2 + I*pi/2",
+      "direct_difference": "I*pi",
+      "log_identity_result": "x/4 + log(x)/2 - log(2)/2 + I*pi/2",
+      "log_identity_difference": "I*pi",
+      "independent_justification": "For z=-1+x+I*x**9 and sufficiently small real x>0, 1+1/z approaches the negative axis from below. Its plus-log contribution to acoth tends to -I*pi/2."
+    },
+    {
+      "source": "exp(-2*atanh(x - 1))",
+      "order": 3,
+      "expected": "-1 + 2/x",
+      "direct_result": "exp(-2*atanh(x - 1))",
+      "direct_difference": "1 + exp(-2*atanh(x - 1)) - 2/x",
+      "exact_identity": "exp(2*atanh(1-x)) = exp(log(2-x)-log(x)) = (2-x)/x for 0<x<2",
+      "independent_justification": "For 0<x<2 both x and 2-x are positive: 2*atanh(1-x)=log(2-x)-log(x), hence exp(2*atanh(1-x))=(2-x)/x exactly."
+    }
+  ]
+}

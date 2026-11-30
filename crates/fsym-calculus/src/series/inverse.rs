@@ -225,6 +225,35 @@ pub(crate) fn finite_limit(
                         .get(&super::q(0))
                         .cloned()
                         .unwrap_or_else(|| Expr::from_i64(0));
+                    if matches!(name.as_str(), "atanh" | "acoth")
+                        && let Some(Region::Endpoint(endpoint)) = region(name, &center)?
+                    {
+                        // A finite center alone is insufficient: the raw
+                        // inverse must be defined on the punctured approach,
+                        // and z-endpoint must have a proved nonzero leading
+                        // coefficient at strictly positive rational order m.
+                        // Its logarithmic coefficient is -endpoint*m/2;
+                        // bounded principal phases do not change divergence.
+                        logarithmic_endpoint_rewrite(name, &source, &center, &local)?;
+                        let displacement =
+                            Expr::Add(vec![source.clone(), Expr::from_i64(-i64::from(endpoint))]);
+                        branch::preflight(&displacement)?;
+                        let (coefficient, order) = leading_term(
+                            &displacement,
+                            &local,
+                            &Expr::Function("log".into(), vec![Expr::Sym(local.clone())]),
+                        )?;
+                        if !order.is_positive()
+                            || crate::gruntz::is_zero_coefficient(&coefficient) != Some(false)
+                        {
+                            return Err(undecided());
+                        }
+                        return Ok(Some(Expr::Const(if endpoint == 1 {
+                            Constant::Infinity
+                        } else {
+                            Constant::NegativeInfinity
+                        })));
+                    }
                     let correction = if continuous_at(name, &center) {
                         (1, Expr::from_i64(0))
                     } else {
@@ -272,6 +301,68 @@ fn eventual_sign(value: &Expr, variable: &Symbol) -> Result<i32, SeriesError> {
     let logarithm = Expr::Function("log".into(), vec![Expr::Sym(variable.clone())]);
     let (coefficient, _) = leading_term(value, variable, &logarithm)?;
     sign(&coefficient)
+}
+
+/// Principal logarithmic germs at the singular endpoints +/-1.
+///
+/// The exact defining identities are
+/// atanh(z) = (log(1+z) - log(1-z))/2 and acoth(z) = atanh(1/z).
+/// Near either endpoint the extra reciprocal in the latter is defined.
+/// Each logarithm keeps its original full argument: its existing cut-side
+/// checker must see a late imaginary displacement even beyond the requested
+/// truncation order. This is separate from the real-only half-angle lane.
+pub(super) fn logarithmic_endpoint_rewrite(
+    name: &str,
+    source: &Expr,
+    center: &Expr,
+    variable: &Symbol,
+) -> Result<Option<Expr>, SeriesError> {
+    if !matches!(name, "atanh" | "acoth")
+        || !matches!(region(name, center)?, Some(Region::Endpoint(_)))
+    {
+        return Ok(None);
+    }
+    branch::preflight(source)?;
+    with_symbol_facts(
+        HashMap::from([(variable.clone(), Facts::from_names(&["positive"]))]),
+        || {
+            // Validate the raw function as well as its argument. In
+            // particular, 1-z^2 must be nonzero on the punctured approach;
+            // an identically singular or held undefined source cannot be
+            // erased by the two logarithms or by later cancellation.
+            let original = Expr::Function(name.into(), vec![source.clone()]);
+            let mut checks = 0;
+            super::modulus::validate_source(&original, variable, &mut checks)?;
+            let argument = if name == "acoth" {
+                let reciprocal = Expr::Pow(
+                    std::sync::Arc::new(source.clone()),
+                    std::sync::Arc::new(Expr::from_i64(-1)),
+                );
+                super::modulus::validate_source(&reciprocal, variable, &mut checks)?;
+                reciprocal
+            } else {
+                source.clone()
+            };
+            let positive = Expr::Add(vec![Expr::from_i64(1), argument.clone()]);
+            let negative = Expr::Add(vec![
+                Expr::from_i64(1),
+                Expr::Mul(vec![Expr::from_i64(-1), argument]),
+            ]);
+            let difference = Expr::Add(vec![
+                Expr::Function("log".into(), vec![positive]),
+                Expr::Mul(vec![
+                    Expr::from_i64(-1),
+                    Expr::Function("log".into(), vec![negative]),
+                ]),
+            ]);
+            let result = Expr::Mul(vec![
+                Expr::Rational(BigRational::new(1.into(), 2.into())),
+                difference,
+            ]);
+            branch::preflight(&result)?;
+            Ok(Some(result))
+        },
+    )
 }
 
 /// Resolve the finite square-root branch points along an admitted real path.
