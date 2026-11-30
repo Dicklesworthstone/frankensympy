@@ -156,6 +156,27 @@ fn beta_kernels_include_reciprocal_powers_and_nonunit_scales() {
 }
 
 #[test]
+fn integer_beta_order_is_folded_and_the_verifier_checks_both_representations() {
+    let (x, s) = (Symbol::new("x"), Symbol::new("s"));
+    let source = expression("(1+x)^(-5)");
+    let candidate = generate_mellin_candidate(&source, &x, &s, &mut Unbounded).unwrap();
+    let Expr::Mul(factors) = &candidate.transform else {
+        panic!("expected a scalar and two gamma factors");
+    };
+    assert_eq!(factors.len(), 3);
+    assert_eq!(factors[0], Expr::Rational(q(1, 24)));
+    verify_mellin_candidate(&source, &x, &s, &candidate, &mut Unbounded).unwrap();
+
+    let mut unnormalized = candidate.clone();
+    unnormalized.transform = Expr::Mul(factors[1..].to_vec());
+    assert!(verify_mellin_candidate(&source, &x, &s, &unnormalized, &mut Unbounded).is_err());
+    let mut explicit = factors[1..].to_vec();
+    explicit.push(power(Expr::Function("gamma".into(), vec![Expr::from_i64(5)]), Expr::from_i64(-1)));
+    unnormalized.transform = Expr::Mul(explicit);
+    verify_mellin_candidate(&source, &x, &s, &unnormalized, &mut Unbounded).unwrap();
+}
+
+#[test]
 fn fractional_beta_order_is_checked_as_a_real_positive_axis_power() {
     let (x, s) = (Symbol::new("x"), Symbol::new("s"));
     let source = power(expression("2+3*x^2"), Expr::Rational(q(-3, 2)));

@@ -651,6 +651,16 @@ fn monomial<M: BudgetMeter>(
     }
 }
 
+// Match the native special-function constructor's bounded integer Gamma
+// evaluation. Larger and noninteger orders retain the exact symbolic factor.
+fn integer_gamma_order(value: &BigRational) -> Option<i64> {
+    if value.is_integer() {
+        value.numer().to_i64().filter(|n| (1..=100).contains(n))
+    } else {
+        None
+    }
+}
+
 fn integral_power(value: &BigRational) -> Result<i32> {
     let power = if value.is_integer() {
         value.numer().to_i64()
@@ -828,8 +838,8 @@ fn generate_formula<M: BudgetMeter>(
     let offset = work.div(shift, &denominator)?;
     let negative_slope = work.neg(&slope)?;
     let negative_offset = work.neg(&offset)?;
-    let amplitude = work.div(coefficient, &BigRational::from(i64::from(power.abs())))?;
-    let mut factors = vec![work.scalar(&amplitude)?];
+    let mut amplitude = work.div(coefficient, &BigRational::from(i64::from(power.abs())))?;
+    let mut factors = Vec::with_capacity(6);
     let boundary = work.neg(shift)?;
     let strip = match kernel {
         MellinKernel::Gamma { rate, .. } => {
@@ -868,10 +878,18 @@ fn generate_formula<M: BudgetMeter>(
             let order_minus_offset = work.sub(order, &offset)?;
             let argument = work.affine(s, &negative_slope, &order_minus_offset)?;
             factors.push(work.gamma(argument)?);
-            let argument = work.scalar(order)?;
-            let divisor = work.gamma(argument)?;
-            let inverse = work.scalar(&BigRational::from(-1))?;
-            factors.push(work.power(divisor, inverse)?);
+            if let Some(n) = integer_gamma_order(order) {
+                let mut factorial = BigRational::one();
+                for k in 2..n {
+                    factorial = work.mul(&factorial, &BigRational::from(k))?;
+                }
+                amplitude = work.div(&amplitude, &factorial)?;
+            } else {
+                let argument = work.scalar(order)?;
+                let divisor = work.gamma(argument)?;
+                let inverse = work.scalar(&BigRational::from(-1))?;
+                factors.push(work.power(divisor, inverse)?);
+            }
             let far = work.mul(&denominator, order)?;
             let far = work.sub(&far, shift)?;
             if power > 0 {
@@ -888,6 +906,7 @@ fn generate_formula<M: BudgetMeter>(
         }
         MellinKernel::Zero => unreachable!(),
     };
+    factors.insert(0, work.scalar(&amplitude)?);
     Ok((work.product(factors)?, strip))
 }
 
@@ -1591,9 +1610,6 @@ fn verify_formula_and_strip<M: BudgetMeter>(
     let mut factors = vec![];
     formula_factors(&candidate.transform, s, work, &mut scalar, &mut factors)?;
     let expected_scalar = work.div(coefficient, &BigRational::from(i64::from(power.abs())))?;
-    if !work.equal(&scalar, &expected_scalar)? {
-        return Err(ForwardMellinError::Verification("formula amplitude"));
-    }
     let p = BigRational::from(i64::from(power));
     let slope = work.div(&BigRational::one(), &p)?;
     let offset = work.mul(shift, &slope)?;
@@ -1651,11 +1667,25 @@ fn verify_formula_and_strip<M: BudgetMeter>(
                 work.sub(order, &offset)?,
                 1,
             ));
-            expected.push(FormulaFactor::Gamma(
-                BigRational::zero(),
-                work.copy(order)?,
-                -1,
-            ));
+            // A submitted formula may retain the original reciprocal Gamma
+            // factor. For its scalar form, independently recover the original
+            // amplitude by the descending recurrence Gamma(n)=(n-1)Gamma(n-1).
+            let symbolic_divisor = factors
+                .iter()
+                .any(|factor| matches!(factor, FormulaFactor::Gamma(a, _, -1) if a.is_zero()));
+            if let Some(n) = integer_gamma_order(order)
+                && !symbolic_divisor
+            {
+                for k in (2..n).rev() {
+                    scalar = work.mul(&scalar, &BigRational::from(k))?;
+                }
+            } else {
+                expected.push(FormulaFactor::Gamma(
+                    BigRational::zero(),
+                    work.copy(order)?,
+                    -1,
+                ));
+            }
             // Near zero/infinity the beta source has exponents a and a-p*q;
             // exchanging them for p<0 gives this maximal open interval.
             let tail = work.mul(&p, order)?;
@@ -1674,6 +1704,9 @@ fn verify_formula_and_strip<M: BudgetMeter>(
         }
         MellinKernel::Zero => unreachable!(),
     };
+    if !work.equal(&scalar, &expected_scalar)? {
+        return Err(ForwardMellinError::Verification("formula amplitude"));
+    }
     if candidate.strip.lower != lower || candidate.strip.upper != upper {
         return Err(ForwardMellinError::Verification(
             "fundamental strip endpoints",
