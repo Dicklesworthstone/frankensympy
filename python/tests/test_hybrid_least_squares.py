@@ -159,3 +159,38 @@ def test_minimum_norm_fit_on_dependent_inconsistent_rows(solver):
     assert result.cost == pytest.approx(.4)
     with pytest.raises(ValueError, match="rank_policy"):
         model.solve_least_squares([0, 0], rank_policy="unknown")
+
+
+@pytest.mark.parametrize("solver", ["dense", "block_qr"])
+def test_hybrid_fit_freezes_interleaved_parameters_and_observes_their_derivatives(solver):
+    x, p, y = s.symbols("fit_unknown_x fit_parameter fit_unknown_y")
+    law, dp = s.Function("fit_param_law"), s.Function("fit_param_derivative")
+    fixed, calls = {p: 3}, []
+
+    def value(a, b, c):
+        calls.append(("value", b))
+        fixed[p] = -99
+        return a+2*c-b
+
+    def parameter_slope(b):
+        calls.append(("parameter_derivative", b))
+        return -1
+
+    model = s.compile_hybrid_residual_system(
+        [law(x, p, y), x-y], (x, p, y), jacobian={0: [1, dp(p), 2]},
+        callbacks={law: value, dp: parameter_slope})
+    result = model.solve_least_squares([0, 0], parameters=fixed, linear_solver=solver)
+    assert result.variables == (x, y) and result.point == pytest.approx([1, 1])
+    assert result.gradient_norm <= 1e-10 and fixed[p] == -99
+    assert calls == [("value", 3), ("parameter_derivative", 3)] * result.evaluations
+
+
+def test_parameter_fit_stationarity_ignores_fixed_sensitivities_after_capture():
+    x, p = s.symbols("fit_free_x fit_fixed_p")
+    f = s.Function("large_fixed_sensitivity")
+    program = s.compile_hybrid_residual_system(
+        [x, f(p)], (x, p), jacobian={1: [0, 1e308]}, callbacks={f: lambda v: 2})
+    result = program.solve_least_squares(0, parameters={p: 1}, maxiter=0)
+    assert result.point == (0,) and result.cost == 2 and result.gradient_norm == 0
+    with pytest.raises(ValueError, match="unbound"):
+        program.solve_least_squares([], parameters={p: 1, x: 0})

@@ -5,7 +5,10 @@ import math
 from ..solvers._newton_qr import BlockQR, _least_squares_step
 from ..solvers.numerical import _MAX_JACOBIAN_ENTRIES, _MAX_LINEAR_WORK, _MAX_SYSTEM_EVALUATIONS, _qr_options
 from .hybrid import _evaluation_budget, _evaluation_session, _session_ready
-from .hybrid_system import _initial_point, _require_dense_shape, _system_work
+from .hybrid_system import (
+    _HybridLinearization, _dense_rows, _initial_point, _parameter_coordinates,
+    _require_dense_shape, _source_point, _system_work,
+)
 from .lambdify import NumericLeastSquaresCandidate, _check_evaluation_budget
 
 
@@ -34,34 +37,50 @@ def _armijo_target(gradient, step, budget, session):
     return descent / 10_000
 
 
-def solve_least_squares(system, initial, gtol, maxiter, max_step_norm, linear_solver, budget, session, *, rank_policy="full"):
-    rows, columns = system.residual_count, system.variable_count
+def solve_least_squares(system, initial, gtol, maxiter, max_step_norm, linear_solver, budget, session, *, rank_policy="full", parameters=None):
+    rows = system.residual_count
     if type(rank_policy) is not str or rank_policy not in ("full", "minimum_norm"):
         raise ValueError("hybrid least-squares rank_policy must be full or minimum_norm")
     minimum_norm = rank_policy == "minimum_norm"
-    if rows < columns and not minimum_norm:
-        raise ValueError("hybrid least squares requires at least as many residuals as variables")
     if type(linear_solver) is not str or linear_solver not in ("dense", "block_qr"):
         raise ValueError("hybrid least-squares linear_solver must be dense or block_qr")
-    if linear_solver == "dense":
-        _require_dense_shape(rows, columns)
     with _evaluation_session(session) as active, _evaluation_budget(budget) as budget:
         gtol, maxiter, max_step_norm = _qr_options("hybrid least squares", gtol, maxiter, max_step_norm)
+        unknowns, fixed = _parameter_coordinates(parameters, system._variable_keys, budget, active)
+        columns = len(unknowns)
+        if rows < columns and not minimum_norm:
+            raise ValueError("hybrid least squares requires at least as many residuals as variables")
+        if linear_solver == "dense":
+            _require_dense_shape(rows, columns)
         point = _initial_point(initial, columns)
+        variables = tuple(system.variables[i] for i in unknowns)
+        pattern = system.jacobian_pattern
+        slots = None
+        if fixed is not None:
+            _system_work(budget, active, 3 * (len(pattern) + columns) + 1)
+            local = {axis: i for i, axis in enumerate(unknowns)}
+            slots = tuple(i for i, (_, col) in enumerate(pattern) if col in local)
+            pattern = tuple((row, local[col]) for row, col in pattern if col in local)
         evaluations = 0
         block_qr = None
         if linear_solver == "block_qr":
             _system_work(budget, active, 4 * (rows + columns + len(system.jacobian_pattern)))
-            block_qr = BlockQR(rows, tuple(range(columns)), system.jacobian_pattern, _MAX_JACOBIAN_ENTRIES)
+            block_qr = BlockQR(rows, tuple(range(columns)), pattern, _MAX_JACOBIAN_ENTRIES)
 
         def observe(point, *, trial=False):
             nonlocal evaluations
             if evaluations >= _MAX_SYSTEM_EVALUATIONS:
                 raise ValueError("hybrid least squares exhausted its evaluation limit")
             evaluations += 1
-            sample = system._sample(point, budget, active, trial=trial)
+            full = _source_point(point, unknowns, fixed, budget, active)
+            sample = system._sample(full, budget, active, trial=trial)
             if sample is None:
                 return None
+            if slots is not None:
+                _system_work(budget, active, columns + len(slots) + 1)
+                sample = _HybridLinearization(tuple(point), sample.residuals, pattern,
+                                              tuple(sample.jacobian_values[i] for i in slots),
+                                              sample.jacobian_row_evidence)
             cost, gradient = sample.least_squares_value_gradient(budget=budget, session=active)
             return sample, cost, gradient, max(map(abs, gradient))
 
@@ -72,7 +91,7 @@ def solve_least_squares(system, initial, gtol, maxiter, max_step_norm, linear_so
             if gradient_norm <= gtol:
                 _system_work(budget, active, rows + columns + 1)
                 result = NumericLeastSquaresCandidate(
-                    sample.point, system.variables, sample.residuals, cost, gradient_norm,
+                    sample.point, variables, sample.residuals, cost, gradient_norm,
                     iteration, evaluations, "gradient_tolerance",
                     "hybrid_qr" if block_qr is None else "hybrid_block_qr",
                 )
@@ -85,7 +104,7 @@ def solve_least_squares(system, initial, gtol, maxiter, max_step_norm, linear_so
                 raise ValueError("hybrid least squares exhausted its QR work limit")
             _system_work(budget, active, qr_work)
             if block_qr is None:
-                matrix = system._dense_jacobian(sample.jacobian_values, budget, active)
+                matrix = _dense_rows(rows, columns, pattern, sample.jacobian_values, budget, active)
                 step, _ = _least_squares_step(matrix, sample.residuals, equilibrate_rows=False, minimum_norm=minimum_norm)
             else:
                 step, _ = block_qr.step(sample.jacobian_values, sample.residuals, equilibrate_rows=False, minimum_norm=minimum_norm)

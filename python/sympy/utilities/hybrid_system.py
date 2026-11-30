@@ -247,6 +247,26 @@ def _parameter_coordinates(parameters, variable_keys, budget, session):
     return unknowns, tuple(fixed)
 
 
+def _source_point(point, unknowns, fixed, budget, session):
+    if fixed is None:
+        return point
+    _system_work(budget, session, len(fixed) + len(unknowns) + 1)
+    full = list(fixed)
+    for index, value in zip(unknowns, point):
+        full[index] = value
+    return full
+
+
+def _dense_rows(rows, columns, pattern, entries, budget, session):
+    _system_work(budget, session, rows * columns + len(entries) + 1)
+    result = [[0.0] * columns for _ in range(rows)]
+    for (row, column), value in zip(pattern, entries):
+        result[row][column] = value
+    _session_ready(session)
+    _check_evaluation_budget(budget)
+    return result
+
+
 def _canonical_zero(value, snapshot):
     """Omit only already-admitted, originally exact integer-zero atoms."""
     cls = type(value)
@@ -454,13 +474,7 @@ class _HybridResidualSystem:
         return self._row_evidence
 
     def _dense_jacobian(self, entries, budget, session):
-        _system_work(budget, session, self._rows * self._columns + len(entries) + 1)
-        result = [[0.0] * self._columns for _ in range(self._rows)]
-        for (row, column), value in zip(self._jacobian_pattern, entries):
-            result[row][column] = value
-        _session_ready(session)
-        _check_evaluation_budget(budget)
-        return result
+        return _dense_rows(self._rows, self._columns, self._jacobian_pattern, entries, budget, session)
 
     def _evaluate_dense(self, inputs, budget, session):
         residuals, entries = self._program._evaluate(inputs, budget, session)
@@ -589,7 +603,8 @@ class _HybridResidualSystem:
             return result
 
     def solve_least_squares(self, initial, *, gtol=1e-10, maxiter=64, max_step_norm=1e6,
-                            linear_solver="dense", rank_policy="full", budget=None, session=None):
+                            linear_solver="dense", rank_policy="full", parameters=None,
+                            budget=None, session=None):
         """Fit all residuals with equal weights using bounded, pivoted Gauss-Newton QR.
 
         Returns a NumericLeastSquaresCandidate at a sampled point where the
@@ -608,12 +623,17 @@ class _HybridResidualSystem:
         without building a dense Jacobian. The default "dense" uses one QR
         factorization. Both allow up
         to 1024 iterations, and clip the step by its infinity norm. Initial
-        coordinates are flat and follow the compiled variable order.
+        coordinates are flat and follow the compiled variable order. Use
+        parameters={axis: value} to freeze selected typed axes. The initial
+        point, result.point, result.variables and stationarity test then use
+        the remaining axes in original order. Every observation still checks
+        every original residual and derivative, including parameter callbacks.
         """
         from ._hybrid_least_squares import solve_least_squares
 
         return solve_least_squares(self, initial, gtol, maxiter, max_step_norm,
-                                   linear_solver, budget, session, rank_policy=rank_policy)
+                                   linear_solver, budget, session, rank_policy=rank_policy,
+                                   parameters=parameters)
 
     def solve(self, initial, *, parameters=None, tol=1e-12, maxiter=200,
               linear_solver="dense", budget=None, session=None):
@@ -679,13 +699,7 @@ class _HybridResidualSystem:
                 solver = BlockQR(self._rows, unknowns, self._jacobian_pattern, _MAX_JACOBIAN_ENTRIES)
 
             def source_point(point):
-                if fixed is None:
-                    return point
-                _system_work(budget, active, self._columns + columns + 1)
-                full = list(fixed)
-                for index, value in zip(unknowns, point):
-                    full[index] = value
-                return full
+                return _source_point(point, unknowns, fixed, budget, active)
 
             def residuals(point, *, budget=None):
                 return self._residual_program._evaluate(source_point(point), budget, active)
