@@ -129,6 +129,10 @@ jobs:
         with:
           cache-on-failure: true
       - run: python -m pip install --disable-pip-version-check pytest==8.4.2
+      - name: Checked improper integrals and structured determinants
+        run: |
+          cargo test --locked -p fsym-calculus --test mellin_integrals -j1
+          cargo test --locked -p fsym-matrices --test tridiagonal_polynomial -j1
       - name: Principal complex enclosures and component decimal rounding
         run: |
           cargo test --locked -p fsym-core --test evalf_exact_domains --test evalf_scaled_magnitudes --test complex_elementary --test complex_reciprocal_functions --test complex_expression --test complex_decimal --test complex_decimal_metered --test inverse_circular_certificates --test transcendental_rounding_enclosures -j1
@@ -139,7 +143,7 @@ jobs:
         run: cargo test --locked -p fsym-calculus --test reciprocal_inverse_programs -j1
       - name: Build the full extension for complex decimal regression coverage
         run: cargo build --locked -p fsym-python --features extension-module -j1
-      - name: Scalar Newton damping and numerical solver regressions
+      - name: Public exact algebra, improper integrals and numerical solver regressions
         run: |
           python - <<'PY'
           import importlib.util
@@ -167,6 +171,10 @@ jobs:
           import pytest
           raise SystemExit(pytest.main([
               "-q", "-p", "no:cacheprovider",
+              "python/tests/test_forward_mellin.py",
+              "python/tests/test_matrix_polynomial_tridiagonal.py",
+              "python/tests/test_matrix_structured_charpoly.py",
+              "python/tests/test_solveset_real_domains.py",
               "python/tests/test_nsolve_damping.py",
               "python/tests/test_reciprocal_inverse_numeric.py",
               "python/tests/test_nsolve_convergence.py",
@@ -177,6 +185,8 @@ jobs:
               "python/tests/test_numeric_evaluation_budget.py",
           ]))
           PY
+      - name: Fixed-parameter root and least-squares sessions
+        run: cargo test --locked -p frankensympy --test compiled_parametric_session -j1
       - name: Precision-preserving public numerical evaluation
         run: |
           python - <<'PY'
@@ -298,7 +308,7 @@ jobs:
       - name: Native feature regressions
         run: |
           cargo test --locked -p fsym-calculus --test program_artifact --test program_artifact_legacy --test program_admission --test program_context_transport -j1
-          cargo test --locked -p frankensympy --test compiled_program_transport --test compiled_program_cli --test compiled_artifacts --test compiled_residual_session --test compiled_residual_products --test compiled_objective_session --test compiled_objective_certification --test compiled_solver_session --test compiled_solver_cli --test wide_objective --test compiled_root_certification --test compiled_parametric_session --test compiled_parametric_certification -j1
+          cargo test --locked -p frankensympy --test compiled_program_transport --test compiled_program_cli --test compiled_artifacts --test compiled_residual_session --test compiled_residual_products --test compiled_objective_session --test compiled_objective_certification --test compiled_solver_session --test compiled_solver_cli --test wide_objective --test compiled_root_certification --test compiled_parametric_certification -j1
           cargo test --locked -p frankensympy --test real_solver_session --test real_constraints_session --test real_polynomial_session -j1
           cargo test --locked -p frankensympy --lib certification_session::real_solver::tests -j1
           cargo test --locked -p frankensympy --lib certification_session::polynomial_solver::tests -j1
@@ -681,14 +691,12 @@ jobs:
               "python/tests/test_algebraic_components.py",
               "python/tests/test_rational_system_sources.py",
               "python/tests/test_localized_components.py",
-              "python/tests/test_solveset_real_domains.py",
               "python/tests/test_real_rational_inequalities.py",
               "python/tests/test_real_constraint_systems.py",
               "python/tests/test_solveset_piecewise_real.py",
               "python/tests/test_absolute_real_solving.py",
               "python/tests/test_rational_laplace.py",
               "python/tests/test_rational_mellin.py",
-              "python/tests/test_forward_mellin.py",
               "python/tests/test_heaviside_assumptions.py",
               "python/tests/test_delayed_laplace.py",
               "python/tests/test_distributional_laplace.py",
