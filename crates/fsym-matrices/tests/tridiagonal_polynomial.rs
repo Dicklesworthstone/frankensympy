@@ -339,3 +339,25 @@ fn general_polynomial_det_handles_singular_samples_and_detects_late_mutants() {
     let singular = SparseMatrix::new(8, 8, matrix.entries().clone()).unwrap();
     assert!(singular.det().unwrap().is_zero());
 }
+
+#[test]
+fn general_irreducible_characteristic_pencil_exceeds_dense_block_limit() {
+    let n = 34;
+    let x = Symbol::new("s");
+    let var = Expr::Sym(x.clone());
+    let mut entries = std::collections::BTreeMap::new();
+    for i in 0..n {
+        entries.insert((i, i), var.clone());
+        entries.insert((i, (i + 1) % n), Expr::from_i64(-1));
+    }
+    entries.insert((n - 1, 0), Expr::rational(-1, 3).unwrap());
+    entries.insert((0, 3), Expr::from_i64(-2));
+    let matrix = SparseMatrix::new(n, n, entries).unwrap();
+    let expected = var.clone().pow(Expr::from_i64(n as i64))
+        + Expr::rational(-2, 3).unwrap() * var.pow(Expr::from_i64(2))
+        + Expr::rational(-1, 3).unwrap();
+    assert_eq!(
+        Poly::from_expr(&matrix.det().unwrap(), &x).unwrap(),
+        Poly::from_expr(&expected, &x).unwrap()
+    );
+}

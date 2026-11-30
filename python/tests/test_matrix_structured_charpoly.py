@@ -97,10 +97,22 @@ def test_unsafe_block_partition_is_rejected_before_publishing(monkeypatch, bad):
 def test_unsupported_irreducible_block_and_oversize_matrix_are_bounded():
     if not hasattr(SparseMatrix, "_native_storage"):
         pytest.skip("native resource limits")
-    n = 34
+    n = 65
     edges = {(i, (i+1) % n): 1 for i in range(n)}
     edges[0, 3] = 2  # Far entries on both sides exclude either Hessenberg orientation.
     with pytest.raises(NotImplementedError, match="irreducible"):
         SparseMatrix(n, n, edges).charpoly()
     with pytest.raises(ValueError, match="dimension"):
         SparseMatrix(10**7, 10**7, {}).charpoly()
+
+@pytest.mark.parametrize("cls", [Matrix, ImmutableMatrix, SparseMatrix, ImmutableSparseMatrix])
+def test_general_irreducible_rational_block_uses_checked_samples(cls):
+    # A length-n directed cycle and a chord create two cycles that share
+    # vertex 0. Their weights give the only two non-leading coefficients.
+    n = 34
+    third = Rational(1, 3)
+    edges = {(i, i+1): 1 for i in range(n-1)}
+    edges[n-1, 0] = third
+    edges[0, 3] = 2
+    matrix = cls(n, n, lambda i, j: edges.get((i, j), 0))
+    assert matrix.charpoly("s").all_coeffs() == [1] + [0]*(n-3) + [-2*third, 0, -third]
