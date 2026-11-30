@@ -29,6 +29,7 @@
 #![forbid(unsafe_code)]
 
 mod gaussian;
+mod mellin;
 
 use crate::gruntz::Direction;
 use fsym_core::elementary::{eval_function, eval_pow, rational_expr};
@@ -2229,6 +2230,25 @@ pub fn definite(f: &Expr, x: &Symbol, a: &Expr, b: &Expr) -> Option<Expr> {
     {
         return primitive.definite(a, b);
     }
+    let value = by_endpoint_limits(f, x, a, b);
+    if value.is_some() {
+        return value;
+    }
+    // A convergent improper integral can exist without an elementary
+    // primitive. The Mellin identity uses precisely the positive half-line.
+    let infinity = Expr::Const(Constant::Infinity);
+    let reversed = if a.is_zero() && b == &infinity {
+        false
+    } else if b.is_zero() && a == &infinity {
+        true
+    } else {
+        return None;
+    };
+    let s = fresh_substitution_symbol(f, x, "_fsym_mellin");
+    mellin::positive_half_line(f, x, &s, reversed)
+}
+
+fn by_endpoint_limits(f: &Expr, x: &Symbol, a: &Expr, b: &Expr) -> Option<Expr> {
     let anti = antiderivative(f, x)?;
     let (upper_side, lower_side) = if reversed_real_interval(a, b) {
         (Direction::Plus, Direction::Minus)

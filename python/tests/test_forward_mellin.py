@@ -297,3 +297,25 @@ def test_public_path_does_not_use_generic_integration_or_legacy_parser(monkeypat
     transform, strip, condition = s.mellin_transform(s.exp(-x), x, z)
     equal(transform, s.gamma(z))
     assert strip == (0, s.oo) and condition is s.true
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_positive_axis_density_integrals(reverse):
+    x = s.Dummy("_fsym_mellin")
+    bounds = (x, s.oo, 0) if reverse else (x, 0, s.oo)
+    for source, value in [
+        (s.exp(-x**3), s.gamma(s.Rational(1, 3))/3),
+        (s.sqrt(x)*s.exp(-x**3), s.sqrt(s.pi)/3),
+        (s.sqrt(x)/(1+x**3)**2, s.pi/6),
+        (x**(-2)*s.exp(-x**(-3)), s.gamma(s.Rational(1, 3))/3),
+    ]:
+        expected = -value if reverse else value
+        assert s.simplify(s.integrate(source, bounds) - expected) == 0
+        assert s.simplify(s.Integral(source, bounds).doit() - expected) == 0
+
+
+def test_no_meromorphic_continuation_at_an_improper_boundary():
+    x = s.Symbol("x", positive=True)
+    source = -s.sqrt(x)/s.sqrt(1+x**3)
+    assert s.integrate(source, (x, 0, s.oo)) == -s.oo
+    assert s.Integral(source, (x, s.oo, 0)).doit() == s.oo
