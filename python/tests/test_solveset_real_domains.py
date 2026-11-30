@@ -374,3 +374,48 @@ def test_unrestricted_real_refusal_contract_and_complex_routes_are_preserved():
     result = s.solveset(x**2+1, x, domain)
     assert result == s.Intersection(s.FiniteSet(-s.I, s.I), domain)
     assert result.contains(s.I) is True
+
+
+@pytest.mark.parametrize("domain, expected", [
+    (s.S.Rationals, (-2, 0, s.Rational(2, 3), 3)),
+    (s.S.Integers, (-2, 0, 3)),
+    (s.S.Naturals0, (0, 3)),
+    (s.S.Naturals, (3,)),
+    (s.Range(10**12, -10, -2), (-2, 0)),
+])
+def test_discrete_domains_select_exact_roots_without_enumeration(domain, expected):
+    x = s.Symbol("x")
+    source = x * (x + 2)**2 * (3*x - 2) * (x - 3) * (x**2 - 2)
+    assert s.solveset(source, x, domain) == s.FiniteSet(*expected)
+
+
+@pytest.mark.parametrize("domain, holes", [
+    (s.S.Rationals, (s.Rational(1, 2), -2)),
+    (s.S.Integers, (-2,)),
+    (s.S.Naturals, ()),
+    (s.Range(4, -5, -2), (-2,)),
+])
+def test_discrete_domain_identity_only_removes_original_poles_in_domain(domain, holes):
+    x = s.Dummy("x")
+    inverse = s.Pow((2*x - 1)*(x + 2)*(x**2 - 3), -1, evaluate=False)
+    source = s.Eq(inverse, inverse, evaluate=False)
+    result = s.solveset(source, domain=domain)
+    assert result == (s.Complement(domain, s.FiniteSet(*holes)) if holes else domain)
+    for hole in holes:
+        assert result.contains(hole) is False or result.contains(hole) == s.S.false
+
+
+def test_discrete_solveset_refuses_to_round_near_integer_roots():
+    x = s.Symbol("x")
+    n = 10**20
+    polynomial = (n*x - n - 1) * (n*x - n + 1)
+    assert s.solveset(polynomial, x, s.S.Integers) == s.S.EmptySet
+    assert s.solveset(3*x - 1, x, s.S.Integers) == s.S.EmptySet
+    assert s.solveset(x**5 - x + 1, x, s.S.Rationals) == s.S.EmptySet
+
+
+def test_discrete_solveset_excludes_cancelled_numerator_root():
+    x = s.Symbol("x")
+    inverse = s.Pow(x - 2, -1, evaluate=False)
+    source = s.Mul(inverse, (x - 2)*(x - 5), evaluate=False)
+    assert s.solveset(source, x, s.S.Integers) == s.FiniteSet(5)

@@ -16,7 +16,8 @@ from ..core import (
     _require_symbol, _symbol_binding, _wrap,
 )
 from ..sets import (
-    Complement, EmptySet, FiniteSet, Intersection, Interval, Set, Union,
+    Complement, EmptySet, FiniteSet, Integers, Intersection, Interval, Naturals,
+    Naturals0, Range, Rationals, Set, Union,
 )
 
 
@@ -415,6 +416,41 @@ def _rational_source(expression, variable):
     return expression, variable
 
 
+def _ground_domain_set(domain, polynomial, binding, count, complement):
+    from ..core import _active_callback_session, _charge_nested_if_active
+    from ..polys._ground_roots import rational_ground_roots
+
+    # A built-in range uses one congruence check per candidate, irrespective
+    # of the size or direction of the requested progression.
+    kind = type(domain)
+    progression = None
+    if kind is Range:
+        storage = _slot(Range, "_range")
+        progression = storage.__get__(domain, Range)
+        if type(progression) is not range:
+            raise ValueError("exact solveset requires a built-in integer range")
+    points = []
+    if count:
+        roots = rational_ground_roots(
+            polynomial, binding, "QQ", _active_callback_session(),
+            integers_only=kind is not Rationals,
+        )
+        if len(roots) > count or any(m != 1 for m in roots.values()):
+            raise ValueError("ground roots disagree with the square-free real equation")
+        for value in roots:
+            numerator = _native_expr(value).exact_numerator()
+            if kind is Naturals and numerator <= 0 or kind is Naturals0 and numerator < 0:
+                continue
+            if progression is None or numerator in progression:
+                points.append(value)
+    finite = FiniteSet(*points)
+    result = Complement(domain, finite) if complement else finite
+    _charge_nested_if_active(1)
+    if progression is not None and storage.__get__(domain, Range) is not progression:
+        raise RuntimeError("solveset range mutated during exact evaluation")
+    return result
+
+
 def solve_in_real_domain(expression, variable, domain):
     """Complete rational solutions in an admitted restricted real domain.
 
@@ -422,13 +458,14 @@ def solve_in_real_domain(expression, variable, domain):
     admitted, native, association, ordering, and resource failures propagate;
     they do not trigger another algorithm or become a mathematical condition.
     """
-    if not _is_exact(domain, _SET_TYPES):
+    discrete = _is_exact(domain, (Rationals, Integers, Naturals, Naturals0, Range))
+    if not discrete and not _is_exact(domain, _SET_TYPES):
         return None
     source = _rational_source(expression, variable)
     if source is None:
         return None
-    snapshot = _Domain(domain)
-    if not snapshot.real:
+    snapshot = None if discrete else _Domain(domain)
+    if snapshot is not None and not snapshot.real:
         return None
     expression, variable = source
     checked = _native.solve_real_rational_native(
@@ -439,6 +476,8 @@ def solve_in_real_domain(expression, variable, domain):
     complement, polynomial, count = checked
     if type(complement) is not bool or type(count) is not int or not 0 <= count <= 64:
         raise ValueError("invalid complete real equation result")
+    if discrete:
+        return _ground_domain_set(domain, polynomial, _symbol_binding(variable), count, complement)
     if not count:
         result = domain if complement and snapshot.tree[0] != "EmptySet" else EmptySet()
     else:

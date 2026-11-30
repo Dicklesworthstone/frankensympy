@@ -14,8 +14,8 @@ def _ratio(value):
     return Fraction(value.exact_numerator(), value.exact_denominator())
 
 
-def rational_ground_roots(raw, binding, domain, session):
-    """Check the primitive leading-coefficient grid against every real root."""
+def rational_ground_roots(raw, binding, domain, session, *, integers_only=False):
+    """Check the rational-root grid (or just the integers) in each isolator."""
     rows = queries._project(raw, [binding], domain, "lex", session)
     if not rows or rows[0][0][0] == 0:
         return {}
@@ -28,16 +28,19 @@ def rational_ground_roots(raw, binding, domain, session):
     lead = coefficients[-1]
     if degree == 1:
         root = -coefficients[0] / lead
+        if integers_only and root.denominator != 1:
+            return {}
         return {Rational(root.numerator, root.denominator): 1}
 
     # Clearing the denominators of the monic polynomial produces a
     # primitive integer polynomial with positive leading coefficient L.
     # The rational-root theorem puts every rational zero on (1/L) * ZZ.
     grid = 1
-    for coefficient in coefficients:
-        grid = lcm(grid, (coefficient / lead).denominator)
-        if grid.bit_length() >= 4096:
-            raise ValueError("rational root denominator grid exceeds its bit limit")
+    if not integers_only:
+        for coefficient in coefficients:
+            grid = lcm(grid, (coefficient / lead).denominator)
+            if grid.bit_length() >= 4096:
+                raise ValueError("rational root denominator grid exceeds its bit limit")
     width = _native_expr(Rational(1, 2 * grid))
     intervals = _native.real_root_analysis_native(
         raw, binding, "intervals", None, None, width,
