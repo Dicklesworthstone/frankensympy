@@ -790,6 +790,41 @@ def _solveset_real_rational(expression, symbol, domain):
         return ConditionSet(symbol, Eq(expression, 0, evaluate=False), domain)
 
 
+def _solveset_complex_algebraic(expression, symbol, domain):
+    """Lift a bounded QQ(x) source when the explicit root solver cannot finish."""
+    from .sets import Complement, Complexes, EmptySet, FiniteSet
+    from .solvers._real_domain import _rational_source
+
+    if domain is not None and type(domain) is not Complexes:
+        return None
+    source = _rational_source(expression, symbol)
+    if source is None:
+        return None
+    original, variable = source
+    binding = _symbol_binding(variable)
+    checked = _native.solve_real_rational_native(_native_expr(original), binding)
+    if checked is None:
+        return None
+    # The verified square-free polynomial and removal of original poles use
+    # QQ[x] gcd and quotient identities, so both also hold over C. Only the
+    # accompanying isolation count is restricted to real roots.
+    complement, polynomial, real_count = checked
+    degree = len(_native.real_root_coefficients_native(polynomial, binding)) - 1
+    if (type(complement) is not bool or type(real_count) is not int
+            or not 0 <= real_count <= degree <= 64):
+        raise ValueError("invalid checked complex equation result")
+    if degree == 0:
+        return Complexes() if complement else EmptySet()
+
+    from .solvers.polysys import _complete_algebraic_indices
+
+    roots = _complete_algebraic_indices(Poly(_wrap(polynomial), variable), [1] * real_count)
+    finite = FiniteSet(*roots)
+    if len(finite) != degree:
+        raise ValueError("complex root indices do not cover the square-free polynomial")
+    return Complement(Complexes(), finite) if complement else finite
+
+
 def solveset(expression, variable=None, domain=None):
     """Solve an equation for ``variable`` and return its solution set.
 
@@ -802,6 +837,9 @@ def solveset(expression, variable=None, domain=None):
     unconditional root or infinite family.
     Bounded rational-affine/exponential forms use an independent real Lambert-W
     checker, including both real branches and exact tangent or empty cases.
+    Over the complexes, bounded exact rational equations beyond the explicit
+    root formulas use all factor-local algebraic root indices after removing
+    original poles. Nonreal indices do not require numerical ordering.
     """
     if domain is not None:
         if isinstance(domain, str):
@@ -938,6 +976,11 @@ def solveset(expression, variable=None, domain=None):
         return source_check.restrict_set(symbol, sol)
     try:
         results = _native.solve_native(_native_expr(expr), _symbol_binding(symbol))
+    except _native.ExplicitRootsUnavailable:
+        algebraic = _solveset_complex_algebraic(original, symbol, domain)
+        if algebraic is None:
+            raise
+        return algebraic
     except ValueError as exc:
         if str(exc) != "No solution found for equation":
             raise

@@ -161,6 +161,80 @@ class SolveSetSourceDomainTests(unittest.TestCase):
         self.assertEqual(s.solveset(source, x, s.S.Reals), s.FiniteSet(-1))
 
 
+class ComplexAlgebraicSolveSetTests(unittest.TestCase):
+    def test_quintic_has_all_five_factor_local_roots_on_both_complex_domains(self):
+        x = s.Symbol("complex_quintic_x", positive=True)
+        polynomial = x**5 - x + 1
+        roots_module = importlib.import_module("sympy.polys.rootoftools")
+        with patch.object(roots_module, "_approximate_factor_roots", side_effect=AssertionError):
+            for domain in (None, s.S.Complexes):
+                with self.subTest(domain=domain):
+                    solutions = s.solveset(polynomial, domain=domain)
+                    self.assertIsInstance(solutions, s.FiniteSet)
+                    self.assertEqual({r.index for r in solutions}, set(range(5)))
+                    self.assertTrue(all(r.poly == s.PurePoly(polynomial, x) for r in solutions))
+
+    def test_zero_real_roots_does_not_make_the_complex_set_empty(self):
+        x = s.Symbol("complex_sextic_x")
+        # Eisenstein at 2, and its real minimum is positive.
+        polynomial = x**6 + 2*x + 2
+        self.assertEqual(s.solveset(polynomial, x, s.S.Reals), s.S.EmptySet)
+        solutions = s.solveset(polynomial, x, s.S.Complexes)
+        self.assertEqual({r.index for r in solutions}, set(range(6)))
+        self.assertTrue(all(r.poly == s.PurePoly(polynomial, x) for r in solutions))
+
+    def test_distinct_factors_and_multiplicities_survive_as_one_complete_set(self):
+        x = s.Symbol("complex_multiplicities_x")
+        p = x**5 - x + 1
+        result = s.solveset(p**2 * (x-2), x)
+        self.assertEqual(len(result), 6)
+        self.assertIn(s.Integer(2), list(result))
+        algebraic = [r for r in result if isinstance(r, s.CRootOf)]
+        self.assertEqual({r.index for r in algebraic}, set(range(5)))
+        self.assertTrue(all(r.poly == s.PurePoly(p, x) for r in algebraic))
+
+    def test_shared_nonreal_poles_on_held_equation_sides_are_removed(self):
+        x = s.Symbol("complex_algebraic_pole_x")
+        pole = x*x + 1
+        p = x**5 - x + 1
+        source = SolveSetSourceDomainTests.equation(pole, pole*p)
+        result = s.solveset(source, x)
+        self.assertEqual(len(result), 5)
+        self.assertTrue(all(r.poly == s.PurePoly(p, x) for r in result))
+        self.assertEqual({r.index for r in result}, set(range(5)))
+
+    def test_rational_identity_keeps_its_excluded_point(self):
+        x = s.Symbol("complex_identity_x")
+        inverse = s.Pow(x+1, -1, evaluate=False)
+        source = s.Add(s.Mul(x, inverse, evaluate=False), inverse, -1, evaluate=False)
+        result = s.solveset(source, x)
+        self.assertEqual(result, s.Complement(s.S.Complexes, s.FiniteSet(-1)))
+        self.assertIs(result.contains(-1), False)
+        self.assertIs(result.contains(2), True)
+
+    def test_explicit_quadratic_output_and_operational_errors_are_preserved(self):
+        x = s.Symbol("complex_explicit_x")
+        self.assertEqual(s.solveset(x*x+1, x), s.FiniteSet(-s.I, s.I))
+        failure = ValueError("algebraic work exhausted")
+        with (patch.object(s._native, "solve_native", side_effect=failure),
+              patch.object(s._native, "solve_real_rational_native", side_effect=AssertionError)):
+            with self.assertRaises(ValueError) as caught:
+                s.solveset(x**5-x+1, x)
+        self.assertIs(caught.exception, failure)
+
+    def test_inconsistent_real_subset_count_cannot_publish_complex_roots(self):
+        x = s.Symbol("complex_count_x")
+        native = s._native.solve_real_rational_native
+
+        def no_real_roots(*args):
+            complement, polynomial, _ = native(*args)
+            return complement, polynomial, 0
+
+        with patch.object(s._native, "solve_real_rational_native", side_effect=no_real_roots):
+            with self.assertRaisesRegex(ValueError, "real-root multiplicities"):
+                s.solveset(x**5 - x + 1, x)
+
+
 class PeriodicSolveSetSourceDomainTests(unittest.TestCase):
     def setUp(self):
         self.x = s.Symbol("periodic_source_x")

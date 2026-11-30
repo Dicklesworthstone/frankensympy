@@ -1348,13 +1348,22 @@ fn solve_inequality_native(
         .map_err(to_value_error)
 }
 
+pyo3::create_exception!(fsym_python, ExplicitRootsUnavailable, PyValueError);
+
 /// Structured algebraic equation solver returning `Vec<PyExpr>`.
 #[pyfunction]
 fn solve_native(expr: &PyExpr, var: &Bound<'_, PyAny>) -> PyResult<Vec<PyExpr>> {
     let sym = extract_symbol_arg(var)?;
     fsym_solvers::solve(&expr.inner, &sym)
         .map(|roots| roots.into_iter().map(PyExpr::from_expr).collect())
-        .map_err(to_value_error)
+        .map_err(|error| match error {
+            fsym_solvers::SolverError::UnsupportedDegree(_)
+            | fsym_solvers::SolverError::NonLinear
+            | fsym_solvers::SolverError::InfiniteSolutions => {
+                ExplicitRootsUnavailable::new_err(error.to_string())
+            }
+            other => to_value_error(other),
+        })
 }
 
 /// Structured exact polynomial one-form potential, preserving coordinate identity.
@@ -2401,6 +2410,10 @@ fn fsym_python(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(evalf_decimal_native, m)?)?;
     m.add_function(wrap_pyfunction!(evalf_complex_decimal_native, m)?)?;
     m.add_function(wrap_pyfunction!(solve_inequality_native, m)?)?;
+    m.add(
+        "ExplicitRootsUnavailable",
+        m.py().get_type::<ExplicitRootsUnavailable>(),
+    )?;
     m.add_function(wrap_pyfunction!(solve_native, m)?)?;
     m.add_function(wrap_pyfunction!(exact_ode_potential_native, m)?)?;
     m.add_function(wrap_pyfunction!(verify_exact_ode_potential_native, m)?)?;
