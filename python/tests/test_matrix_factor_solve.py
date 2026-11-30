@@ -329,3 +329,61 @@ def test_sparse_factor_solves_accept_the_named_rhs_argument(method, cls):
     assert type(result) is cls
     assert_exact(result, Matrix([[Rational(1, 5)]]))
     assert_exact(coefficients.H*(coefficients*result-rhs), zeros(1, 1))
+
+
+@pytest.mark.parametrize("cls", CLASSES)
+@pytest.mark.parametrize("rhs_cls", CLASSES)
+@pytest.mark.parametrize("method,entries,rhs_values", [
+    ("lower_triangular_solve", [[2, 0, 0], [4, -1, 0], [3, 2, 5]],
+     [[1, 0], [4, -3], [Rational(-5, 2), 11]]),
+    ("upper_triangular_solve", [[2, 4, 3], [0, -1, 2], [0, 0, 5]],
+     [[-7, 15], [2, -1], [0, 5]]),
+])
+def test_triangular_multi_rhs_preserves_coefficient_class(cls, rhs_cls, method, entries, rhs_values):
+    coefficients, rhs = cls(entries), rhs_cls(rhs_values)
+    result = getattr(coefficients, method)(rhs=rhs)
+    assert type(result) is cls
+    assert_exact(result, Matrix([[Rational(1, 2), 0], [-2, 3], [0, 1]]))
+    assert_exact(coefficients * result, rhs)
+
+
+@pytest.mark.parametrize("method", ["lower_triangular_solve", "upper_triangular_solve"])
+def test_triangular_solve_shape_and_empty_contract(method):
+    from sympy.matrices.exceptions import NonSquareMatrixError, ShapeError
+
+    with pytest.raises(NonSquareMatrixError):
+        getattr(Matrix.ones(2, 3), method)(Matrix.ones(2, 1))
+    with pytest.raises(ShapeError):
+        getattr(Matrix.eye(3), method)(Matrix.ones(2, 1))
+    for rows, columns in [(0, 3), (2, 0)]:
+        actual = getattr(ImmutableMatrix(Matrix.eye(rows)), method)(SparseMatrix.zeros(rows, columns))
+        assert type(actual) is ImmutableMatrix and actual.shape == (rows, columns)
+
+
+@native_only
+@pytest.mark.parametrize("method,malformed,error,zero_error", [
+    ("lower_triangular_solve", [[1, 1], [0, 1]], ValueError, TypeError),
+    ("upper_triangular_solve", [[1, 0], [1, 1]], TypeError, ValueError),
+])
+def test_triangular_shape_and_uniqueness_survive_empty_rhs(method, malformed, error, zero_error):
+    rhs = SparseMatrix.zeros(2, 0)
+    with pytest.raises(error, match="triangular"):
+        getattr(SparseMatrix(malformed), method)(rhs)
+    with pytest.raises(zero_error, match="non-singular"):
+        getattr(SparseMatrix([[1, 0], [0, 0]]), method)(rhs)
+    with pytest.raises(NotImplementedError, match="rational"):
+        getattr(Matrix([[Symbol("a"), 0], [0, 1]]), method)(rhs)
+
+
+@native_only
+def test_large_sparse_triangular_publication_and_shared_request_limit():
+    from sympy.core import supervised_callback_session
+
+    n = 1200
+    coefficients = SparseMatrix(n, n, {(i, i): 2 for i in range(n)})
+    rhs = SparseMatrix(n, 1, {(n-1, 0): 3})
+    result = coefficients.upper_triangular_solve(rhs)
+    assert result.shape == (n, 1) and result[n-1, 0] == Rational(3, 2)
+    with supervised_callback_session(max_nested_steps=4):
+        with pytest.raises(ValueError, match="budget exhausted"):
+            coefficients.lower_triangular_solve(rhs)

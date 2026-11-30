@@ -2568,6 +2568,34 @@ impl PySparseMatrix {
         })
     }
 
+    /// Exact forward or backward substitution with an original-system check.
+    #[pyo3(signature = (rhs, lower, *, session=None))]
+    pub fn triangular_solve(
+        &self,
+        rhs: &Self,
+        lower: bool,
+        py: Python<'_>,
+        session: Option<PyRef<'_, PySupervisedCallbackSession>>,
+    ) -> PyResult<Self> {
+        let mut meter = InertiaRequestMeter::new(py, session.as_deref());
+        let result = self
+            .inner
+            .metered_triangular_solve(&rhs.inner, lower, &mut meter);
+        if let Some(error) = meter.failure {
+            return Err(error);
+        }
+        let inner = result.map_err(|error| match error {
+            MatrixError::Solver(message) if lower => PyValueError::new_err(message),
+            MatrixError::Solver(message) => PyTypeError::new_err(message),
+            MatrixError::SingularMatrix if lower => {
+                PyTypeError::new_err("Matrix must be non-singular.")
+            }
+            MatrixError::SingularMatrix => PyValueError::new_err("Matrix must be non-singular."),
+            other => matrix_err(other),
+        })?;
+        Ok(Self { inner })
+    }
+
     /// Unique exact rational least squares with bounded sparse intermediates.
     pub fn solve_least_squares(&self, rhs: &Self) -> PyResult<Self> {
         Ok(Self {

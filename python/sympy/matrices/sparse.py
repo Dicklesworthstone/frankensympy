@@ -43,6 +43,7 @@ _REDUCTION_NATIVE_MEMBERS = {
         "least_squares_family", "validate_least_squares_parameters",
     )
 }
+_TRIANGULAR_SOLVE = _REDUCTION_DICT.__get__(_NativeSparseMatrix)["triangular_solve"]
 _SOLVE_NATIVE_DENSE = _native.Matrix
 _SOLVE_DENSE_MEMBERS = {
     name: _REDUCTION_DICT.__get__(_SOLVE_NATIVE_DENSE)[name]
@@ -580,6 +581,77 @@ def _checked_sparse_lift(native, cls):
     result = object.__new__(cls)
     for slot, value in zip(slots, (payload, shape, None, 0)):
         slot.__set__(result, value)
+    return result
+
+
+def _triangular_solve(matrix, rhs, *, lower):
+    from ..core import _charge_nested_if_active
+    from ._pseudoinverse import _ingress_snapshot, _check_ingress
+    from .exceptions import NonSquareMatrixError, ShapeError
+
+    context = "triangular solve"
+    session = _active_callback_session()
+    # Both original owners precede the first reentrant budget checkpoint.
+    inputs = [_ingress_snapshot(value, context) for value in (matrix, rhs)]
+    if any(item is None for item in inputs):
+        raise TypeError("triangular solve requires built-in matrix operands")
+    (rows, columns), (rhs_rows, rhs_columns) = [item[2][1] for item in inputs]
+    if rows != columns:
+        raise NonSquareMatrixError("Matrix must be square.")
+    if rows != rhs_rows:
+        raise ShapeError("Matrices size mismatch.")
+    if max(rows, rhs_columns) > 8192:
+        raise ValueError("triangular solve dimensions exceed 8192")
+
+    def unchanged():
+        if _active_callback_session() is not session:
+            raise RuntimeError("triangular solve request changed during evaluation")
+        if _REDUCTION_DICT.__get__(_NativeSparseMatrix).get("triangular_solve") is not _TRIANGULAR_SOLVE:
+            raise NotImplementedError("triangular solve requires the original native solver")
+        for item in inputs:
+            _check_ingress(item)
+
+    sources = []
+    for item in inputs:
+        dense = item[1] is Matrix
+        original = _rational_source_snapshot(item[0], dense=dense, context=context)
+        if original is None:
+            raise NotImplementedError("triangular solve requires literal exact rational entries")
+        sources.append(original)
+    # Charge dense conversion by area and sparse admission by stored cells.
+    work = 1
+    for item in inputs:
+        native, (height, width), surface, _ = item[2]
+        if item[1] is Matrix:
+            work += height * width
+        else:
+            work += _STRUCTURAL_NATIVE_NNZ.__get__(native, _NativeSparseMatrix)
+        if surface is not None:
+            work += len(surface)
+    _charge_nested_if_active(work)
+
+    def check_sources():
+        unchanged()
+        for _, snapshot in sources:
+            _check_rational_source(snapshot)
+
+    check_sources()
+    left, right = [
+        _SOLVE_DENSE_MEMBERS["to_sparse"](native) if item[1] is Matrix else native
+        for item, (native, _) in zip(inputs, sources)
+    ]
+    solution = _TRIANGULAR_SOLVE(left, right, lower, session=session)
+    check_sources()
+    if (type(solution) is not _NativeSparseMatrix
+            or _REDUCTION_NATIVE_MEMBERS["shape"].__get__(
+                solution, _NativeSparseMatrix) != (rows, rhs_columns)):
+        raise RuntimeError("triangular solve returned invalid solution storage")
+    cells = (rows * rhs_columns if inputs[0][1] is Matrix
+             else _STRUCTURAL_NATIVE_NNZ.__get__(solution, _NativeSparseMatrix))
+    _charge_nested_if_active(1 + cells)
+    check_sources()
+    result = _checked_sparse_lift(solution, type(matrix))
+    check_sources()
     return result
 
 

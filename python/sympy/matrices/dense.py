@@ -89,6 +89,26 @@ class _AlgebraicEigenspaceUnsupported(NotImplementedError):
 class MatrixBase:
     """Base class for all matrix objects."""
 
+    def lower_triangular_solve(self, rhs):
+        """Solve a nonsingular lower triangular system over literal rationals.
+
+        Forward substitution supports multiple RHS columns and returns this
+        coefficient matrix's class. Sparse operands retain sparse working rows.
+        """
+        from .sparse import _triangular_solve
+
+        return _triangular_solve(self, rhs, lower=True)
+
+    def upper_triangular_solve(self, rhs):
+        """Solve a nonsingular upper triangular system over literal rationals.
+
+        Back substitution supports multiple RHS columns and returns this
+        coefficient matrix's class. Sparse operands retain sparse working rows.
+        """
+        from .sparse import _triangular_solve
+
+        return _triangular_solve(self, rhs, lower=False)
+
     def rank_decomposition(self, iszerofunc=None, simplify=False):
         """Factor an exact rational or Gaussian-rational matrix as C*F.
 
