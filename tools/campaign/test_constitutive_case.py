@@ -39,6 +39,20 @@ class ConstitutiveCampaign(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "user-callback evidence"):
             validate_constitutive_case(case)
 
+    def test_checked_row_cannot_replace_the_supplied_custom_row(self):
+        case = copy.deepcopy(self.case)
+        case["jacobian_row_evidence"][1] = "verified_symbolic"
+        with self.assertRaisesRegex(ValueError, "row evidence"):
+            validate_constitutive_case(case)
+
+    def test_sampled_gradient_and_normal_matrix_action_are_independently_checked(self):
+        for key in ("least_squares_gradient", "gauss_newton_product"):
+            with self.subTest(field=key):
+                case = copy.deepcopy(self.case)
+                case["observations"][1][key][2] += 1
+                with self.assertRaises(ValueError):
+                    validate_constitutive_case(case)
+
     def test_receipt_from_another_axis_is_detected(self):
         case = copy.deepcopy(self.case)
         proofs = case["builtin_derivative_receipts"]

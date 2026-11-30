@@ -264,7 +264,8 @@ def run_property_3_sparse_jacobian(hero_corpus):
         "density": jac_case["density"],
         "measured_from_case": jac_case["case_id"],
         "builtin_derivative_receipts": jac_case["builtin_derivative_receipts"],
-        "callback_jacobian_evidence": jac_case["jacobian_evidence"],
+        "callback_jacobian_evidence": jac_case["jacobian_row_evidence"][1],
+        "jacobian_row_evidence": jac_case["jacobian_row_evidence"],
         "checks": receipt_data.get("checks", []),
         "checks_digest": receipt_data.get("checks_digest"),
         "evidence_receipt": str(receipt_path.relative_to(ROOT)),
@@ -574,7 +575,11 @@ def validate_campaign_bundle(run_manifest: dict) -> tuple[bool, str]:
     for field in ("nnz", "density", "num_vars", "num_residuals", "builtin_derivative_receipts"):
         if p3.get(field) != mixed[0][field]:
             return False, f"sparse Jacobian evidence differs from the executed case: {field}"
-    if p3.get("callback_jacobian_evidence") != mixed[0]["jacobian_evidence"]:
+    row_evidence = mixed[0].get("jacobian_row_evidence")
+    if p3.get("jacobian_row_evidence") != row_evidence:
+        return False, "sparse Jacobian row evidence differs from the executed case"
+    custom_evidence = row_evidence[1] if row_evidence is not None else mixed[0]["jacobian_evidence"]
+    if p3.get("callback_jacobian_evidence") != custom_evidence:
         return False, "constitutive derivative hook was relabelled"
 
     # Check Property 5 real numeric consumers

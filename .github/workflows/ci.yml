@@ -348,6 +348,7 @@ jobs:
           cargo test --locked -p fsym-simplify --test rational_cancel -j1
           cargo test --locked -p fsym-polys --test finite_field_ideal_inverse --test finite_field_quotient_minpoly --test finite_field_syzygy -j1
           cargo test --locked -p fsym-polys --test finite_field_radical -j1
+          cargo test --locked -p fsym-polys --lib radical::monomial_tests -j1
           cargo test --locked -p fsym-python --lib rational_cancel::tests -j1
           cargo test --locked -p fsym-python --lib polynomial_queries::tests -j1
           cargo test --locked -p fsym-python --lib ode::tests -j1
@@ -381,7 +382,7 @@ jobs:
           cargo test --locked -p fsym-matrices --test affine_system --test rectangular_solve --test least_squares --test sparse_least_squares --test matrix_exponential --test minimal_polynomial -j1
           cargo test --locked -p fsym-ntheory --test multiplicative_groups --test discrete_logarithms --test power_residues --test nth_roots -j1
           cargo test --locked -p fsym-matrices --test rational_jordan -j1
-          cargo test --locked -p fsym-proof-kernel --test sparse_determinant --test sparse_pseudoinverse --test sparse_least_squares_family -j1
+          cargo test --locked -p fsym-proof-kernel --test sparse_determinant --test sparse_pseudoinverse --test sparse_least_squares_family --test structured_sparse -j1
           cargo test --locked -p fsym-matrices --test sparse_determinant --test sparse_pseudoinverse --test sparse_least_squares_family -j1
           cargo test --locked -p fsym-calculus --test rational_laplace --test delayed_laplace --test distributional_laplace --test delayed_distributional_laplace --test rational_mellin --test forward_mellin --test fourier_catalog --test inverse_fourier -j1
           cargo test --locked -p fsym-calculus --lib fourier::tests -j1
@@ -677,6 +678,7 @@ jobs:
               "python/tests/test_polynomial_system_checked.py",
               "python/tests/test_checked_ideal_operations.py",
               "python/tests/test_ideal_radical.py",
+              "python/tests/test_ideal_radical_membership.py",
               "python/tests/test_finite_field_radical.py",
               "python/tests/test_prime_field_factorization.py",
               "python/tests/test_finite_field_poly.py",
@@ -829,6 +831,7 @@ jobs:
               "python/tests/test_hybrid_sparse_products.py",
               "python/tests/test_hybrid_block_qr.py",
               "python/tests/test_hybrid_linearization.py",
+              "tools/campaign/test_constitutive_case.py",
               "tools/campaign/test_campaign_replay.py",
               "python/tests/test_relational_source_identity.py",
               "python/tests/test_closed_numeric_source_admission.py",
