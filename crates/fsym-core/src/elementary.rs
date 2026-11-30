@@ -966,6 +966,13 @@ fn gcd_u64(a: u64, b: u64) -> u64 {
     if b == 0 { a } else { gcd_u64(b, a % b) }
 }
 
+// Radical normalization can turn a compact rational exponent into a large
+// exact integer (for example, rationalizing (1/d)^(p/q) builds d^p).
+// Keep the original exact power when a proposed intermediate exceeds 8 KiB.
+fn radical_integer_fits(base: &BigInt, exponent: u64, accumulated_bits: u64) -> bool {
+    accumulated_bits.saturating_add(base.bits().saturating_mul(exponent)) <= 65_536
+}
+
 /// `m**(p/q)` for an Integer `m` and a non-integer rational exponent.
 fn integer_rational_power(m: &BigInt, e: &BigRational) -> Expr {
     let p = e.numer().clone();
@@ -999,6 +1006,9 @@ fn integer_rational_power(m: &BigInt, e: &BigRational) -> Expr {
         }
     };
     if let Some(root) = integer_nthroot(&mag, qu) {
+        if !radical_integer_fits(&root, u64::from(pu), 0) {
+            return raw_pow(Expr::Integer(m.clone()), Expr::Rational(e.clone()));
+        }
         return Expr::Integer(root.pow(pu)) * sign_part();
     }
     if mag.bits() > 4096 {
@@ -1013,6 +1023,9 @@ fn integer_rational_power(m: &BigInt, e: &BigRational) -> Expr {
         let div_e = exponent / u64::from(qu);
         let div_m = exponent % u64::from(qu);
         if div_e > 0 {
+            if !radical_integer_fits(&prime, div_e, out_int.bits()) {
+                return raw_pow(Expr::Integer(m.clone()), Expr::Rational(e.clone()));
+            }
             out_int *= prime.pow(div_e as u32);
         }
         if div_m > 0 {
@@ -1041,7 +1054,11 @@ fn integer_rational_power(m: &BigInt, e: &BigRational) -> Expr {
     }
     let mut sqr_int = BigInt::from(1);
     for (k, v) in &sqr {
-        sqr_int *= k.pow((*v / sqr_gcd.max(1)) as u32);
+        let power = *v / sqr_gcd.max(1);
+        if !radical_integer_fits(k, power, sqr_int.bits()) {
+            return raw_pow(Expr::Integer(m.clone()), Expr::Rational(e.clone()));
+        }
+        sqr_int *= k.pow(power as u32);
     }
     if sqr_int == mag && out_int.is_one() && out_rad.is_one() {
         return raw_pow(Expr::Integer(m.clone()), Expr::Rational(e.clone()));
@@ -1065,6 +1082,15 @@ fn rational_power(r: &BigRational, e: &BigRational) -> Expr {
     let n = r.numer().clone();
     let d = r.denom().clone();
     if !n.is_one() {
+        // Keep the unsplit base if either side could exceed the expansion
+        // allowance. Otherwise two held factors can recombine into this
+        // same rational power and re-enter normalization.
+        let magnitude = e.numer().abs().to_u64();
+        if magnitude.is_none_or(|p| {
+            !radical_integer_fits(&n, p, 0) || !radical_integer_fits(&d, p, 0)
+        }) {
+            return raw_pow(Expr::Rational(r.clone()), Expr::Rational(e.clone()));
+        }
         return integer_rational_power(&n, e) * integer_rational_power(&d, &(-e.clone()));
     }
     // (1/d)**(p/q) = d**(p*(q-1)/q) / d**p
@@ -1074,6 +1100,9 @@ fn rational_power(r: &BigRational, e: &BigRational) -> Expr {
     let Some(pi) = p.to_i64().and_then(|v| i32::try_from(v).ok()) else {
         return raw_pow(Expr::Rational(r.clone()), Expr::Rational(e.clone()));
     };
+    if !radical_integer_fits(&d, u64::from(pi.unsigned_abs()), 0) {
+        return raw_pow(Expr::Rational(r.clone()), Expr::Rational(e.clone()));
+    }
     let Ok(den) = BigRational::from_integer(d.clone()).pow(pi) else {
         return raw_pow(Expr::Rational(r.clone()), Expr::Rational(e.clone()));
     };
