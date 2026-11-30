@@ -93,10 +93,10 @@ def test_extension_keeps_rational_points_and_shared_real_embeddings():
         (0, 0, 1), (0, 1, 0), (1, 0, 0), (r[0],)*3, (r[1],)*3]
 
 
-def test_nonreal_projection_refuses_even_if_other_points_are_rational_or_real():
+def test_nonreal_fiber_without_a_graph_refuses_the_full_set():
     x, y = symbols("x y")
     with pytest.raises(NotImplementedError, match="totally real"):
-        solve_triangulated([x-y, (y-1)*(y**2+1)], x, y, extension=True)
+        solve_triangulated([x**2-y, (y-1)*(y**2+1)], x, y, extension=True)
 
 
 def test_variable_order_uses_existing_univariate_constraint_and_restores_caller_order():
@@ -155,3 +155,45 @@ def test_positive_integer_scaling_preserves_canonical_complex_indices_and_real_p
     roots = [2*CRootOf(x**2-2*x-1, i) for i in (0, 1)]
     assert solve_triangulated([x**2-4*x-4, y-x], x, y, extension=True) == [
         (root, root) for root in roots]
+
+
+def test_coupled_mixed_real_and_complex_points_keep_the_same_embedding():
+    x, y = symbols("x y")
+    # A repeated factor introduces multiplicity, not additional points.
+    system = [x-y, (y-1)*(y**2+1)**2]
+    i0, i1 = [CRootOf(x**2+1, k) for k in (0, 1)]
+    assert set(solve_triangulated(system, x, y, extension=True)) == {
+        (1, 1), (i0, i0), (i1, i1)}
+    assert solve_triangulated(system, x, y) == [(1, 1)]
+
+
+def test_nonlinear_complex_coordinates_follow_the_same_quintic_root(monkeypatch):
+    from sympy.polys import rootoftools
+
+    x, y, z = symbols("x y z")
+    f = y**5-y+1
+    roots = [CRootOf(x**5-x+1, k) for k in range(5)]
+    system = [x-y**2-1, z-2*y, f]
+
+    def forbidden(*args):
+        raise AssertionError("graph lifting must not choose embeddings numerically")
+
+    monkeypatch.setattr(rootoftools, "_approximate_factor_roots", forbidden)
+    points = solve_triangulated(system, z, x, y, extension=True)
+    assert set(points) == {(2*r, 1+r**2, r) for r in roots}
+
+
+def test_graph_over_independent_complex_parameters_uses_all_joint_choices():
+    x, u, v = symbols("x u v")
+    a = [CRootOf(x**2+1, k) for k in (0, 1)]
+    b = [CRootOf(x**2+2, k) for k in (0, 1)]
+    system = [x-u*v, u**2+1, v**2+2]
+    assert set(solve_triangulated(system, x, u, v, extension=True)) == {
+        (p*q, p, q) for p in a for q in b}
+
+
+def test_excessive_complex_graph_refuses_before_publishing_any_points():
+    x, u, v, w = symbols("x u v w")
+    equations = [x-u-v-w, u**7-1, v**7-1, w**7-1]
+    with pytest.raises(ValueError, match="256-point branch limit"):
+        solve_triangulated(equations, x, u, v, w, extension=True)

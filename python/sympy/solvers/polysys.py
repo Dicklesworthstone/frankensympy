@@ -237,9 +237,10 @@ def solve_triangulated(polys, *gens, **args):
     for each fiber. All rational roots of each pivot are tried, and each
     surviving tuple is verified against the original equations. Coordinates
     follow the requested generator order. With extension=True, exact indexed
-    roots cover separated coordinate bases over the complex numbers and coupled
-    systems whose coordinate eliminants have only real roots. A coupled nonreal
-    projection or inconclusive exact residual refuses the full set.
+    roots cover independent coordinates and their polynomial graphs over the
+    complex numbers. Every dependent coordinate is evaluated using the same
+    parameter embeddings. Coupled systems with totally real coordinate
+    projections use exact residual checks. Other unresolved fibers raise.
     """
     from ._triangulated import solve_triangular
 

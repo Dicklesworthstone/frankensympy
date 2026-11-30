@@ -1,4 +1,4 @@
-"""Algebraic points of separated ideals and totally real finite systems."""
+"""Exact algebraic points of polynomial graphs and totally real finite systems."""
 
 from itertools import product
 from math import gcd, lcm
@@ -99,42 +99,96 @@ def _coordinate_roots(request, axis, pivot):
     return result
 
 
-def _separated_points(request, pivots):
-    """Enumerate complete local index sets with no complex embedding choices."""
+def _graph_points(request, pivots, blocks):
+    """Lift a finite Cartesian set of parameters through its polynomial graph."""
+    from ..polys import _coefficient_queries as queries
+
+    if any(len(block) != 1 for block in blocks):
+        return None
+    parameters = [i for i, pivot in enumerate(pivots)
+                  if len(pivot.free_symbol_bindings) == 1]
+    dependent = [i for i in range(len(pivots)) if i not in parameters]
+    formulas = {}
+    cost = 0
+    for axis in dependent:
+        rows = queries._project(pivots[axis], request.bindings, "QQ", "lex", None)
+        head, coefficient = rows[0]
+        if head[axis] != 1 or sum(head) != 1:
+            return None
+        if not coefficient.is_integer or coefficient.exact_numerator() != 1:
+            raise ValueError("checked triangular graph pivot is not monic")
+        # A reduced Lex basis expresses each degree-one axis directly in
+        # the independent parameters. Verify the actual tails before lifting.
+        formula = []
+        for powers, coefficient in rows[1:]:
+            if any(powers[i] for i in dependent):
+                return None
+            terms = tuple((i, powers[i]) for i in parameters if powers[i])
+            formula.append((-_wrap(coefficient), terms))
+            cost += 1 + sum(powers)
+        formulas[axis] = formula
+
+    projections = []
+    size = 1
+    nonreal = False
+    for axis in parameters:
+        polynomial = _coordinate_polynomial(request, axis, pivots[axis])
+        scale, normalized = _root_scaling(polynomial)
+        factors, real = _factor_data(normalized)
+        count = sum(factor.degree() for factor, _ in factors)
+        nonreal |= len(real) < count
+        size *= count
+        if size > 256:
+            raise ValueError("triangular graph exceeds its 256-point branch limit")
+        projections.append((scale, normalized.gen, factors))
+    if dependent and not nonreal:
+        # The totally real lane presents each coordinate as its own indexed
+        # root. Keep that representation for these existing results.
+        return None
+    if size * cost > 8192:
+        raise ValueError("algebraic triangular graph exceeds its evaluation budget")
+
     for source in request.raw:
-        # This coefficient identity holds for every simultaneous choice of
-        # factor roots, including nonreal ones. There is no floating residual.
         _, remainder = _native.groebner_reduce_native(
             pivots, request.bindings, "lex", source, False)
         if not remainder.is_integer or remainder.exact_numerator() != 0:
-            raise ValueError("separated coordinate equations do not imply an original equation")
-    axes = []
-    size = 1
-    for axis, pivot in enumerate(pivots):
-        p = _coordinate_polynomial(request, axis, pivot)
-        scale, normalized = _root_scaling(p)
-        factors, _ = _factor_data(normalized)
+            raise ValueError("triangular graph basis does not imply an original equation")
+
+    fibers = []
+    for scale, gen, factors in projections:
         roots = []
         for factor, _ in factors:
-            # Native factorization checks coprimality and the original
-            # product. Indexed-root admission checks square-freeness. Each
-            # degree-d factor therefore contributes exactly its local indices
-            # 0..d-1, regardless of real/nonreal order or multiplicity.
-            for i in range(factor.degree()):
-                root = _make_root(CRootOf, factor, normalized.gen, i, False, False)
+            # Coprime factors and their local indices enumerate distinct points.
+            # Multiplicity in the projection does not duplicate a point.
+            for index in range(factor.degree()):
+                root = _make_root(CRootOf, factor, gen, index, False, False)
                 roots.append(root if scale == 1 else scale * root)
-        size *= len(roots)
-        if size > 256:
-            raise ValueError("separated algebraic system exceeds its 256-point branch limit")
-        axes.append(roots)
-    return list(product(*axes))
+        fibers.append(roots)
+
+    # Each parameter choice has exactly one point above it. Evaluating every
+    # dependent coordinate from the SAME choices preserves complex embeddings.
+    result = []
+    for roots in product(*fibers):
+        point = [None] * len(pivots)
+        for axis, root in zip(parameters, roots):
+            point[axis] = root
+        for axis, formula in formulas.items():
+            value = Integer(0)
+            for coefficient, terms in formula:
+                term = coefficient
+                for i, exponent in terms:
+                    term *= point[i]**exponent
+                value += term
+            point[axis] = value
+        result.append(tuple(point))
+    return result
 
 
 def algebraic_points(request, pivots, blocks):
     """Intersect exact coordinate projections without choosing numerical pairs."""
-    if all(len(block) == 1 and len(pivot.free_symbol_bindings) == 1
-           for pivot, block in zip(pivots, blocks)):
-        return _separated_points(request, pivots)
+    graph = _graph_points(request, pivots, blocks)
+    if graph is not None:
+        return graph
     coordinates = [_coordinate_roots(request, i, pivot) for i, pivot in enumerate(pivots)]
     variables = [_native_expr(axis) for axis in request.gens]
     keys = [_surface_binding_key(binding) for binding in request.bindings]
