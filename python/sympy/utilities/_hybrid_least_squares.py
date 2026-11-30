@@ -12,7 +12,7 @@ from .hybrid_system import (
 from .lambdify import NumericLeastSquaresCandidate, _check_evaluation_budget
 
 
-def _armijo_target(gradient, step, budget, session):
+def _armijo_target(gradient, step, budget, session, *, permit_fallback=False):
     """Return a positive full-step decrease threshold, retaining extreme finite scales."""
     _system_work(budget, session, 3 * len(step) + 1)
     terms = [g * d for g, d in zip(gradient, step)]
@@ -33,11 +33,66 @@ def _armijo_target(gradient, step, budget, session):
     _system_work(budget, session, 256 * len(step) + 1)
     descent = sum(Fraction(g) * Fraction(d) for g, d in zip(gradient, step))
     if descent <= 0:
+        if permit_fallback:
+            return None
         raise ValueError("hybrid least squares has no descent direction")
     return descent / 10_000
 
 
-def solve_least_squares(system, initial, gtol, maxiter, max_step_norm, linear_solver, budget, session, *, rank_policy="full", parameters=None):
+class _BoundedFit(NumericLeastSquaresCandidate):
+    """An observed box-stationary point with immutable full and projected gradients."""
+
+    __slots__ = ("bounds", "gradient", "projected_gradient", "projected_gradient_norm")
+
+    def __init__(self, sample, variables, cost, gradient, projected, bounds, iteration, evaluations):
+        super().__init__(sample.point, variables, sample.residuals, cost, max(map(abs, gradient)),
+                         iteration, evaluations, "projected_gradient_tolerance", "hybrid_bounded_qr")
+        object.__setattr__(self, "bounds", bounds)
+        object.__setattr__(self, "gradient", tuple(gradient))
+        object.__setattr__(self, "projected_gradient", tuple(projected))
+        object.__setattr__(self, "projected_gradient_norm", max(map(abs, projected)))
+
+
+def _capture_box(bounds, point, budget, active):
+    from ._bounded_least_squares import _endpoint
+    from ._certified_numeric import _sequence
+
+    _system_work(budget, active, 5 * len(point) + 1)
+    pairs = tuple(_sequence(pair, 2, "bound endpoint pair")
+                  for pair in _sequence(bounds, len(point), "bounds"))
+    box = tuple((_endpoint(lo, True), _endpoint(hi, False)) for lo, hi in pairs)
+    if any(not lo <= x <= hi for x, (lo, hi) in zip(point, box)):
+        raise ValueError("hybrid initial point must lie inside ordered coordinate bounds")
+    return box
+
+
+def _blocked(x, g, lo, hi):
+    return lo == hi or (x == lo and g > 0) or (x == hi and g < 0)
+
+
+def _feasible_direction(point, direction, box, limit):
+    norm = max(map(abs, direction))
+    scale = limit / norm if norm > limit else 1.0
+    hits = []
+    for x, d, (lo, hi) in zip(point, direction, box):
+        if d > 0 and math.isfinite(lo):
+            distance, bound = (x - lo) / d, lo
+        elif d < 0 and math.isfinite(hi):
+            distance, bound = (x - hi) / d, hi
+        else:
+            distance, bound = math.inf, x
+        hits.append((distance, bound))
+        scale = min(scale, distance)
+    # Stop exactly on the first blocking face. Independent clipping changes
+    # the orientation of the QR step and can approach a bound indefinitely.
+    endpoint = [bound if distance == scale else max(lo, min(hi, x - d * scale))
+                for x, d, (lo, hi), (distance, bound) in zip(point, direction, box, hits)]
+    step = [x - y if math.isfinite(y) else d * scale for x, y, d in zip(point, endpoint, direction)]
+    return step, endpoint
+
+
+def solve_least_squares(system, initial, gtol, maxiter, max_step_norm, linear_solver, budget,
+                        session, *, rank_policy="full", parameters=None, bounds=None):
     rows = system.residual_count
     if type(rank_policy) is not str or rank_policy not in ("full", "minimum_norm"):
         raise ValueError("hybrid least-squares rank_policy must be full or minimum_norm")
@@ -53,6 +108,7 @@ def solve_least_squares(system, initial, gtol, maxiter, max_step_norm, linear_so
         if linear_solver == "dense":
             _require_dense_shape(rows, columns)
         point = _initial_point(initial, columns)
+        box = None if bounds is None else _capture_box(bounds, point, budget, active)
         variables = tuple(system.variables[i] for i in unknowns)
         pattern = system.jacobian_pattern
         slots = None
@@ -63,7 +119,7 @@ def solve_least_squares(system, initial, gtol, maxiter, max_step_norm, linear_so
             pattern = tuple((row, local[col]) for row, col in pattern if col in local)
         evaluations = 0
         block_qr = None
-        if linear_solver == "block_qr":
+        if linear_solver == "block_qr" and box is None:
             _system_work(budget, active, 4 * (rows + columns + len(system.jacobian_pattern)))
             block_qr = BlockQR(rows, tuple(range(columns)), pattern, _MAX_JACOBIAN_ENTRIES)
 
@@ -82,25 +138,43 @@ def solve_least_squares(system, initial, gtol, maxiter, max_step_norm, linear_so
                                               tuple(sample.jacobian_values[i] for i in slots),
                                               sample.jacobian_row_evidence)
             cost, gradient = sample.least_squares_value_gradient(budget=budget, session=active)
-            return sample, cost, gradient, max(map(abs, gradient))
+            if box is None:
+                projected = gradient
+            else:
+                _system_work(budget, active, columns + 1)
+                projected = [0.0 if _blocked(x, g, lo, hi) else g
+                             for x, g, (lo, hi) in zip(point, gradient, box)]
+            return sample, cost, gradient, max(map(abs, projected)), projected
 
         observation = observe(point)
         qr_work = rows * columns * (columns + 1) if block_qr is None else block_qr.work_units
+        linear_work = 0
         for iteration in range(maxiter + 1):
-            sample, cost, gradient, gradient_norm = observation
+            sample, cost, gradient, gradient_norm, projected = observation
             if gradient_norm <= gtol:
                 _system_work(budget, active, rows + columns + 1)
-                result = NumericLeastSquaresCandidate(
-                    sample.point, variables, sample.residuals, cost, gradient_norm,
-                    iteration, evaluations, "gradient_tolerance",
-                    "hybrid_qr" if block_qr is None else "hybrid_block_qr",
-                )
+                if box is None:
+                    result = NumericLeastSquaresCandidate(
+                        sample.point, variables, sample.residuals, cost, gradient_norm,
+                        iteration, evaluations, "gradient_tolerance",
+                        "hybrid_qr" if block_qr is None else "hybrid_block_qr",
+                    )
+                else:
+                    result = _BoundedFit(sample, variables, cost, gradient, projected, box,
+                                         iteration, evaluations)
                 _session_ready(active)
                 _check_evaluation_budget(budget)
                 return result
             if iteration == maxiter:
                 break
-            if (iteration + 1) * qr_work > _MAX_LINEAR_WORK:
+            if box is not None:
+                free = tuple(i for i, (x, g, (lo, hi)) in enumerate(zip(point, gradient, box))
+                             if not _blocked(x, g, lo, hi))
+                _system_work(budget, active, 4 * (rows + columns + len(pattern)))
+                block_qr = BlockQR(rows, free, pattern, _MAX_JACOBIAN_ENTRIES)
+                qr_work = block_qr.work_units
+            linear_work += qr_work
+            if linear_work > _MAX_LINEAR_WORK:
                 raise ValueError("hybrid least squares exhausted its QR work limit")
             _system_work(budget, active, qr_work)
             if block_qr is None:
@@ -108,16 +182,30 @@ def solve_least_squares(system, initial, gtol, maxiter, max_step_norm, linear_so
                 step, _ = _least_squares_step(matrix, sample.residuals, equilibrate_rows=False, minimum_norm=minimum_norm)
             else:
                 step, _ = block_qr.step(sample.jacobian_values, sample.residuals, equilibrate_rows=False, minimum_norm=minimum_norm)
-            norm = max(map(abs, step))
-            if norm > max_step_norm:
-                step = [value * (max_step_norm / norm) for value in step]
-            target = _armijo_target(gradient, step, budget, active)
+            endpoint = None
+            if box is None:
+                norm = max(map(abs, step))
+                if norm > max_step_norm:
+                    step = [value * (max_step_norm / norm) for value in step]
+                target = _armijo_target(gradient, step, budget, active)
+            else:
+                direction = [0.0] * columns
+                for i, d in zip(free, step):
+                    direction[i] = d
+                step, endpoint = _feasible_direction(point, direction, box, max_step_norm)
+                target = _armijo_target(gradient, step, budget, active, permit_fallback=True)
+                if target is None:
+                    step, endpoint = _feasible_direction(point, projected, box, max_step_norm)
+                    target = _armijo_target(gradient, step, budget, active)
 
             fraction = 1.0
             accepted = False
             for backtracks in range(32):
                 _system_work(budget, active, 3 * columns + 1)
                 trial = [x - fraction * d for x, d in zip(point, step)]
+                if box is not None:
+                    trial = (endpoint if backtracks == 0 else
+                             [max(lo, min(hi, x)) for x, (lo, hi) in zip(trial, box)])
                 if trial == point:
                     break
                 if all(map(math.isfinite, trial)):
@@ -131,8 +219,22 @@ def solve_least_squares(system, initial, gtol, maxiter, max_step_norm, linear_so
                             (a - b) * (0.5 * a + 0.5 * b)
                             for a, b in zip(sample.residuals, candidate[0].residuals)
                         )
+                        rounded = decrease == 0
+                        if box is not None and candidate[3] < gradient_norm:
+                            # Landing on a face can improve projected stationarity even
+                            # when evaluating nearly unchanged residuals rounds upwards.
+                            # Exclude constant rows from the rounding allowance.
+                            near = all(abs(a-b) <= 1.5e-8 * max(1.0, abs(a), abs(b))
+                                       for a, b in zip(point, trial))
+                            if near and decrease >= 0:
+                                rounded = True
+                            elif near:
+                                noise = math.fsum(math.ulp(max(abs(a), abs(b))) * max(abs(a), abs(b))
+                                                  for a, b in zip(sample.residuals, candidate[0].residuals)
+                                                  if a != b)
+                                rounded = -decrease <= 4 * noise
                         if ((decrease > 0 and decrease >= target / (1 << backtracks))
-                                or (decrease == 0 and candidate[3] < gradient_norm)):
+                                or (rounded and candidate[3] < gradient_norm)):
                             point, observation = trial, candidate
                             accepted = True
                             break

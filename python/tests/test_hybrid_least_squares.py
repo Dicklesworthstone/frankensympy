@@ -194,3 +194,73 @@ def test_parameter_fit_stationarity_ignores_fixed_sensitivities_after_capture():
     assert result.point == (0,) and result.cost == 2 and result.gradient_norm == 0
     with pytest.raises(ValueError, match="unbound"):
         program.solve_least_squares([], parameters={p: 1, x: 0})
+
+
+def test_box_constrained_stationarity_retains_nonzero_gradient_and_feasible_effects():
+    x, y = s.symbols("box_fit_x box_fit_y")
+    law = s.Function("box_fit_law")
+    points = []
+    model = s.compile_hybrid_residual_system(
+        [law(x, y), x+y-3], (x, y), jacobian={0: [1, 0]},
+        callbacks={law: lambda a, b: points.append((a, b)) or a-4})
+    bounds = [[0, 1], [None, None]]
+    result = model.solve_bounded_least_squares([0, 0], bounds)
+    bounds[0][1] = 100
+    assert result.point == pytest.approx([1, 2])
+    assert result.bounds == ((0, 1), (-float("inf"), float("inf")))
+    assert result.gradient == pytest.approx([-3, 0], abs=1e-12)
+    assert result.gradient_norm == pytest.approx(3)
+    assert result.projected_gradient_norm <= 1e-10
+    assert result.cost == pytest.approx(4.5) and result.evidence == "approximate"
+    assert len(points) == result.evaluations and all(0 <= a <= 1 for a, _ in points)
+
+
+def test_box_with_fixed_parameter_and_equal_endpoints_preserves_coordinate_order():
+    x, p, y = s.symbols("mixed_box_x mixed_box_p mixed_box_y")
+    model = s.compile_hybrid_residual_system([x+y-p, x-y], (x, p, y), callbacks={})
+    result = model.solve_bounded_least_squares([0, 1], [(0, 3), (1, 1)], parameters={p: 6})
+    assert result.variables == (x, y) and result.point == pytest.approx([3, 1])
+    assert result.gradient == pytest.approx([0, -4], abs=1e-12)
+    assert result.projected_gradient_norm <= 1e-10
+
+
+def test_box_keeps_underdetermined_minimum_norm_steps_and_releases_inward_coordinates():
+    x, y, z = s.symbols("box_free_x box_free_y box_free_z")
+    model = s.compile_hybrid_residual_system(x+2*y-5, (x, y, z), callbacks={})
+    result = model.solve_bounded_least_squares([0, 0, 8], [(0, 2), (0, 1), (8, 8)])
+    assert result.point == pytest.approx([2, 1, 8])
+    assert result.gradient == pytest.approx([-1, -2, 0])
+    assert result.projected_gradient == (0, 0, 0)
+
+
+def test_bad_box_refuses_before_any_callback_and_derivative_errors_remain_terminal():
+    x = s.Symbol("box_bad_x")
+    law, slope = s.Function("box_bad_law"), s.Function("box_bad_slope")
+    effects = []
+
+    def derivative(value):
+        effects.append(("slope", value))
+        if value > 0:
+            raise ArithmeticError("invalid trial derivative")
+        return 1
+
+    model = s.compile_hybrid_residual_system(law(x), x, jacobian=[[slope(x)]],
+        callbacks={law: lambda v: effects.append(("value", v)) or v-2, slope: derivative})
+    for box in ([(1, 2)], [(2, 1)], [(0, float("nan"))], [(False, 2)], []):
+        with pytest.raises((TypeError, ValueError)):
+            model.solve_bounded_least_squares(0, box)
+    assert effects == []
+    with pytest.raises(ArithmeticError, match="invalid trial derivative"):
+        model.solve_bounded_least_squares(0, [(0, 1)])
+    assert effects == [("value", 0), ("slope", 0), ("value", 1), ("slope", 1)]
+
+
+def test_nearly_active_corner_is_reached_despite_rounding_of_the_merit():
+    x, y, z = s.symbols("corner_x corner_y corner_z")
+    model = s.compile_hybrid_residual_system(
+        [x-s.Rational(29, 24), -2*x+2*y, 2*x+3*y+3*z-s.Rational(197, 24)],
+        (x, y, z), callbacks={})
+    fit = model.solve_bounded_least_squares([0, 0, 0], [(-1, 1)]*3)
+    assert fit.point == (1, 1, 1)
+    assert fit.gradient == pytest.approx([-.625]*3)
+    assert fit.projected_gradient_norm == 0

@@ -635,6 +635,27 @@ class _HybridResidualSystem:
                                    linear_solver, budget, session, rank_policy=rank_policy,
                                    parameters=parameters)
 
+    def solve_bounded_least_squares(self, initial, bounds, *, parameters=None, gtol=1e-10,
+                                    maxiter=64, max_step_norm=1e6, budget=None, session=None):
+        """Fit residuals on a box with a projected-gradient stopping criterion.
+
+        Supply one (lower, upper) pair per unfixed coordinate in original
+        order. None denotes an open-ended side and equal bounds fix an axis.
+        The initial point and every numerical callback observation are feasible.
+        Block QR solves on free coordinates, using minimum-norm directions
+        for deficient blocks. Clipped steps use Armijo backtracking and a
+        feasible gradient direction when clipping loses descent. Results
+        report the actual box, gradient, projected gradient and both norms.
+        The reported stationarity is numerical and uses the captured Jacobian.
+        """
+        from ._hybrid_least_squares import solve_least_squares
+
+        if bounds is None:
+            raise TypeError("bounded least squares requires coordinate bounds")
+        return solve_least_squares(self, initial, gtol, maxiter, max_step_norm, "block_qr",
+                                   budget, session, rank_policy="minimum_norm",
+                                   parameters=parameters, bounds=bounds)
+
     def solve(self, initial, *, parameters=None, tol=1e-12, maxiter=200,
               linear_solver="dense", budget=None, session=None):
         """Return an approximate column Matrix using bounded pivoted-QR Newton.
