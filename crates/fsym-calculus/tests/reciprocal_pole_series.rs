@@ -85,6 +85,24 @@ fn shifted_circular_poles_keep_the_approach_direction() {
 }
 
 #[test]
+fn principal_parts_keep_shifted_centers_and_the_first_nonlinear_terms() {
+    let right = expand("sec(x)", "pi/2", 0, Direction::Plus);
+    let left = expand("sec(x)", "pi/2", 0, Direction::Minus);
+    assert_terms(&right, &[(-1, "-1")]);
+    assert_terms(&left, &[(-1, "1")]);
+    for name in ["csc", "coth"] {
+        let source = format!("{name}(x**2+x**3)");
+        let principal = expand(&source, "0", 0, Direction::Plus);
+        assert_terms(&principal, &[(-2, "1"), (-1, "-1")]);
+    }
+    let curved = "sec(pi/2+x**2+x**3)";
+    let principal = expand(curved, "0", 0, Direction::Plus);
+    let leading = expand(curved, "0", -1, Direction::Plus);
+    assert_terms(&principal, &[(-2, "-1"), (-1, "1")]);
+    assert_terms(&leading, &[(-2, "-1")]);
+}
+
+#[test]
 fn complex_centers_retain_exact_meromorphic_phases() {
     assert_terms(
         &expand("tanh(x)", "I*pi/2", 4, Direction::Plus),

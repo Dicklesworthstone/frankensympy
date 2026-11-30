@@ -894,7 +894,12 @@ fn expand_function(name: &str, arg: &Expr, target: &BigRational, ctx: &mut Ctx) 
         "sin" | "cos" | "tan" | "cot" | "sec" | "csc" | "sinh" | "cosh" | "tanh" | "coth"
         | "sech" | "csch" | "asin" | "acos" | "asinh" | "acosh" | "atanh" | "acoth" | "erf"
         | "erfc" | "gamma" | "sinc" => {
-            let a = expand_at(arg, target, ctx)?;
+            // Pole and branch classification need the actual constant term,
+            // even when the requested Laurent truncation is zero or negative.
+            // At order zero, truncating pi/2 + t would misclassify sec(pi/2+t)
+            // as regular at zero and silently discard its t^-1 coefficient.
+            let argument_order = target.clone().max(q(1));
+            let a = expand_at(arg, &argument_order, ctx)?;
             if a.valuation().is_some_and(|v| v.is_negative()) {
                 return Err(SeriesError::Essential(format!("{name}({arg})")));
             }

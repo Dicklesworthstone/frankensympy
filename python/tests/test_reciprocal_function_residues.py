@@ -67,6 +67,15 @@ class ReciprocalFunctionResidueTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertEqual(s.residue(source, x, 0), expected)
 
+    def test_held_shifted_poles_are_detected_at_zero_requested_order(self):
+        x = self.x
+        for order, expected in ((1, -1), (3, 1)):
+            for slope in (1, 2):
+                argument = order*s.pi/2 + slope*x
+                with self.subTest(order=order, slope=slope):
+                    self.assertEqual(s.residue(s.sec(argument, evaluate=False), x, 0),
+                                     s.Rational(expected, slope))
+
     def test_exact_rational_and_complex_centers(self):
         x = self.x
         for point in (s.Rational(2, 3), s.I, s.Rational(-1, 2) + s.I/3):

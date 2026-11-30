@@ -70,10 +70,20 @@ def series(expression, x=None, x0=0, n=6, dir="+", **kwargs):
         local = symbol
     else:
         local = symbol - x0
-    remainder_local = symbol - x0 if dir == "-" and x0 not in (oo, -oo) else local
+    from_left = dir == "-" and x0 not in (oo, -oo)
+    remainder_local = symbol - x0 if from_left else local
     total = Integer(0)
     for coeff, exponent in terms:
-        total = total + _lift_native_result(coeff, expr, symbol, x0) * local ** _lift_native_result(exponent, expr, symbol, x0)
+        coefficient = _lift_native_result(coeff, expr, symbol, x0)
+        term_base = local
+        if from_left and exponent.is_integer:
+            # The native left coordinate is x0-x. Express integer Laurent
+            # powers in x-x0 so both directions use the same pole coordinate.
+            # Fractional powers and coefficient logarithms keep their branch.
+            term_base = remainder_local
+            if exponent.exact_numerator() % 2:
+                coefficient = -coefficient
+        total = total + coefficient * term_base ** _lift_native_result(exponent, expr, symbol, x0)
     if order is not None:
         total = total + Order(remainder_local ** _lift_native_result(order, expr, symbol, x0), symbol, x0)
     return total
