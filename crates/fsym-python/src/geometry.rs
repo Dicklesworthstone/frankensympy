@@ -6,7 +6,7 @@ use pyo3::exceptions::{PyIndexError, PyValueError};
 use pyo3::prelude::*;
 
 use fsym_geometry::{
-    Circle as NativeCircle, Line2D as NativeLine2D, Line3D as NativeLine3D,
+    Circle as NativeCircle, Line2D as NativeLine2D, Line3D as NativeLine3D, LinearDomain,
     Plane3D as NativePlane3D, Point2D as NativePoint2D, Point3D as NativePoint3D,
     Polygon2D as NativePolygon2D, Ray2D as NativeRay2D, Ray3D as NativeRay3D,
     Segment2D as NativeSegment2D, Segment3D as NativeSegment3D, Sphere as NativeSphere,
@@ -459,6 +459,15 @@ impl PyRay3D {
     }
 }
 
+fn linear_domain(kind: &str) -> PyResult<LinearDomain> {
+    match kind {
+        "line" => Ok(LinearDomain::Line),
+        "ray" => Ok(LinearDomain::Ray),
+        "segment" => Ok(LinearDomain::Segment),
+        _ => Err(PyValueError::new_err("Unknown linear geometry domain")),
+    }
+}
+
 #[pyclass(name = "Circle", module = "fsym_python")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PyCircle {
@@ -492,6 +501,37 @@ impl PyCircle {
 
     pub fn circumference(&self) -> PyExpr {
         PyExpr::from_expr(self.inner.circumference())
+    }
+
+    pub fn intersect_linear(
+        &self,
+        p: &PyPoint2D,
+        q: &PyPoint2D,
+        kind: &str,
+    ) -> PyResult<Vec<PyPoint2D>> {
+        self.inner
+            .intersect_linear(&p.inner, &q.inner, linear_domain(kind)?)
+            .map(|points| {
+                points
+                    .into_iter()
+                    .map(|inner| PyPoint2D { inner })
+                    .collect()
+            })
+            .map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+
+    pub fn intersect_circle(&self, other: &PyCircle) -> PyResult<Option<Vec<PyPoint2D>>> {
+        self.inner
+            .intersect_circle(&other.inner)
+            .map(|result| {
+                result.map(|points| {
+                    points
+                        .into_iter()
+                        .map(|inner| PyPoint2D { inner })
+                        .collect()
+                })
+            })
+            .map_err(|e| PyValueError::new_err(e.to_string()))
     }
 
     fn __repr__(&self) -> String {
@@ -546,6 +586,23 @@ impl PySphere {
 
     pub fn surface_area(&self) -> PyExpr {
         PyExpr::from_expr(self.inner.surface_area())
+    }
+
+    pub fn intersect_linear(
+        &self,
+        p: &PyPoint3D,
+        q: &PyPoint3D,
+        kind: &str,
+    ) -> PyResult<Vec<PyPoint3D>> {
+        self.inner
+            .intersect_linear(&p.inner, &q.inner, linear_domain(kind)?)
+            .map(|points| {
+                points
+                    .into_iter()
+                    .map(|inner| PyPoint3D { inner })
+                    .collect()
+            })
+            .map_err(|e| PyValueError::new_err(e.to_string()))
     }
 
     fn __repr__(&self) -> String {

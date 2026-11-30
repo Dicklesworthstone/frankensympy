@@ -5,6 +5,9 @@
 
 #![forbid(unsafe_code)]
 
+mod radial;
+pub use radial::LinearDomain;
+
 use fsym_core::{BigRational, Expr};
 use fsym_simplify::simplify;
 use serde::de::{Error as _, IgnoredAny, SeqAccess, Visitor};
@@ -31,6 +34,8 @@ pub enum GeometryError {
     ParallelLines,
     #[error("A symbolic degeneracy predicate is undecidable without additional assumptions")]
     SymbolicDegeneracyUndetermined,
+    #[error("Exact radial intersections admit rational coordinates up to 4096 bits")]
+    IntersectionCoordinateLimit,
     #[error("A polygon must have at least 3 vertices")]
     DegeneratePolygon,
     #[error("Polygon has {actual} vertices, exceeding the maximum of {max}")]

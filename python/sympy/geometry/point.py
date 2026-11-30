@@ -34,7 +34,8 @@ class Point(Basic):
         if isinstance(other, Point):
             return [self] if self == other else []
         from .line import LinearEntity
-        if isinstance(other, LinearEntity):
+        from .ellipse import Circle, Sphere
+        if isinstance(other, (LinearEntity, Circle, Sphere)):
             return other.intersection(self)
         if hasattr(other, "contains"):
             return [self] if other.contains(self) else []

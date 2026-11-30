@@ -2,7 +2,7 @@
 
 import pytest
 
-from sympy import Rational, Symbol
+from sympy import I, Rational, Symbol, oo
 from sympy.geometry import Line, Point, Ray, Segment, intersection
 
 
@@ -83,3 +83,9 @@ def test_invalid_ray_dimension_and_direction_are_reported():
         Ray((0, 0), (1, 2, 3)).intersection(Line((0, 0), (1, 0)))
     with pytest.raises(ValueError):
         Ray((0, 0), (0, 0)).intersection(Line((0, 0), (1, 0)))
+
+
+@pytest.mark.parametrize("coordinate", [I, oo])
+def test_point_intersection_requires_finite_real_coordinates(coordinate):
+    with pytest.raises(ValueError):
+        Line((0, 0), (1, 0)).intersection(Point(coordinate, 0))

@@ -45,11 +45,16 @@ def _allows(entity, t):
     return True
 
 
+def _check_coordinates(point):
+    if any(c.is_real is False or c.is_finite is False for c in point.args):
+        raise ValueError("Linear intersections require finite real coordinates")
+
+
 def _direction(entity):
     if len(entity.p1) != len(entity.p2):
         raise ValueError("Entities must have the same dimension")
-    if any(c.is_real is False or c.is_finite is False for p in entity.points for c in p.args):
-        raise ValueError("Linear intersections require finite real coordinates")
+    for point in entity.points:
+        _check_coordinates(point)
     direction = tuple(simplify(b - a) for a, b in zip(entity.p1.args, entity.p2.args))
     axis = _pivot(enumerate(direction))
     if axis is None and not isinstance(entity, Segment):
@@ -60,6 +65,7 @@ def _direction(entity):
 def point_intersection(entity, point):
     if len(entity.p1) != len(point):
         raise ValueError("Entities must have the same dimension")
+    _check_coordinates(point)
     direction, axis = _direction(entity)
     delta = tuple(simplify(b - a) for a, b in zip(entity.p1.args, point.args))
     if axis is None:
