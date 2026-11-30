@@ -21,6 +21,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::mem::size_of;
 use std::sync::Arc;
 
 use crate::division::{PolynomialWork, refused};
@@ -37,7 +38,7 @@ use crate::{
     checked_prime_field_elimination_ideal, checked_prime_field_factorization,
     checked_prime_field_groebner_basis,
 };
-use crate::radical::{CheckedMonomialRadical, monomial_radical_powers};
+use crate::radical::{CheckedIdealRadical, monomial_radical_powers};
 use fsym_budget::BudgetMeter;
 use fsym_core::Symbol;
 
@@ -495,6 +496,27 @@ pub fn checked_prime_field_zero_dimensional_radical(
         &mut generation,
         &mut verification,
     )?;
+    checked_prime_field_zero_dimensional_radical_from_basis(
+        source,
+        &mut generation,
+        &mut verification,
+    )
+}
+
+/// Reuse an independently checked Lex basis of the original sources.
+/// The certificate retains the original input list, ring, and characteristic.
+pub fn checked_prime_field_zero_dimensional_radical_from_basis(
+    source: VerifiedPrimeFieldGroebnerBasis,
+    generator: &mut impl BudgetMeter,
+    verifier: &mut impl BudgetMeter,
+) -> Result<VerifiedPrimeFieldZeroDimensionalRadical, PolyError> {
+    let mut generation = PolynomialWork::new(generator);
+    let mut verification = PolynomialWork::new(verifier);
+    if source.order() != TermOrder::Lex {
+        return Err(refused("prime-field radical requires a checked Lex basis"));
+    }
+    let generators = source.generators();
+    let prime = source.prime();
     let count = finite_coordinate_count(&source, &mut generation)?;
     if source.basis().len() + count > MAX_BASIS {
         return Err(refused("radical augmented ideal exceeds 32 generators"));
@@ -538,9 +560,9 @@ pub fn checked_prime_field_zero_dimensional_radical(
         coordinates,
     };
     let result = verify_prime_field_zero_dimensional_radical(
-        generators,
+        certificate.source_basis.generators(),
         prime,
-        inputs,
+        certificate.source_basis.inputs(),
         &certificate,
         &mut verification,
     )?;
@@ -556,7 +578,7 @@ pub fn checked_prime_field_monomial_radical(
     inputs: &[Polynomial],
     generator: &mut impl BudgetMeter,
     verifier: &mut impl BudgetMeter,
-) -> Result<Option<CheckedMonomialRadical<Polynomial>>, PolyError> {
+) -> Result<Option<CheckedIdealRadical<Polynomial>>, PolyError> {
     let mut generation = PolynomialWork::new(generator);
     let mut verification = PolynomialWork::new(verifier);
     admit(generators, prime, inputs, &mut generation)?;
@@ -583,8 +605,81 @@ pub fn checked_prime_field_monomial_radical(
     }
     generation.tick(1)?;
     verification.tick(1)?;
-    Ok(Some(CheckedMonomialRadical {
+    Ok(Some(CheckedIdealRadical {
         basis,
         changed: powers.changed,
     }))
+}
+
+/// Compute the radical in the original prime field, including complete
+/// principal-ideal radicals from the checked square-free decomposition. Its
+/// Frobenius descent retains all extension-field components.
+pub fn checked_prime_field_ideal_radical(
+    generators: &[Symbol],
+    prime: u64,
+    inputs: &[Polynomial],
+    generator: &mut impl BudgetMeter,
+    verifier: &mut impl BudgetMeter,
+) -> Result<CheckedIdealRadical<Polynomial>, PolyError> {
+    let mut generation = PolynomialWork::new(generator);
+    let mut verification = PolynomialWork::new(verifier);
+    if let Some(monomial) = checked_prime_field_monomial_radical(
+        generators,
+        prime,
+        inputs,
+        &mut generation,
+        &mut verification,
+    )? {
+        return Ok(monomial);
+    }
+    let source = checked_prime_field_groebner_basis(
+        generators,
+        prime,
+        inputs,
+        TermOrder::Lex,
+        &mut generation,
+        &mut verification,
+    )?;
+    if let Some(monomial) = checked_prime_field_monomial_radical(
+        generators,
+        prime,
+        source.basis(),
+        &mut generation,
+        &mut verification,
+    )? {
+        return Ok(monomial);
+    }
+    if let [principal] = source.basis() {
+        let decomposition = crate::checked_prime_field_multivariate_square_free(
+            principal,
+            &mut generation,
+            &mut verification,
+        )?;
+        let (_, factors, part) = decomposition.into_parts();
+        generation.tick(factors.len())?;
+        let changed = factors.iter().any(|factor| factor.multiplicity > 1);
+        generation.allocate(size_of::<Polynomial>())?;
+        verification.tick(1)?;
+        return Ok(CheckedIdealRadical {
+            basis: vec![part],
+            changed,
+        });
+    }
+
+    let radical = checked_prime_field_zero_dimensional_radical_from_basis(
+        source,
+        &mut generation,
+        &mut verification,
+    )?;
+    let changed = radical.changed_ideal();
+    generation.allocate(radical.basis().basis().len() * size_of::<Polynomial>())?;
+    let basis = radical
+        .basis()
+        .basis()
+        .iter()
+        .map(|p| copied_polynomial(generators, prime, p.terms(), &mut generation))
+        .collect::<Result<Vec<_>, _>>()?;
+    generation.tick(1)?;
+    verification.tick(1)?;
+    Ok(CheckedIdealRadical { basis, changed })
 }

@@ -329,3 +329,14 @@ fn cancellation_and_exhaustion_refuse_in_both_phases_and_before_publication() {
         assert!(result.is_err());
     }
 }
+
+#[test]
+fn principal_hypersurface_is_recognized_from_a_redundant_presentation() {
+    let ring = variables();
+    let f = "(x+y)**2*(x-y)";
+    let inputs = polynomials(&[&format!("x*({f})"), &format!("(1-x)*({f})")], &ring);
+    let radical = fsym_polys::checked_ideal_radical(&inputs, &ring, &mut Unbounded, &mut Unbounded)
+        .unwrap();
+    assert_eq!(radical.basis(), &[polynomial("x**2-y**2", &ring)]);
+    assert!(radical.changed_ideal());
+}

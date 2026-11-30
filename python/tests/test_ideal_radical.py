@@ -115,6 +115,14 @@ def test_zero_and_square_free_monomial_ideals_are_radical(sources):
     assert original.radical().exprs == [expr for expr in sources if expr != 0]
 
 
+def test_zero_and_unit_ideals_in_the_rational_constant_ring():
+    x = s.Symbol("radical_constant_ring_x")
+    for generators in ([x], [1]):
+        ideal = s.groebner(generators, x, domain="QQ").eliminate(x)
+        assert ideal.radical() == ideal
+        assert ideal.is_radical is True
+
+
 def test_redundant_powers_do_not_change_an_already_radical_ideal():
     x, y = s.symbols("radical_redundant_x radical_redundant_y")
     original = GroebnerBasis([x*y, x**3*y**2, x*y], (x, y), "QQ", "grlex")
@@ -122,9 +130,38 @@ def test_redundant_powers_do_not_change_an_already_radical_ideal():
     assert original.is_radical is True
 
 
+def test_redundant_principal_generators_keep_each_hypersurface_once():
+    x, y = s.symbols("radical_hypersurface_x radical_hypersurface_y")
+    f = (x+y)**2 * (x-y)
+    ideal = GroebnerBasis([x*f, (1-x)*f], (x, y), "QQ", "grevlex")
+    result = ideal.radical()
+    assert result.exprs == [x**2-y**2]
+    assert result.gens == (x, y) and result.order == "lex"
+    assert ideal.is_radical is False and result.is_radical is True
+    assert not result.contains(x+y) and not result.contains(x-y)
+
+
+def test_principal_square_free_part_is_monic_in_the_rational_extension():
+    x, y = s.symbols("radical_content_x radical_content_y")
+    ideal = GroebnerBasis([-3*(2*x+y)**2], (x, y), "ZZ", "grlex")
+    result = ideal.radical()
+    assert result.exprs == [x+s.Rational(1, 2)*y] and result.domain == "QQ"
+    assert result.is_radical is True
+
+
+@pytest.mark.parametrize("options", [{"domain": "QQ"}, {"modulus": 3}])
+def test_monomial_ideal_can_be_hidden_by_nonmonomial_generators(options):
+    x, y, z = s.symbols("radical_hidden_monomial_x radical_hidden_monomial_y radical_hidden_monomial_z")
+    ideal = s.groebner([x], x, y, z, **options)
+    a, b = x**2*y, y**2*z
+    ideal.exprs[:] = [a+b, b]
+    assert ideal.radical().exprs == [x*y, y*z]
+    assert ideal.is_radical is False
+
+
 def test_general_positive_dimensional_ideal_still_raises():
-    x, y = s.symbols("radical_curve_x radical_curve_y")
-    original = GroebnerBasis([(y-x**2)**2], (x, y), "QQ", "lex")
+    x, y, z = s.symbols("radical_curve_x radical_curve_y radical_curve_z")
+    original = GroebnerBasis([(x+y)**2, z**2], (x, y, z), "QQ", "lex")
     with pytest.raises(ValueError, match="zero-dimensional"):
         original.radical()
     with pytest.raises(ValueError, match="zero-dimensional"):

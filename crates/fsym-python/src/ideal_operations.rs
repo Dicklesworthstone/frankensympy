@@ -362,11 +362,10 @@ pub(crate) fn lift_basis(
     Ok(values)
 }
 
-/// The complete radical of a monomial or bounded zero-dimensional ideal over QQ.
+/// The complete radical of a principal, monomial or zero-dimensional ideal over QQ.
 ///
-/// Monomial ideals use independently checked support and divisibility identities.
-/// Other finite quotients use nilpotence and square-free coordinate witnesses.
-/// The returned flag reports whether removal of multiplicities changed the ideal.
+/// Monomial ideals use checked divisibility; principal ideals use square-free
+/// decomposition. Other finite quotients use checked coordinate annihilators.
 #[pyfunction]
 pub fn ideal_radical_native(
     equations: &Bound<'_, PyList>,
@@ -375,19 +374,7 @@ pub fn ideal_radical_native(
     let (mut generator, mut verifier) = (budget(), budget());
     let variables = symbols(variables, &mut generator)?;
     let inputs = polynomials(equations, &variables, &mut generator)?;
-    let ring_bytes = variables.iter().map(|symbol| symbol.name.len() + 128).sum();
-    if let Some(monomial) = fsym_polys::checked_monomial_radical(
-        &inputs,
-        &variables,
-        &mut generator,
-        &mut verifier,
-    )
-    .map_err(to_value_error)?
-    {
-        let values = lift_basis(monomial.basis(), ring_bytes, &mut generator, &mut verifier)?;
-        return Ok((values, monomial.changed_ideal()));
-    }
-    let result = fsym_polys::checked_zero_dimensional_radical(
+    let result = fsym_polys::checked_ideal_radical(
         &inputs,
         &variables,
         &mut generator,
@@ -395,12 +382,8 @@ pub fn ideal_radical_native(
     )
     .map_err(to_value_error)?;
     let changed = result.changed_ideal();
-    let values = lift_basis(
-        result.basis().basis(),
-        ring_bytes,
-        &mut generator,
-        &mut verifier,
-    )?;
+    let ring_bytes = variables.iter().map(|symbol| symbol.name.len() + 128).sum();
+    let values = lift_basis(result.basis(), ring_bytes, &mut generator, &mut verifier)?;
     Ok((values, changed))
 }
 

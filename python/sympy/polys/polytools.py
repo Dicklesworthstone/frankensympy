@@ -2690,12 +2690,14 @@ class GroebnerBasis:
         return saturated.exprs == [Integer(1)]
 
     def radical(self) -> GroebnerBasis:
-        """Return the radical of a monomial or bounded zero-dimensional ideal.
+        """Return the radical of a principal, monomial or zero-dimensional ideal.
 
         This FrankenSymPy extension removes nilpotent multiplicities while
         preserving every algebraic point. For monomial generators in any
         dimension, the minimal square-free supports generate the radical.
-        Other supported ideals use checked square-free coordinate annihilators.
+        For principal ideals, checked square-free decomposition removes the
+        multiplicity of each component, including Frobenius powers over GF(p).
+        Other finite quotients use checked square-free coordinate annihilators.
         The result is a complete reduced lexicographic basis with the original
         typed variable order. ZZ coefficients extend to QQ. Retained GF(p)
         ideals keep their characteristic, signed residue and polys policies;
@@ -2703,8 +2705,9 @@ class GroebnerBasis:
 
         The current expression list is admitted as the generating ideal; it
         need not already be a valid Groebner basis. The unit ideal is supported.
-        Zero ideals are supported. Other positive-dimensional presentations
-        with nonmonomial generators and exhausted work bounds raise.
+        A checked reduced basis detects principal or monomial ideals even
+        from redundant generators. Zero ideals are supported. Other
+        positive-dimensional ideals and exhausted work bounds raise.
         """
         return _ideal_radical_result(self, only_test=False)
 

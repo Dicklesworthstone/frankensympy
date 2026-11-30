@@ -18,6 +18,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
+use std::mem::size_of;
 use std::sync::Arc;
 
 use fsym_budget::BudgetMeter;
@@ -26,7 +27,8 @@ use num_traits::{One, Zero};
 
 use crate::division::{
     MAX_BASIS, MAX_DEGREE, MAX_VARIABLES, PolynomialWork, Terms, accumulate, copy_poly,
-    divide_with_work, divides, multiply_polynomials, refused, ring_storage, same_ring, validate_poly,
+    divide_with_work, divides, multiply_polynomials, refused, ring_storage, same_ring,
+    validate_poly,
 };
 use crate::{
     MultivariatePoly, PolyError, TermOrder, VerifiedGroebnerBasis, checked_elimination_ideal,
@@ -98,10 +100,19 @@ fn admit(
     generators: &[Symbol],
     work: &mut PolynomialWork<'_, impl BudgetMeter>,
 ) -> Result<(), PolyError> {
-    if generators.is_empty() || generators.len() > MAX_VARIABLES || inputs.len() > MAX_BASIS {
-        return Err(refused(
-            "radical requires 1..8 variables and at most 64 inputs",
-        ));
+    if generators.is_empty() {
+        return Err(refused("zero-dimensional radical requires a nonempty variable ring"));
+    }
+    admit_sources(inputs, generators, work)
+}
+
+fn admit_sources(
+    inputs: &[MultivariatePoly],
+    generators: &[Symbol],
+    work: &mut PolynomialWork<'_, impl BudgetMeter>,
+) -> Result<(), PolyError> {
+    if generators.len() > MAX_VARIABLES || inputs.len() > MAX_BASIS {
+        return Err(refused("radical exceeds eight variables or 64 inputs"));
     }
     // Validate even an empty input's typed ring before dimension decisions.
     work.allocate(ring_storage(generators))?;
@@ -605,13 +616,16 @@ pub fn checked_zero_dimensional_radical(
     )
 }
 
-/// Canonical reduced Lex generators of a checked monomial radical.
-pub struct CheckedMonomialRadical<P> {
+/// Complete, canonical reduced Lex generators of the checked ideal radical.
+pub struct CheckedIdealRadical<P> {
     pub(crate) basis: Vec<P>,
     pub(crate) changed: bool,
 }
 
-impl<P> CheckedMonomialRadical<P> {
+/// Output type of the monomial-only entry point.
+pub type CheckedMonomialRadical<P> = CheckedIdealRadical<P>;
+
+impl<P> CheckedIdealRadical<P> {
     pub fn basis(&self) -> &[P] {
         &self.basis
     }
@@ -628,7 +642,7 @@ pub(crate) fn monomial_radical_powers<'a, C: 'a>(
     width: usize,
     generation: &mut PolynomialWork<'_, impl BudgetMeter>,
     verification: &mut PolynomialWork<'_, impl BudgetMeter>,
-) -> Result<Option<CheckedMonomialRadical<Vec<u32>>>, PolyError> {
+) -> Result<Option<CheckedIdealRadical<Vec<u32>>>, PolyError> {
     if width > MAX_VARIABLES || inputs.len() > MAX_BASIS {
         return Err(refused(
             "monomial radical exceeds its ring or generator bound",
@@ -678,7 +692,7 @@ pub(crate) fn monomial_radical_powers<'a, C: 'a>(
     basis.sort_unstable_by(|a, b| b.cmp(a));
     let changed = verify_monomial_radical(&originals, &basis, width, verification)?;
     generation.tick(1)?;
-    Ok(Some(CheckedMonomialRadical { basis, changed }))
+    Ok(Some(CheckedIdealRadical { basis, changed }))
 }
 
 fn verify_monomial_radical(
@@ -734,10 +748,10 @@ pub fn checked_monomial_radical(
     generators: &[Symbol],
     generator: &mut impl BudgetMeter,
     verifier: &mut impl BudgetMeter,
-) -> Result<Option<CheckedMonomialRadical<MultivariatePoly>>, PolyError> {
+) -> Result<Option<CheckedIdealRadical<MultivariatePoly>>, PolyError> {
     let mut generation = PolynomialWork::new(generator);
     let mut verification = PolynomialWork::new(verifier);
-    admit(inputs, generators, &mut generation)?;
+    admit_sources(inputs, generators, &mut generation)?;
     let Some(powers) = monomial_radical_powers(
         inputs.iter().map(MultivariatePoly::terms),
         generators.len(),
@@ -757,10 +771,71 @@ pub fn checked_monomial_radical(
     }
     generation.tick(1)?;
     verification.tick(1)?;
-    Ok(Some(CheckedMonomialRadical {
+    Ok(Some(CheckedIdealRadical {
         basis,
         changed: powers.changed,
     }))
+}
+
+/// Compute radicals of principal and monomial ideals in any dimension and of
+/// general finite quotients. Normalize nonmonomial presentations through a
+/// checked Lex basis before classifying the ideal.
+pub fn checked_ideal_radical(
+    inputs: &[MultivariatePoly],
+    generators: &[Symbol],
+    generator: &mut impl BudgetMeter,
+    verifier: &mut impl BudgetMeter,
+) -> Result<CheckedIdealRadical<MultivariatePoly>, PolyError> {
+    let mut generation = PolynomialWork::new(generator);
+    let mut verification = PolynomialWork::new(verifier);
+    if let Some(monomial) =
+        checked_monomial_radical(inputs, generators, &mut generation, &mut verification)?
+    {
+        return Ok(monomial);
+    }
+    let source =
+        checked_groebner_basis(inputs, TermOrder::Lex, &mut generation, &mut verification)?;
+    // Different source polynomials can cancel to give a monomial ideal.
+    if let Some(monomial) = checked_monomial_radical(
+        source.basis(),
+        generators,
+        &mut generation,
+        &mut verification,
+    )? {
+        return Ok(monomial);
+    }
+    if let [principal] = source.basis() {
+        let decomposition =
+            crate::checked_multivariate_square_free(principal, &mut generation, &mut verification)?;
+        let (_, factors, part) = decomposition.into_parts();
+        generation.tick(factors.len())?;
+        let changed = factors.iter().any(|factor| factor.multiplicity > 1);
+        generation.allocate(size_of::<MultivariatePoly>())?;
+        verification.tick(1)?;
+        return Ok(CheckedIdealRadical {
+            basis: vec![part],
+            changed,
+        });
+    }
+
+    generation.allocate(size_of::<VerifiedGroebnerBasis>() + 64)?;
+    let radical = checked_zero_dimensional_radical_from_basis(
+        Arc::new(source),
+        generators,
+        &mut generation,
+        &mut verification,
+    )?;
+    let changed = radical.changed_ideal();
+    generation.allocate(radical.basis().basis().len() * size_of::<MultivariatePoly>())?;
+    let basis = radical
+        .basis()
+        .basis()
+        .iter()
+        .map(|p| copy_poly(p, &mut generation))
+        .collect::<Result<Vec<_>, _>>()?;
+    generation.tick(1)?;
+    verification.tick(1)?;
+    Ok(CheckedIdealRadical { basis, changed })
 }
 
 #[cfg(test)]

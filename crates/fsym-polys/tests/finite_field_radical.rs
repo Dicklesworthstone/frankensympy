@@ -518,3 +518,21 @@ fn cancellation_at_every_checkpoint_includes_acceptance_and_output_copies() {
         }
     }
 }
+
+#[test]
+fn principal_radical_uses_frobenius_and_preserves_the_free_axis() {
+    let variables = ring(&["x", "y"]);
+    // (x^2 + 1)^9 over F_3 has no base-field roots, but is geometrically nonempty.
+    let input = p(&variables, 3, &[(&[18, 0], 1), (&[0, 0], 1)]);
+    let radical = fsym_polys::checked_prime_field_ideal_radical(
+        &variables,
+        3,
+        &[input],
+        &mut Unbounded,
+        &mut Unbounded,
+    )
+    .unwrap();
+    let expected = p(&variables, 3, &[(&[2, 0], 1), (&[0, 0], 1)]);
+    assert_eq!(radical.basis(), &[expected]);
+    assert!(radical.changed_ideal());
+}

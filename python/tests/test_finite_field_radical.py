@@ -117,9 +117,30 @@ def test_positive_dimensional_monomial_sources_reduce_in_their_field():
     assert original.radical().exprs == [] and original.is_radical is True
 
 
+@pytest.mark.parametrize("prime", [2, 3])
+def test_principal_hypersurface_radical_descends_through_frobenius(prime):
+    x, y = s.symbols("finite_radical_hypersurface_x finite_radical_hypersurface_y")
+    f = x + y**2 + 1
+    ideal = s.groebner([f**(prime**2)], x, y, modulus=prime)
+    result = ideal.radical()
+    assert result.exprs == [f] and result.is_radical is True
+    assert ideal.is_radical is False
+
+
+def test_redundant_generators_preserve_components_over_extension_fields():
+    x, y = s.symbols("finite_radical_geometric_x finite_radical_geometric_y")
+    f = (x**2+1)**2
+    ideal = s.groebner([x], x, y, modulus=3)
+    ideal.exprs[:] = [y*f, (1-y)*f]
+    result = ideal.radical()
+    assert result.exprs == [x**2+1]
+    assert not result.contains(1) and not result.contains(x**3-x)
+    assert result.is_radical is True and ideal.is_radical is False
+
+
 def test_nonmonomial_positive_dimensional_ideal_still_raises():
-    x, y = s.symbols("finite_radical_curve_x finite_radical_curve_y")
-    original = s.groebner([(x+y)**2], x, y, modulus=3)
+    x, y, z = s.symbols("finite_radical_curve_x finite_radical_curve_y finite_radical_curve_z")
+    original = s.groebner([(x+y)**2, z**2], x, y, z, modulus=3)
     with pytest.raises(ValueError, match="zero-dimensional"):
         original.radical()
     with pytest.raises(ValueError, match="zero-dimensional"):
