@@ -19,7 +19,7 @@ _NAMES = ("shape", "is_exact_rational", "validate_gaussian_pseudoinverse_source"
           "gaussian_rref", "gaussian_nullspace", "gaussian_gauss_jordan_solve",
           "gaussian_lu", "lu", "gaussian_det", "gaussian_ldl", "gaussian_cholesky", "ldl",
           "gaussian_power", "has_polynomial_rhs_syntax", "validate_polynomial_rhs_source",
-          "gaussian_triangular_solve")
+          "gaussian_triangular_solve", "polynomial_triangular_solve")
 _METHODS = tuple(_source._DICT.__get__(_NATIVE)[name] for name in _NAMES)
 _CLASSES = (_source.Matrix, _source.ImmutableDenseMatrix)
 _SPARSE_CLASSES = (_source.SparseMatrix, _source.ImmutableSparseMatrix)
@@ -33,11 +33,11 @@ _SPARSE_METHODS = tuple(_source._DICT.__get__(_SPARSE_NATIVE)[name] for name in 
 def _interfaces(operation, context, base):
     _source._interfaces()
     namespace = _source._DICT.__get__(_NATIVE)
-    required = ((0, 1, 2, operation, 6) if operation in (3, 4, 5, 7, 8, 10, 11, 12, 13, 14, 15, 17, 18, 19, 20, 23)
+    required = ((0, 1, 2, operation, 6) if operation in (3, 4, 5, 7, 8, 10, 11, 12, 13, 14, 15, 17, 18, 19, 20, 23, 24)
                 else (0, 1, 2, operation))
     if operation in (8, 11, 12, 13, 16, 17, 18, 20, 23):
         required += (9,)
-    if operation == 7:
+    if operation in (7, 24):
         required += (9, 21, 22)
     if any(namespace.get(_NAMES[index]) is not _METHODS[index]
            for index in required):
@@ -453,31 +453,41 @@ def solve_least_squares(matrix, rhs):
 
 
 def gaussian_triangular_solve(matrix, rhs, lower, session, inputs):
-    """Check both original Q(i) matrices and retain the coefficient class."""
+    """Bind original Q(i) or polynomial cells and retain the coefficient class."""
     from ._row_reduction import _publish as publish_matrix
 
     context = "triangular solve"
+    polynomial = []
     for ingress in inputs:
         _, base, state, _ = ingress
         _interfaces(23, context, base)
         _check_ingress(ingress)
         syntax = _METHODS[9] if base is _source.Matrix else _SPARSE_METHODS[4]
-        if state[0] is None or not syntax(state[0], session=session):
-            raise NotImplementedError("triangular solve requires exact Gaussian-rational entries")
+        if state[0] is None:
+            raise NotImplementedError("triangular solve requires exact polynomial or Gaussian-rational entries")
+        selected = not syntax(state[0], session=session)
+        if selected:
+            _interfaces(24, context, base)
+            admit = _METHODS[21] if base is _source.Matrix else _SPARSE_METHODS[5]
+            if not admit(state[0], session=session):
+                raise NotImplementedError("triangular solve requires exact polynomial or Gaussian-rational entries")
+        polynomial.append(selected)
 
-    def capture(value, ingress):
-        return _capture(value, session, 23, context, allow_sparse=True,
-                        force_gaussian=True, ingress=ingress)
+    operation = 24 if any(polynomial) else 23
 
-    left, (rows, _), left_unchanged = capture(matrix, inputs[0])
-    right, (_, columns), right_unchanged = capture(rhs, inputs[1])
+    def capture(value, index):
+        return _capture(value, session, operation, context, allow_sparse=True,
+                        force_gaussian=True, polynomial_rhs=polynomial[index], ingress=inputs[index])
+
+    left, (rows, _), left_unchanged = capture(matrix, 0)
+    right, (_, columns), right_unchanged = capture(rhs, 1)
 
     def unchanged():
         left_unchanged()
         right_unchanged()
 
     unchanged()
-    solution = _METHODS[23](left, right, lower, session=session)
+    solution = _METHODS[operation](left, right, lower, session=session)
     unchanged()
     result = publish_matrix(solution, (rows, columns), type(matrix), unchanged, context)
     unchanged()

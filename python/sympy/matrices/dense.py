@@ -90,22 +90,24 @@ class MatrixBase:
     """Base class for all matrix objects."""
 
     def lower_triangular_solve(self, rhs):
-        """Solve a nonsingular lower triangular system over exact rational or complex rational entries.
+        """Solve a nonsingular lower triangular system over exact rational, complex rational, or polynomial entries.
 
         Forward substitution supports multiple RHS columns and returns this
         coefficient matrix's class. Literal rational operands use sparse working
-        rows. Gaussian-rational operands support up to 32 rows and columns.
+        rows. Gaussian-rational and polynomial operands support up to 32 axes.
+        Polynomial coefficients require nonzero constant diagonal pivots.
         """
         from .sparse import _triangular_solve
 
         return _triangular_solve(self, rhs, lower=True)
 
     def upper_triangular_solve(self, rhs):
-        """Solve a nonsingular upper triangular system over exact rational or complex rational entries.
+        """Solve a nonsingular upper triangular system over exact rational, complex rational, or polynomial entries.
 
         Back substitution supports multiple RHS columns and returns this
         coefficient matrix's class. Literal rational operands use sparse working
-        rows. Gaussian-rational operands support up to 32 rows and columns.
+        rows. Gaussian-rational and polynomial operands support up to 32 axes.
+        Polynomial coefficients require nonzero constant diagonal pivots.
         """
         from .sparse import _triangular_solve
 

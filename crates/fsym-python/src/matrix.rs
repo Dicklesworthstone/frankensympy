@@ -1824,6 +1824,31 @@ impl PyMatrix {
         Ok(Self { inner })
     }
 
+    /// Bounded direct polynomial triangular solve with exact residual checking.
+    #[pyo3(signature = (rhs, lower, *, session=None))]
+    pub fn polynomial_triangular_solve(
+        &self,
+        rhs: &Self,
+        lower: bool,
+        py: Python<'_>,
+        session: Option<PyRef<'_, PySupervisedCallbackSession>>,
+    ) -> PyResult<Self> {
+        let mut meter = InertiaRequestMeter::new(py, session.as_deref());
+        let result = self
+            .inner
+            .metered_polynomial_triangular_solve(&rhs.inner, lower, &mut meter);
+        if let Some(error) = meter.failure {
+            return Err(error);
+        }
+        let inner = result.map_err(|error| match error {
+            MatrixError::SymbolicZeroUndetermined => PyNotImplementedError::new_err(
+                "polynomial triangular solve requires nonzero constant Gaussian-rational pivots",
+            ),
+            other => triangular_solve_err(other, lower),
+        })?;
+        Ok(Self { inner })
+    }
+
     /// Complete exact-rational solution family for rectangular or singular A.
     /// `None` means inconsistency was independently checked. Otherwise the
     /// result is `(particular, nullspace_basis, free_columns)`, with one basis

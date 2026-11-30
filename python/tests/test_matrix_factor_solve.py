@@ -435,3 +435,33 @@ def test_complex_triangular_solve_checks_original_held_poles_and_empty_rhs(metho
     bad = Matrix([[I, 0], [0, Mul(Integer(0), pole, evaluate=False)]])
     with pytest.raises((ValueError, ZeroDivisionError), match="zero|undefined"):
         getattr(bad, method)(rhs)
+
+
+@pytest.mark.parametrize("cls", CLASSES)
+@pytest.mark.parametrize("method", ["lower_triangular_solve", "upper_triangular_solve"])
+def test_polynomial_triangular_solves_propagate_symbolic_couplings_across_rows(cls, method):
+    u, v, w = Symbol("u"), Symbol("v"), Symbol("w")
+    # u enters solely through A, while v and w enter solely through B.
+    if method == "lower_triangular_solve":
+        a = cls([[1, 0, 0], [u, I, 0], [0, u, 1]])
+        b = ImmutableSparseMatrix([[v, 1], [0, w], [0, 0]])
+        expected = Matrix([[v, 1], [I*u*v, I*(u-w)], [-I*u**2*v, -I*u*(u-w)]])
+    else:
+        a = cls([[1, u, 0], [0, I, u], [0, 0, 1]])
+        b = ImmutableSparseMatrix([[0, 0], [0, w], [v, 1]])
+        expected = Matrix([[-I*u**2*v, -I*u*(u-w)], [I*u*v, I*(u-w)], [v, 1]])
+    result = getattr(a, method)(b)
+    assert type(result) is cls
+    assert_exact(result, expected)
+    assert_exact(a * result, b)
+
+
+@native_only
+def test_polynomial_triangular_constant_pivots_and_original_domain():
+    u = Symbol("u")
+    rhs = Matrix([0, 0])
+    with pytest.raises(NotImplementedError, match="constant"):
+        Matrix([[1, 0], [u, u+1]]).lower_triangular_solve(rhs)
+    undefined = Mul(0, Pow(u, -1, evaluate=False), evaluate=False)
+    with pytest.raises(NotImplementedError, match="polynomial"):
+        SparseMatrix([[1, undefined], [0, 1]]).upper_triangular_solve(rhs)
