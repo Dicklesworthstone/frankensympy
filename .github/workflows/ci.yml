@@ -179,6 +179,8 @@ jobs:
               "python/tests/test_nsolve_damping.py",
               "python/tests/test_reciprocal_inverse_numeric.py",
               "python/tests/test_reciprocal_pole_series.py",
+              "python/tests/test_reciprocal_function_residues.py",
+              "python/tests/test_residue_meromorphic.py",
               "python/tests/test_nsolve_convergence.py",
               "python/tests/test_nsolve_bisect.py",
               "python/tests/test_nsolve_systems.py",

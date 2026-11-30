@@ -292,6 +292,16 @@ class _ResidueAnalysis:
     """
 
     _ENTIRE = ("exp", "sin", "cos", "sinh", "cosh")
+    _MEROMORPHIC = {
+        "tan": ("sin", "cos"),
+        "cot": ("cos", "sin"),
+        "sec": (None, "cos"),
+        "csc": (None, "sin"),
+        "tanh": ("sinh", "cosh"),
+        "coth": ("cosh", "sinh"),
+        "sech": (None, "cosh"),
+        "csch": (None, "sinh"),
+    }
 
     def __init__(self, variable, point):
         from fractions import Fraction
@@ -343,9 +353,9 @@ class _ResidueAnalysis:
                 raise NotImplementedError("residue requires finite exact constants")
             value = (self.Fraction(0), self.Fraction(1)) if native == self.imaginary else None
             return (native, kind, (), value)
-        if kind not in ("Add", "Mul", "Pow", *self._ENTIRE):
+        if kind not in ("Add", "Mul", "Pow", *self._ENTIRE, *self._MEROMORPHIC):
             raise NotImplementedError(
-                "residue requires meromorphic integer-power arithmetic and admitted entire functions"
+                "residue requires meromorphic integer-power arithmetic and admitted elementary functions"
             )
         arguments = native.args
         if len(arguments) > 128 or self.nodes + len(arguments) > 4096:
@@ -361,8 +371,8 @@ class _ResidueAnalysis:
             exponent = exponent.numerator
             if abs(exponent) > 128:
                 raise ValueError("residue: original integer power exceeds 128")
-        elif kind in self._ENTIRE and len(children) != 1:
-            raise NotImplementedError("residue requires unary entire functions")
+        elif kind in (*self._ENTIRE, *self._MEROMORPHIC) and len(children) != 1:
+            raise NotImplementedError("residue requires unary elementary functions")
         return (native, kind, children, exponent)
 
     def checked(self, value):
@@ -481,6 +491,54 @@ class _ResidueAnalysis:
                 raise ValueError("residue: original nonpositive power has an identically zero base")
         raise ValueError("residue: insufficient precision to establish an original denominator")
 
+    def entire_state(self, kind, argument):
+        """Propagate the exact center value of an entire function when known."""
+        if not argument[0]:
+            raise NotImplementedError(
+                "residue requires holomorphic original arguments of entire functions"
+            )
+        value = None
+        if argument[1] == self.zero:
+            value = self.one if kind in ("exp", "cos", "cosh") else self.zero
+        return True, value, kind == "exp" or (value is not None and value != self.zero)
+
+    def meromorphic_state(self, kind, child, argument):
+        """Check the original elementary denominator before admitting its germ.
+
+        A meromorphic function composed with a pole can have an essential
+        singularity or accumulating poles. Only holomorphic arguments enter
+        this lane. The numerator and denominator cannot vanish together:
+        sin**2 + cos**2 = 1 and cosh**2 - sinh**2 = 1, including complex
+        arguments. A proved positive denominator valuation therefore gives
+        an actual pole, not an arbitrary one-sided real asymptotic.
+        """
+        if not argument[0]:
+            raise NotImplementedError(
+                "residue requires holomorphic original arguments of meromorphic functions"
+            )
+        numerator_name, denominator_name = self._MEROMORPHIC[kind]
+        numerator = (True, self.one, True) if numerator_name is None else self.entire_state(
+            numerator_name, argument,
+        )
+        denominator = self.entire_state(denominator_name, argument)
+        denominator_value = denominator[1]
+        if not denominator[2]:
+            # Construct only the named entire denominator, retaining the
+            # complete original argument. No cancellation or zero shortcut
+            # can discard a pole hidden in an input child.
+            source = _native.py_function(denominator_name, child[0])
+            exponent, denominator_value = self.leading(self.read(source))
+            if exponent > 0:
+                return False, None, False
+            if exponent < 0:
+                raise ValueError("residue: a holomorphic elementary denominator has negative valuation")
+        value = None
+        if numerator[1] == self.zero:
+            value = self.zero
+        elif numerator[1] is not None and denominator_value is not None:
+            value = self.multiply(numerator[1], self.power(denominator_value, -1))
+        return True, value, numerator[2]
+
     def admit(self, node):
         """Return (holomorphic at center, exact center value, nonzero there)."""
         self.step()
@@ -495,14 +553,9 @@ class _ResidueAnalysis:
             return True, data, True
         states = [self.admit(child) for child in children]
         if kind in self._ENTIRE:
-            if not states[0][0]:
-                raise NotImplementedError(
-                    "residue requires holomorphic original arguments of entire functions"
-                )
-            value = None
-            if states[0][1] == self.zero:
-                value = self.one if kind in ("exp", "cos", "cosh") else self.zero
-            return True, value, kind == "exp" or (value is not None and value != self.zero)
+            return self.entire_state(kind, states[0])
+        if kind in self._MEROMORPHIC:
+            return self.meromorphic_state(kind, children[0], states[0])
         if kind in ("Add", "Mul"):
             holomorphic = all(state[0] for state in states)
             value = self.combine(kind, [state[1] for state in states]) if holomorphic else None
@@ -535,9 +588,11 @@ def residue(expr: Any, x: Any, x0: Any) -> Any:
     """Return the coefficient of (x - x0)**-1 in an admitted Laurent germ.
 
     Exact rational and Gaussian-rational centers are supported. Sources use
-    bounded exact integer-power arithmetic and exp, sin, cos, sinh or cosh
-    with original arguments proved holomorphic at the center. Inverses
-    require a provably nonzero local leading coefficient. Essential,
+    bounded exact integer-power arithmetic, exp, circular and hyperbolic
+    functions with original arguments proved holomorphic at the center.
+    Tangent, cotangent, secant and cosecant (and their hyperbolic variants)
+    retain their original denominator's nonzero local leading coefficient.
+    Inverses require a provably nonzero local leading coefficient. Essential,
     branch-dependent and non-holomorphic sources explicitly refuse.
 
     Rational sources at rational centers use the native independently checked

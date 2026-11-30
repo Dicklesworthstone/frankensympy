@@ -1,0 +1,189 @@
+{
+  "schema": "frankensympy.observed-oracle-discrepancy.v1",
+  "discrepancy_id": "FSYM-DIFF-HYPERBOLIC-RESIDUE-001",
+  "recorded_at_utc": "2026-11-30",
+  "profile_id": "sympy-1.14.0-cpython",
+  "oracle": "Isolated installed SymPy 1.14.0; no repository Python path or native extension in the oracle process",
+  "subject": "Direct coth/csch residues disagree with the same functions expressed as entire-function quotients",
+  "severity": "C1 high: exact residue values differ",
+  "status": "open; explicitly documented in the uncertified preview",
+  "owner": "WS18 analytic calculus / fra-a5x",
+  "comparator": "Exact symbolic coefficient of (x-point)**(-1), declared before execution; not printer or blanket compatibility parity",
+  "oracle_observations": {
+    "scope": "isolated upstream SymPy 1.14.0; direct function vs exact entire-function quotient representation, neither is candidate execution",
+    "cases": 56,
+    "direct_matches": 42,
+    "quotient_matches": 56,
+    "direct_mismatches": [
+      {
+        "index": 2,
+        "group": "simple",
+        "source": "coth(Symbol('x'))",
+        "point": "Integer(0)",
+        "expected": "Integer(1)",
+        "direct": "Integer(0)",
+        "quotient": "Integer(1)",
+        "direct_matches": false,
+        "quotient_matches": true
+      },
+      {
+        "index": 3,
+        "group": "simple",
+        "source": "csch(Symbol('x'))",
+        "point": "Integer(0)",
+        "expected": "Integer(1)",
+        "direct": "Integer(0)",
+        "quotient": "Integer(1)",
+        "direct_matches": false,
+        "quotient_matches": true
+      },
+      {
+        "index": 26,
+        "group": "composed",
+        "source": "coth(Mul(Integer(2), Symbol('x')))",
+        "point": "Integer(0)",
+        "expected": "Rational(1, 2)",
+        "direct": "Integer(0)",
+        "quotient": "Rational(1, 2)",
+        "direct_matches": false,
+        "quotient_matches": true
+      },
+      {
+        "index": 27,
+        "group": "composed",
+        "source": "Mul(Integer(-1), csch(Mul(Integer(3), Symbol('x'))))",
+        "point": "Integer(0)",
+        "expected": "Rational(-1, 3)",
+        "direct": "Integer(0)",
+        "quotient": "Rational(-1, 3)",
+        "direct_matches": false,
+        "quotient_matches": true
+      },
+      {
+        "index": 30,
+        "group": "composed",
+        "source": "coth(Add(Pow(Symbol('x'), Integer(3)), Pow(Symbol('x'), Integer(2))))",
+        "point": "Integer(0)",
+        "expected": "Integer(-1)",
+        "direct": "Integer(0)",
+        "quotient": "Integer(-1)",
+        "direct_matches": false,
+        "quotient_matches": true
+      },
+      {
+        "index": 31,
+        "group": "composed",
+        "source": "csch(sin(Symbol('x')))",
+        "point": "Integer(0)",
+        "expected": "Integer(1)",
+        "direct": "Integer(0)",
+        "quotient": "Integer(1)",
+        "direct_matches": false,
+        "quotient_matches": true
+      },
+      {
+        "index": 38,
+        "group": "center",
+        "source": "coth(Add(Mul(Integer(2), Symbol('x')), Rational(-4, 3)))",
+        "point": "Rational(2, 3)",
+        "expected": "Rational(1, 2)",
+        "direct": "Integer(0)",
+        "quotient": "Rational(1, 2)",
+        "direct_matches": false,
+        "quotient_matches": true
+      },
+      {
+        "index": 39,
+        "group": "center",
+        "source": "csch(Add(Mul(Integer(2), Symbol('x')), Rational(-4, 3)))",
+        "point": "Rational(2, 3)",
+        "expected": "Rational(1, 2)",
+        "direct": "Integer(0)",
+        "quotient": "Rational(1, 2)",
+        "direct_matches": false,
+        "quotient_matches": true
+      },
+      {
+        "index": 42,
+        "group": "center",
+        "source": "coth(Add(Mul(Integer(2), Symbol('x')), Mul(Integer(-1), Integer(2), I)))",
+        "point": "I",
+        "expected": "Rational(1, 2)",
+        "direct": "Integer(0)",
+        "quotient": "Rational(1, 2)",
+        "direct_matches": false,
+        "quotient_matches": true
+      },
+      {
+        "index": 43,
+        "group": "center",
+        "source": "csch(Add(Mul(Integer(2), Symbol('x')), Mul(Integer(-1), Integer(2), I)))",
+        "point": "I",
+        "expected": "Rational(1, 2)",
+        "direct": "Integer(0)",
+        "quotient": "Rational(1, 2)",
+        "direct_matches": false,
+        "quotient_matches": true
+      },
+      {
+        "index": 46,
+        "group": "center",
+        "source": "coth(Add(Mul(Integer(2), Symbol('x')), Integer(1), Mul(Integer(-1), Rational(2, 3), I)))",
+        "point": "Add(Rational(-1, 2), Mul(Rational(1, 3), I))",
+        "expected": "Rational(1, 2)",
+        "direct": "Integer(0)",
+        "quotient": "Rational(1, 2)",
+        "direct_matches": false,
+        "quotient_matches": true
+      },
+      {
+        "index": 47,
+        "group": "center",
+        "source": "csch(Add(Mul(Integer(2), Symbol('x')), Integer(1), Mul(Integer(-1), Rational(2, 3), I)))",
+        "point": "Add(Rational(-1, 2), Mul(Rational(1, 3), I))",
+        "expected": "Rational(1, 2)",
+        "direct": "Integer(0)",
+        "quotient": "Rational(1, 2)",
+        "direct_matches": false,
+        "quotient_matches": true
+      },
+      {
+        "index": 52,
+        "group": "removable",
+        "source": "Add(coth(Symbol('x')), Mul(Integer(-1), Pow(Symbol('x'), Integer(-1))))",
+        "point": "Integer(0)",
+        "expected": "Integer(0)",
+        "direct": "Integer(-1)",
+        "quotient": "Integer(0)",
+        "direct_matches": false,
+        "quotient_matches": true
+      },
+      {
+        "index": 53,
+        "group": "removable",
+        "source": "Add(csch(Symbol('x')), Mul(Integer(-1), Pow(Symbol('x'), Integer(-1))))",
+        "point": "Integer(0)",
+        "expected": "Integer(0)",
+        "direct": "Integer(-1)",
+        "quotient": "Integer(0)",
+        "direct_matches": false,
+        "quotient_matches": true
+      }
+    ],
+    "quotient_mismatches": [],
+    "elapsed_seconds": 3.531
+  },
+  "independent_mathematical_basis": [
+    "sinh(z)=z+z**3/6+O(z**5) and cosh(z)=1+z**2/2+O(z**4), hence coth(z)=1/z+z/3+O(z**3) and csch(z)=1/z-z/6+O(z**3).",
+    "For a holomorphic argument g with a zero at the center, positive powers of g have no residue, so these examples have the residue of 1/g.",
+    "For g=2*(x-point), the residue is 1/2 at every listed rational or Gaussian-rational center.",
+    "For g=x**2*(1+x), 1/g=x**(-2)-x**(-1)+O(1), giving residue -1."
+  ],
+  "reproduction": "Compare residue(coth(x),x,0) with residue(cosh(x)/sinh(x),x,0), and residue(csch(x),x,0) with residue(1/sinh(x),x,0), in a fresh SymPy 1.14.0 process. The first pair of direct results are 0; both quotient results are 1.",
+  "candidate_execution": "Pending production-extension regression execution; upstream quotient agreement is independent reference evidence only.",
+  "regressions": [
+    "python/tests/test_reciprocal_function_residues.py",
+    "crates/fsym-calculus/tests/reciprocal_pole_series.rs"
+  ],
+  "policy": "The preview retains the mathematically derived exact coefficient. Direct upstream mismatches remain visible here. No profile, claim status, workstream gate or bead is promoted; this is not a complex-analytic proof certificate."
+}
