@@ -2942,6 +2942,28 @@ impl PyVerifiedResidualSystem {
         self.system.num_residuals()
     }
 
+    /// Scalar fragments for the hybrid occurrence graph, in residual order then
+    /// sparse entry order. Keep the admitted bytecode, including specialized
+    /// derivative instructions. The caller runs every source before its partials.
+    fn _hybrid_programs(&self) -> Vec<PyCompiledFunction> {
+        self.system
+            .residual_programs()
+            .iter()
+            .chain(
+                self.system
+                    .sparse_jacobian()
+                    .entries
+                    .iter()
+                    .map(|entry| &entry.compiled_deriv),
+            )
+            .map(|program| PyCompiledFunction {
+                programs: vec![program.clone()],
+                variable_count: self.system.num_vars(),
+                operation_count: program.ops().len(),
+            })
+            .collect()
+    }
+
     /// Canonical structural nonzeros in residual-row and variable-column order.
     #[getter]
     fn jacobian_pattern(&self) -> Vec<(usize, usize)> {

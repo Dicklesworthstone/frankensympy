@@ -556,3 +556,75 @@ def test_public_exports_point_to_the_explicit_hybrid_api():
     from sympy.utilities import compile_hybrid_residual_system as utility
 
     assert utility is compile_hybrid_residual_system is s.compile_hybrid_residual_system
+
+
+def test_native_rows_reuse_checked_sparse_partials_and_typed_argument_order():
+    x = s.Symbol("hybrid_checked_x", positive=True)
+    y = s.Dummy("hybrid_checked_x")
+    equations = [s.Eq(x*y, 2, evaluate=False), y**2, 7]
+    program = compile_hybrid_residual_system(equations, ((y, x),), callbacks={})
+    assert program.jacobian_row_evidence == ("verified_symbolic",) * 3
+    assert program.jacobian_evidence == "verified_symbolic"
+    assert program.jacobian_pattern == ((0, 0), (0, 1), (1, 0))
+    assert program.evaluate((3, 2)) == ([4, 9, 7], [[2, 3], [6, 0], [0, 0]])
+    sample = program.linearize((3, 2))
+    assert sample.jacobian_row_evidence == program.jacobian_row_evidence
+    assert sample.jacobian_vector_product([1, -1]) == [-1, 6, 0]
+
+
+def test_only_custom_rows_need_derivatives_and_retain_callback_occurrence_order():
+    x, y = s.symbols("hybrid_row_x hybrid_row_y")
+    calls = []
+
+    class Cubic(s.Function):
+        def fdiff(self, argindex=1):
+            raise AssertionError("compiling a row override ran a derivative hook")
+
+    slope = s.Function("hybrid_row_slope")
+    callbacks = {Cubic: lambda v: calls.append("value") or v**3,
+                 slope: lambda v: calls.append("slope") or 3*v**2}
+    residuals = [x*y, Cubic(x, evaluate=False), s.sin(y), x-y]
+    overrides = {1: [slope(x, evaluate=False), 0], 3: [1, -1]}
+    program = compile_hybrid_residual_system(residuals, (x, y), jacobian=overrides,
+                                             callbacks=callbacks)
+    overrides[1][0] = 0
+    residuals[0] = 7
+    assert calls == []
+    assert program.jacobian_evidence == "mixed"
+    expected = ("verified_symbolic", "user_supplied", "verified_symbolic", "user_supplied")
+    assert program.jacobian_row_evidence == expected
+    assert program.jacobian_pattern == ((0, 0), (0, 1), (1, 0), (2, 1), (3, 0), (3, 1))
+    sample = program.linearize(2, 0)
+    assert sample.residuals == (0, 8, 0, 2)
+    assert sample.jacobian_values == (0, 2, 12, 1, 1, -1)
+    assert sample.jacobian_row_evidence == expected and sample.jacobian_evidence == "mixed"
+    assert calls == ["value", "slope"]
+    assert sample.jacobian_transpose_vector_product([1, 1, 1, 1]) == [13, 2]
+    assert calls == ["value", "slope"]
+
+
+def test_automatic_rows_keep_source_domains_and_require_custom_row_overrides():
+    x = s.Symbol("hybrid_automatic_domain")
+    law = s.Function("hybrid_automatic_law")
+    calls = []
+    callbacks = {law: lambda value: calls.append(value) or value}
+    program = compile_hybrid_residual_system(
+        [s.log(x), law(x)], x, jacobian={1: [1]}, callbacks=callbacks)
+    with pytest.raises(ValueError):
+        program.jacobian(-1)
+    with pytest.raises(ValueError, match="row 1"):
+        compile_hybrid_residual_system([x, law(x)], x, callbacks=callbacks)
+    for overrides in ({True: [1]}, {-1: [1]}, {2: [1]}, {1: []}, {1: [[1]]}):
+        with pytest.raises((TypeError, ValueError)):
+            compile_hybrid_residual_system([x, law(x)], x, jacobian=overrides,
+                                           callbacks=callbacks)
+    assert calls == []
+
+
+def test_mixed_jacobian_solves_with_the_native_residual_and_one_callback_override():
+    x, y = s.symbols("hybrid_solve_row_x hybrid_solve_row_y")
+    law = s.Function("hybrid_solve_row_law")
+    program = compile_hybrid_residual_system(
+        [x-y-1, s.Add(law(x), y, -9, evaluate=False)], (x, y),
+        jacobian={1: [3*x**2, 1]}, callbacks={law: lambda value: value**3})
+    assert values(program.solve([1.5, 0.5])) == pytest.approx([2, 1], abs=1e-12)

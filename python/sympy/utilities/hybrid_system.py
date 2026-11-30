@@ -1,8 +1,4 @@
-"""Explicit residual/Jacobian assertions with supervised numerical evaluation.
-
-These programs retain caller-supplied derivatives as approximate numerical
-inputs. They do not create symbolic derivative proofs or root certificates.
-"""
+"""Hybrid residual systems with native symbolic derivatives and explicit callback rows."""
 
 import math
 from dataclasses import dataclass
@@ -107,13 +103,35 @@ def _source_vectors(residuals, jacobian, columns):
         raise ValueError("hybrid residuals must contain 1 through 256 entries")
     if any(_is_sequence(value) for value in values):
         raise TypeError("hybrid residuals must be a scalar or a flat vector")
+    if jacobian is None or type(jacobian) is dict:
+        supplied = {}
+        if jacobian is not None:
+            size = len(jacobian)
+            if size > rows or rows + size * columns > _MAX_OUTPUTS:
+                raise ValueError("hybrid Jacobian overrides exceed the stored output limit")
+            items = tuple(islice(dict.items(jacobian), size + 1))
+            if len(items) != size or len(jacobian) != size:
+                raise ValueError("hybrid Jacobian overrides changed during their snapshot")
+            for index, row in items:
+                if type(index) is not int or not 0 <= index < rows:
+                    raise ValueError("hybrid Jacobian override must use an in-range integer row")
+                if not _is_sequence(row) or len(row) != columns:
+                    raise TypeError("each hybrid Jacobian override requires one entry per variable")
+                frozen = _output_snapshot(row)
+                if len(frozen) != columns or any(_is_sequence(value) for value in frozen):
+                    raise TypeError("hybrid Jacobian override entries must be scalar")
+                supplied[index] = tuple(frozen)
+        automatic = tuple(index for index in range(rows) if index not in supplied)
+        entries = (((r, c), value) for r in sorted(supplied)
+                   for c, value in enumerate(supplied[r]))
+        return values, entries, automatic
     if type(jacobian) is SparseMatrix or type(jacobian) is ImmutableSparseMatrix:
         m, n, entries = _numeric_matrix_snapshot(jacobian, sparse_coordinates=True)
         if (m, n) != (rows, columns):
             raise TypeError("hybrid Jacobian shape must match the residual and variable counts")
         if rows + len(entries) > _MAX_OUTPUTS:
             raise ValueError("hybrid residual/Jacobian exceeds the combined stored output limit")
-        return values, entries
+        return values, entries, ()
     _require_dense_shape(rows, columns)
     captured_jacobian = _output_snapshot(jacobian)
     if not _is_sequence(captured_jacobian) or len(captured_jacobian) != rows:
@@ -123,7 +141,34 @@ def _source_vectors(residuals, jacobian, columns):
     if any(_is_sequence(value) for row in captured_jacobian for value in row):
         raise TypeError("hybrid Jacobian entries must be scalar expressions")
     return values, (((r, c), entry) for r, row in enumerate(captured_jacobian)
-                    for c, entry in enumerate(row))
+                    for c, entry in enumerate(row)), ()
+
+
+def _verified_rows(roots, automatic, axes, derivatives):
+    """Splice the checked source programs and their checked sparse partials together."""
+    sources = []
+    for row in automatic:
+        source = roots[row][3]
+        if source is None:
+            raise ValueError(f"hybrid residual row {row} contains callbacks and requires a Jacobian override")
+        sources.append(source)
+    checked = _native.VerifiedResidualSystem(sources, list(axes))
+    pattern = checked.jacobian_pattern
+    if len(roots) + len(derivatives) + len(pattern) > _MAX_OUTPUTS:
+        raise ValueError("hybrid residual/Jacobian exceeds the combined stored output limit")
+    programs = iter(checked._hybrid_programs())
+    for row in automatic:
+        roots[row] = ("verified_program", next(programs), (), None)
+    for (local_row, column), program in zip(pattern, programs, strict=True):
+        derivatives[automatic[local_row], column] = ("verified_program", program, (), None)
+
+
+def _jacobian_evidence(rows):
+    if all(row == "user_supplied" for row in rows):
+        return "user_supplied"
+    if all(row == "verified_symbolic" for row in rows):
+        return "verified_symbolic"
+    return "mixed"
 
 
 def _require_dense_shape(rows, columns):
@@ -274,12 +319,13 @@ def _reduce_product(rows, columns, pattern, entries, vector, transpose, budget, 
 
 @dataclass(frozen=True, slots=True, eq=False)
 class _HybridLinearization:
-    """One numerical observation of the residual and its user-supplied Jacobian."""
+    """One numerical observation with the derivative provenance of each row."""
 
     point: tuple
     residuals: tuple
     jacobian_pattern: tuple
     jacobian_values: tuple
+    jacobian_row_evidence: tuple
 
     @property
     def evidence(self):
@@ -287,7 +333,7 @@ class _HybridLinearization:
 
     @property
     def jacobian_evidence(self):
-        return "user_supplied"
+        return _jacobian_evidence(self.jacobian_row_evidence)
 
     def _product(self, vector, transpose, budget, session):
         rows, columns = len(self.residuals), len(self.point)
@@ -311,9 +357,10 @@ class _HybridResidualSystem:
 
     __slots__ = (
         "_program", "_residual_program", "_rows", "_columns", "_jacobian_pattern", "_variable_keys",
+        "_row_evidence",
     )
 
-    def __init__(self, program, residual_program, rows, columns, pattern=(), variable_keys=()):
+    def __init__(self, program, residual_program, rows, columns, pattern, variable_keys, row_evidence):
         if hasattr(self, "_program"):
             raise AttributeError("hybrid residual systems are immutable")
         object.__setattr__(self, "_program", program)
@@ -322,6 +369,7 @@ class _HybridResidualSystem:
         object.__setattr__(self, "_columns", columns)
         object.__setattr__(self, "_jacobian_pattern", tuple(pattern))
         object.__setattr__(self, "_variable_keys", tuple(variable_keys))
+        object.__setattr__(self, "_row_evidence", tuple(row_evidence))
 
     def __setattr__(self, name, value):
         raise AttributeError("hybrid residual systems are immutable")
@@ -364,7 +412,12 @@ class _HybridResidualSystem:
 
     @property
     def jacobian_evidence(self):
-        return "user_supplied"
+        return _jacobian_evidence(self.jacobian_row_evidence)
+
+    @property
+    def jacobian_row_evidence(self):
+        """Origin of each complete Jacobian row in the original residual order."""
+        return self._row_evidence
 
     def _dense_jacobian(self, entries, budget, session):
         _system_work(budget, session, self._rows * self._columns + len(entries) + 1)
@@ -417,7 +470,7 @@ class _HybridResidualSystem:
             _system_work(budget, active, self._rows + self._columns + len(self._jacobian_pattern) + 1)
             residuals, entries = self._program._evaluate(inputs, budget, active)
             sample = _HybridLinearization(tuple(inputs), tuple(residuals), self._jacobian_pattern,
-                                          tuple(entries))
+                                          tuple(entries), self.jacobian_row_evidence)
             _session_ready(active)
             _check_evaluation_budget(budget)
             return sample
@@ -603,8 +656,8 @@ class _HybridResidualSystem:
             return result
 
 
-def compile_hybrid_residual_system(residuals, args, *, jacobian, callbacks):
-    """Compile explicit residual and Jacobian expressions with callback slots.
+def compile_hybrid_residual_system(residuals, args, *, jacobian=None, callbacks):
+    """Compile residuals with native symbolic partials or caller-supplied Jacobian rows.
 
     ``residuals`` is a scalar, flat list/tuple, or row/column Matrix. An ``Eq``
     uses its originally captured Python sides, preserving custom class identity.
@@ -613,10 +666,16 @@ def compile_hybrid_residual_system(residuals, args, *, jacobian, callbacks):
     The same rule applies to native-only subtrees of retained sides: use held
     Add/Mul/Pow forms to preserve function operand classes through arithmetic.
     ``args`` uses the ordinary numerical argument layout, including nested lists/tuples.
-    ``jacobian`` is a Matrix or exact list/tuple of rows, with one column per
-    flattened argument. It is required: compilation neither invokes derivative
-    hooks nor checks that these expressions are derivatives of the residuals.
-    A caller may prepare it separately with the existing symbolic APIs.
+    Omit ``jacobian`` to generate and independently check all supported native
+    symbolic partials. For mixed systems pass an exact dict mapping zero-based
+    residual indices to complete derivative rows in flattened variable order.
+    Every row containing a Python callback needs an override. Other rows use
+    the native sparse Jacobian verifier, including its original-domain checks
+    and specialized derivative bytecode. Unsupported native derivations raise.
+    A matrix or exact list/tuple of rows still supplies the entire Jacobian.
+    Compilation never invokes a Python derivative hook or numerical callback.
+    ``jacobian_row_evidence`` records ``verified_symbolic`` or ``user_supplied``
+    for each row. A system using both reports ``jacobian_evidence == "mixed"``.
 
     ``callbacks`` follows ``compile_numeric_hybrid``: an exact dict from exact
     custom Function classes to callables returning finite built-in real values.
@@ -655,9 +714,8 @@ def compile_hybrid_residual_system(residuals, args, *, jacobian, callbacks):
     dense solves require at most 4096 combined dense outputs. Block QR solves
     use the stored pattern and admit at most 4096 entries per connected block. Sparse evaluation
     and products admit larger shapes within the 4096 stored output/action and
-    65536 native instruction caps. Results carry explicit approximate/user
-    provenance. This API exposes no checked native system, derivative proof,
-    interval/root certificate, or portable/pickle artifact.
+    65536 native instruction caps. Evaluated values are finite binary64
+    approximations. The compiled hybrid system retains per-row provenance.
     """
     from ..solvers.numerical import _MAX_SYSTEM_VARIABLES
 
@@ -671,7 +729,7 @@ def compile_hybrid_residual_system(residuals, args, *, jacobian, callbacks):
     variable_keys = tuple(_surface_binding_key(binding) for binding in axis_bindings)
     if len(set(variable_keys)) != columns:
         raise ValueError("hybrid systems have duplicate typed numerical variables")
-    residuals, jacobian = _source_vectors(residuals, jacobian, columns)
+    residuals, jacobian, automatic = _source_vectors(residuals, jacobian, columns)
     rows = len(residuals)
     count = [0]
     roots = [
@@ -679,12 +737,18 @@ def compile_hybrid_residual_system(residuals, args, *, jacobian, callbacks):
         else _snapshot_source(value, bindings, functions, count)
         for value in residuals
     ]
-    pattern = []
+    derivatives = {}
     for coordinate, value in jacobian:
         node = _snapshot_source(value, bindings, functions, count)
         if not _canonical_zero(value, node):
-            pattern.append(coordinate)
-            roots.append(node)
+            derivatives[coordinate] = node
+    if automatic:
+        _verified_rows(roots, automatic, axis_bindings, derivatives)
+    pattern = sorted(derivatives)
+    roots.extend(derivatives[coordinate] for coordinate in pattern)
+    automatic_set = frozenset(automatic)
+    row_evidence = tuple("verified_symbolic" if row in automatic_set else "user_supplied"
+                         for row in range(rows))
     residual_shape = (list, tuple(range(rows)))
     shape = (tuple, (residual_shape, (list, tuple(range(rows, len(roots))))))
     actions, outputs, slots, operations = _compile_graph(roots, variables, bindings=axis_bindings)
@@ -701,5 +765,5 @@ def compile_hybrid_residual_system(residuals, args, *, jacobian, callbacks):
         slots[:callback_count], residual_operations,
     )
     return _HybridResidualSystem(
-        program, residual_program, rows, columns, pattern, variable_keys,
+        program, residual_program, rows, columns, pattern, variable_keys, row_evidence,
     )

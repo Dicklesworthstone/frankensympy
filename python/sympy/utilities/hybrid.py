@@ -264,13 +264,15 @@ def _compile_graph(roots, variables, *, bindings=None):
                 if bindings is None else tuple(bindings))
     operations = 0
 
-    def native(source, coordinates):
+    def admit(program):
         nonlocal operations
-        program = _native.CompiledFunction([source], coordinates)
         operations += program.operation_count
         if operations > _MAX_NODES:
             raise ValueError("hybrid program exceeds the total native operation limit")
         return program
+
+    def native(source, coordinates):
+        return admit(_native.CompiledFunction([source], coordinates))
 
     def append(action):
         if len(actions) >= _MAX_GRAPH_ACTIONS:
@@ -334,7 +336,9 @@ def _compile_graph(roots, variables, *, bindings=None):
             return emit_condition(payload, children, closed)
         if kind == "piecewise":
             return emit_piecewise(children)
-        if closed is not None:
+        if kind == "verified_program":
+            action = ("native_input", admit(payload), ())
+        elif closed is not None:
             action = ("native_input", native(closed, bindings), ())
         elif kind == "callback":
             arguments = tuple(emit(child) for child in children)
