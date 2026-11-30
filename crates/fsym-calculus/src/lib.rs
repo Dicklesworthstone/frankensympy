@@ -1821,8 +1821,13 @@ fn continuous_shape(expr: &Expr, var: &Symbol, to: &Expr) -> bool {
             !matches!(
                 name.as_str(),
                 "floor" | "ceiling" | "sign" | "frac" | "Heaviside" | "Piecewise" | "Mod"
-            ) && (!matches!(name.as_str(), "log" | "ln" | "sqrt")
-                || (args.len() == 1 && branch_is_continuous(&args[0])))
+            ) && (!matches!(
+                name.as_str(),
+                "tan" | "cot" | "sec" | "csc" | "tanh" | "coth" | "sech" | "csch"
+            ) || args.len() != 1
+                || series::meromorphic_pole_at(name, &args[0], var, to).is_ok_and(|pole| !pole))
+                && (!matches!(name.as_str(), "log" | "ln" | "sqrt")
+                    || (args.len() == 1 && branch_is_continuous(&args[0])))
                 && (!matches!(
                     name.as_str(),
                     "asin" | "acos" | "atan" | "acot" | "asinh" | "acosh" | "atanh" | "acoth"

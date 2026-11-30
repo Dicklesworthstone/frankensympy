@@ -16,7 +16,8 @@
 //! Supported: `+`, `*`, powers with `t`-free exponents (integer, rational
 //! or symbolic when the base has valuation 0), `exp`, `log`, `Abs`, the
 //! circular/hyperbolic families and their inverses at finite points via
-//! exact Taylor coefficients, real one-sided square-root branch points of
+//! exact Taylor coefficients, Laurent expansions at finite poles of reciprocal
+//! circular/hyperbolic functions, real one-sided square-root branch points of
 //! `asin`/`acos` at +/-1 and `acosh` at +1, and `atan`/`acot` at infinite arguments.
 //! Anything else is refused with a typed error rather than approximated.
 
@@ -651,6 +652,121 @@ fn split_log_linear(a0: &Expr, lt: &Symbol) -> Option<(BigRational, Expr)> {
     number(&alpha).map(|a| (a, beta))
 }
 
+fn meromorphic_parts(name: &str) -> Option<(Option<&'static str>, &'static str)> {
+    Some(match name {
+        "tan" => (Some("sin"), "cos"),
+        "cot" => (Some("cos"), "sin"),
+        "sec" => (None, "cos"),
+        "csc" => (None, "sin"),
+        "tanh" => (Some("sinh"), "cosh"),
+        "coth" => (Some("cosh"), "sinh"),
+        "sech" => (None, "cosh"),
+        "csch" => (None, "sinh"),
+        _ => return None,
+    })
+}
+
+/// A bounded zero test used only to classify a possible meromorphic pole.
+/// Normalization may cancel partial children, so this never authorizes a
+/// quotient without validating its complete original argument. False includes
+/// an unknown center; it is not a nonzero or continuity certificate. The limit
+/// caller also uses this to avoid substituting an unevaluated tan(pi/2).
+fn meromorphic_center_is_pole(name: &str, center: &Expr) -> SResult<bool> {
+    let Some((_, denominator)) = meromorphic_parts(name) else {
+        return Ok(false);
+    };
+    branch::preflight(center)?;
+    let mut meter = fsym_budget::Budget::new(fsym_budget::BudgetLimits::uniform(65_536, 0));
+    let center =
+        fsym_simplify::simplify_with(center, &mut meter).map_err(|_| SeriesError::Precision)?;
+    let center =
+        fsym_simplify::expand_with(&center, &mut meter).map_err(|_| SeriesError::Precision)?;
+    let center =
+        fsym_simplify::simplify_with(&center, &mut meter).map_err(|_| SeriesError::Precision)?;
+    if has_undefined(&center) {
+        return Err(SeriesError::Unsupported(
+            "undefined meromorphic function center".into(),
+        ));
+    }
+    let denominator = func(denominator, center);
+    fsym_simplify::simplify_with(&denominator, &mut meter)
+        .map(|value| value.is_zero())
+        .map_err(|_| SeriesError::Precision)
+}
+
+/// Bound the complete substituted center before allocating or normalizing it.
+pub(crate) fn meromorphic_pole_at(
+    name: &str,
+    argument: &Expr,
+    variable: &Symbol,
+    point: &Expr,
+) -> SResult<bool> {
+    let center = modulus::checked_substitute_source(argument, variable, point)?;
+    meromorphic_center_is_pole(name, &center)
+}
+
+/// Expand a meromorphic quotient at an actual denominator zero. At regular
+/// centers the original analytic lane keeps its established function forms.
+/// Raw constructors preserve every original argument until domain admission;
+/// the reciprocal lane proves its leading denominator coefficient nonzero
+/// and raises operand precision to account for the pole order.
+fn meromorphic_pole(
+    name: &str,
+    arg: &Expr,
+    argument: &Series,
+    target: &BigRational,
+    ctx: &mut Ctx,
+) -> SResult<Option<Series>> {
+    let Some((numerator, denominator)) = meromorphic_parts(name) else {
+        return Ok(None);
+    };
+    branch::preflight(arg)?;
+    let center = argument
+        .terms
+        .get(&BigRational::zero())
+        .cloned()
+        .unwrap_or_else(|| Expr::from_i64(0));
+    if !meromorphic_center_is_pole(name, &center)? {
+        return Ok(None);
+    }
+
+    // A known pole does not justify erasing an undefined child of the source
+    // argument: cot(t + 0/a) still needs a != 0. The local coordinate tends
+    // to zero from above; no additional fact is assigned to a user parameter.
+    // This bounded source check also refuses an identically undefined nested
+    // function, even when a held zero product hides it beyond the chosen order.
+    fsym_core::assume::with_symbol_facts(
+        HashMap::from([(
+            ctx.t.clone(),
+            fsym_core::assume::Facts::from_names(&["positive"]),
+        )]),
+        || {
+            let mut checks = 0;
+            modulus::validate_source(arg, ctx.t, &mut checks)
+        },
+    )?;
+
+    // Only the admitted source may now shed a held zero product such as
+    // 0/a. The argument used for expansion remains exactly equal on the
+    // original domain established above; no premise is inferred from it.
+    let mut meter = fsym_budget::Budget::new(fsym_budget::BudgetLimits::uniform(65_536, 0));
+    let arg = fsym_simplify::expand_with(arg, &mut meter).map_err(|_| SeriesError::Precision)?;
+    let arg = fsym_simplify::simplify_with(&arg, &mut meter).map_err(|_| SeriesError::Precision)?;
+    let divisor = Expr::Function(denominator.into(), vec![arg.clone()]);
+    let reciprocal = Expr::Pow(
+        std::sync::Arc::new(divisor),
+        std::sync::Arc::new(Expr::from_i64(-1)),
+    );
+    let quotient = match numerator {
+        Some(numerator) => Expr::Mul(vec![
+            Expr::Function(numerator.into(), vec![arg.clone()]),
+            reciprocal,
+        ]),
+        None => reciprocal,
+    };
+    expand_at(&quotient, target, ctx).map(Some)
+}
+
 fn expand_function(name: &str, arg: &Expr, target: &BigRational, ctx: &mut Ctx) -> SResult<Series> {
     match name {
         "exp" => {
@@ -781,6 +897,9 @@ fn expand_function(name: &str, arg: &Expr, target: &BigRational, ctx: &mut Ctx) 
             let a = expand_at(arg, target, ctx)?;
             if a.valuation().is_some_and(|v| v.is_negative()) {
                 return Err(SeriesError::Essential(format!("{name}({arg})")));
+            }
+            if let Some(expanded) = meromorphic_pole(name, arg, &a, target, ctx)? {
+                return Ok(expanded);
             }
             if matches!(name, "asin" | "acos" | "acosh")
                 && let Some(center) = a.terms.get(&BigRational::zero())
