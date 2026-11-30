@@ -2376,6 +2376,14 @@ impl PySparseMatrix {
             .map_err(matrix_err)
     }
 
+    /// Checked polynomial determinant of a sparse upper or lower Hessenberg matrix.
+    pub fn hessenberg_polynomial_det(&self) -> PyResult<Option<PyExpr>> {
+        self.inner
+            .hessenberg_polynomial_det()
+            .map(|value| value.map(PyExpr::from_expr))
+            .map_err(matrix_err)
+    }
+
     /// Borrowed sparse admission before any dense inertia storage.
     pub fn validate_rational_inertia_source(&self) -> PyResult<()> {
         self.inner

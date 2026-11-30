@@ -1,4 +1,4 @@
-"""Division-free determinants of polynomial tridiagonal systems."""
+"""Division-free determinants of tridiagonal and Hessenberg polynomial matrices."""
 
 from math import comb
 
@@ -56,3 +56,24 @@ def test_rejects_a_hidden_symbolic_denominator_even_in_a_zero_row_product(cls):
     entries[8][8] = hidden_pole
     with pytest.raises(ValueError, match="determinant|resource"):
         cls(entries).det()
+
+
+@pytest.mark.parametrize("cls", [Matrix, ImmutableMatrix, SparseMatrix, ImmutableSparseMatrix])
+@pytest.mark.parametrize("transpose", [False, True])
+def test_hessenberg_companion_det_and_characteristic_polynomial(cls, transpose):
+    n = 33
+    t = Symbol("t")
+    # The constant and quadratic coefficients require cofactors crossing
+    # many subdiagonal entries. All proper leading principal minors vanish at t=0.
+    edges = {(i + 1, i): 1 for i in range(n - 1)}
+    edges[0, n - 1] = -2
+    edges[2, n - 1] = Rational(3, 2)
+    if transpose:
+        edges = {(c, r): v for (r, c), v in edges.items()}
+    if cls in (SparseMatrix, ImmutableSparseMatrix):
+        matrix = cls(n, n, edges)
+    else:
+        matrix = cls(n, n, lambda i, j: edges.get((i, j), 0))
+    assert matrix.charpoly(t).all_coeffs() == [1] + [0] * (n - 3) + [-Rational(3, 2), 0, 2]
+    shifted = cls(n, n, lambda i, j: (t if i == j else 0) - edges.get((i, j), 0))
+    assert shifted.det() == t**n - Rational(3, 2)*t**2 + 2

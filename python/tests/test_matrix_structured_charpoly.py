@@ -99,6 +99,7 @@ def test_unsupported_irreducible_block_and_oversize_matrix_are_bounded():
         pytest.skip("native resource limits")
     n = 34
     edges = {(i, (i+1) % n): 1 for i in range(n)}
+    edges[0, 3] = 2  # Far entries on both sides exclude either Hessenberg orientation.
     with pytest.raises(NotImplementedError, match="irreducible"):
         SparseMatrix(n, n, edges).charpoly()
     with pytest.raises(ValueError, match="dimension"):

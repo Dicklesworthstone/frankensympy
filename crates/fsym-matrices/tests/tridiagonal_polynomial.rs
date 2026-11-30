@@ -3,6 +3,93 @@ use fsym_matrices::{MatrixError, SparseMatrix};
 use fsym_polys::UnivariatePoly as Poly;
 
 #[test]
+fn hessenberg_minors_check_distant_cofactors_in_both_orientations() {
+    let var = Symbol::new("x");
+    let x = Expr::Sym(var.clone());
+    let q = Expr::from_i64;
+    for (link, coefficients) in [(x.clone(), [-30, 37, 5, 2, 2]), (q(0), [-30, 19, 9, 0, 2])] {
+        let entries = [
+            [x.clone(), q(1), q(2), q(3)],
+            [q(2), x.clone() + q(1), q(-1), q(4)],
+            [q(0), link, x.clone() - q(1), q(5)],
+            [q(0), q(0), q(-3), q(2) * x.clone()],
+        ];
+        for transpose in [false, true] {
+            let mut cells = std::collections::BTreeMap::new();
+            for (r, row) in entries.iter().enumerate() {
+                for (c, entry) in row.iter().enumerate() {
+                    if !entry.is_zero() {
+                        cells.insert(if transpose { (c, r) } else { (r, c) }, entry.clone());
+                    }
+                }
+            }
+            let matrix = SparseMatrix::new(4, 4, cells).unwrap();
+            let poly = |a: [i64; 5]| {
+                Poly::new(
+                    var.clone(),
+                    a.map(|v| BigRational::from_integer(v.into())).into(),
+                )
+            };
+            let expected = poly(coefficients);
+            let det = matrix.det().unwrap();
+            assert_eq!(Poly::from_expr(&det, &var).unwrap(), expected);
+            assert_eq!(matrix.tridiagonal_polynomial_det().unwrap(), None);
+            matrix
+                .verify_hessenberg_polynomial_determinant(&expected)
+                .unwrap();
+            let mut wrong = coefficients;
+            // x(x+2)(x+1)(x-1) vanishes at the first four checker points.
+            for (c, delta) in wrong.iter_mut().zip([0, -2, -1, 2, 1]) {
+                *c += delta;
+            }
+            assert!(matches!(
+                matrix.verify_hessenberg_polynomial_determinant(&poly(wrong)),
+                Err(MatrixError::InvalidCertificate(_))
+            ));
+        }
+    }
+}
+
+#[test]
+fn hessenberg_source_admission_checks_off_band_and_symbolic_poles() {
+    let x = Expr::symbol("x");
+    let mut cells = std::collections::BTreeMap::from([
+        ((0, 0), x.clone()),
+        ((0, 4), Expr::from_i64(1)),
+        ((4, 0), Expr::from_i64(2)),
+    ]);
+    let matrix = SparseMatrix::new(5, 5, cells.clone()).unwrap();
+    assert_eq!(matrix.hessenberg_polynomial_det().unwrap(), None);
+    cells.remove(&(4, 0));
+    cells.insert((2, 3), Expr::Pow(x.into(), Expr::from_i64(-1).into()));
+    let matrix = SparseMatrix::new(5, 5, cells).unwrap();
+    assert_eq!(matrix.hessenberg_polynomial_det().unwrap(), None);
+}
+
+#[test]
+fn companion_characteristic_polynomial_crosses_the_dense_limit() {
+    let x = Symbol::new("x");
+    let n = 33;
+    let mut cells = std::collections::BTreeMap::new();
+    for i in 0..n {
+        cells.insert((i, i), Expr::Sym(x.clone()));
+        if i > 0 {
+            cells.insert((i, i - 1), Expr::from_i64(-1));
+        }
+    }
+    cells.insert((0, n - 1), Expr::from_i64(2));
+    cells.insert((2, n - 1), Expr::from_i64(-3));
+    let mat = SparseMatrix::new(n, n, cells).unwrap();
+    let expected = Expr::Sym(x.clone()).pow(Expr::from_i64(33))
+        - Expr::from_i64(3) * Expr::Sym(x.clone()).pow(Expr::from_i64(2))
+        + Expr::from_i64(2);
+    assert_eq!(
+        Poly::from_expr(&mat.det().unwrap(), &x).unwrap(),
+        Poly::from_expr(&expected, &x).unwrap()
+    );
+}
+
+#[test]
 fn independently_rejects_a_wrong_candidate_even_if_first_points_agree() {
     // det [[x,1],[2,x]] = x^2 - 2. A planted error x(x+1) vanishes
     // at the first two verifier points, and only the final point detects it.

@@ -1141,7 +1141,7 @@ class SparseMatrix(MatrixBase):
         if self._native.is_exact_rational:
             return _wrap(self._native.det())
         if self.rows > 8 and self.rows == self.cols:
-            value = self._native.tridiagonal_polynomial_det()
+            value = self._native.hessenberg_polynomial_det()
             if value is not None:
                 return _wrap(value)
         return self.to_dense().det(method=method)

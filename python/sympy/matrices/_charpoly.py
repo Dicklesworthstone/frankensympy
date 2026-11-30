@@ -68,7 +68,7 @@ def _components(n, entries):
     return blocks
 
 
-def _tridiagonal(n, entries, gen):
+def _hessenberg(n, entries, gen):
     # The determinant checker specializes xI-A at degree + 1 distinct points
     # and checks every rational result against the original band by sparse LU.
     _charge_nested_if_active(1 + n * (n + len(entries)))
@@ -76,9 +76,9 @@ def _tridiagonal(n, entries, gen):
     var = _native_expr(gen)
     for i in range(n):
         shifted[i, i] = var + shifted[i, i] if (i, i) in shifted else var
-    polynomial = sparse._NativeSparseMatrix(n, n, shifted).tridiagonal_polynomial_det()
+    polynomial = sparse._NativeSparseMatrix(n, n, shifted).hessenberg_polynomial_det()
     if polynomial is None:
-        raise RuntimeError("rational tridiagonal characteristic polynomial was not admitted")
+        raise RuntimeError("rational Hessenberg characteristic polynomial was not admitted")
     return _wrap(polynomial)
 
 
@@ -93,11 +93,13 @@ def _block_factor(n, entries, gen):
     if n == 1:
         diagonal = entries.get((0, 0))
         return gen if diagonal is None else _wrap(_native_expr(gen) - diagonal)
-    if n <= 64 and all(abs(row - col) <= 1 for row, col in entries):
-        return _tridiagonal(n, entries, gen)
+    if n <= 64 and (all(abs(row - col) <= 1 for row, col in entries)
+                    or n > 32 and (all(row <= col + 1 for row, col in entries)
+                                   or all(col <= row + 1 for row, col in entries))):
+        return _hessenberg(n, entries, gen)
     if n > 32:
         raise NotImplementedError(
-            "irreducible characteristic-polynomial block exceeds the checked dense or tridiagonal limits")
+            "irreducible characteristic-polynomial block exceeds the checked dense or Hessenberg limits")
     _charge_nested_if_active(1 + n**4)
     block = sparse._NativeSparseMatrix(n, n, entries).to_dense()
     return _expression(block.checked_char_poly(), gen)

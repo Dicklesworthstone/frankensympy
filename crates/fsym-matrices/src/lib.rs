@@ -920,7 +920,8 @@ impl Matrix {
     /// Exact integer/rational matrices use row-denominator clearing followed
     /// by fraction-free Bareiss elimination. Closed Gaussian-rational sources
     /// use independently checked LU through dimension32 with cumulative work
-    /// limits. Larger tridiagonal matrices over Q[x] use a checked continuant.
+    /// limits. Larger Hessenberg matrices over Q[x] use independently checked
+    /// division-free principal minors, with a continuant for tridiagonal inputs.
     /// Other symbolic matrices retain bounded Laplace expansion, which makes
     /// no unproved symbolic pivot decision.
     pub fn det(&self) -> Result<Expr, MatrixError> {
@@ -942,7 +943,7 @@ impl Matrix {
             return self.metered_gaussian_det(&mut fsym_budget::Unbounded);
         }
         if self.rows > MAX_DETERMINANT_DIMENSION {
-            if let Some(det) = self.tridiagonal_polynomial_det()? {
+            if let Some(det) = self.hessenberg_polynomial_det()? {
                 return Ok(det);
             }
             return Err(MatrixError::ResourceLimit(format!(
@@ -3709,6 +3710,8 @@ mod tests {
         symbolic_large.data[0] = Expr::symbol("x");
         assert_eq!(symbolic_large.det().unwrap(), Expr::symbol("x"));
         symbolic_large.data[8] = Expr::symbol("x");
+        assert_eq!(symbolic_large.det().unwrap(), Expr::symbol("x"));
+        symbolic_large.data[72] = Expr::symbol("x");
         assert!(matches!(
             symbolic_large.det(),
             Err(MatrixError::ResourceLimit(_))

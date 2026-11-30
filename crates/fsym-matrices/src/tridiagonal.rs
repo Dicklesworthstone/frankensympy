@@ -1,4 +1,4 @@
-//! Division-free tridiagonal determinants over Q[x]. The verifier evaluates
+//! Division-free Hessenberg determinants over Q[x]. The verifier evaluates
 //! the original entries and checks pivoted rational LU at enough distinct
 //! points to prove the entire polynomial identity, including a zero result.
 
@@ -34,7 +34,7 @@ fn storage(meter: &mut impl BudgetMeter, bytes: usize) -> Result<(), MatrixError
 }
 
 fn limit() -> MatrixError {
-    MatrixError::ResourceLimit("tridiagonal polynomial determinant source or work bound".into())
+    MatrixError::ResourceLimit("polynomial determinant source or work bound".into())
 }
 
 fn poly_error(error: fsym_polys::PolyError) -> MatrixError {
@@ -191,12 +191,21 @@ struct Band<'a> {
     symbol: &'a Symbol,
     degree_bound: usize,
     entries: Vec<(usize, usize, &'a Expr, Poly)>,
+    upper: bool,
+    lower: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Structure {
+    Tridiagonal,
+    Hessenberg,
 }
 
 impl<'a> Band<'a> {
     fn read(
         n: usize,
         entries: impl Iterator<Item = (usize, usize, &'a Expr)>,
+        structure: Structure,
         meter: &mut impl BudgetMeter,
     ) -> Result<Option<Self>, MatrixError> {
         if n > MAX_AXIS {
@@ -210,12 +219,19 @@ impl<'a> Band<'a> {
         let mut row_degrees = vec![0; n];
         let mut height = 0;
         let mut originals = Vec::new();
+        let (mut upper, mut lower) = (true, true);
         for (r, c, entry) in entries {
             steps(meter, 1)?;
             if entry.is_zero() {
                 continue;
             }
-            if r.abs_diff(c) > 1 {
+            upper &= r <= c + 1;
+            lower &= c <= r + 1;
+            let admitted = match structure {
+                Structure::Tridiagonal => upper && lower,
+                Structure::Hessenberg => upper || lower,
+            };
+            if !admitted {
                 return Ok(None);
             }
             let prior_nodes = source.nodes;
@@ -257,6 +273,8 @@ impl<'a> Band<'a> {
             symbol,
             degree_bound,
             entries,
+            upper,
+            lower,
         }))
     }
 
@@ -283,6 +301,77 @@ impl<'a> Band<'a> {
         Ok(current)
     }
 
+    // Expand the final column of each leading principal minor D[k+1].
+    // Removing row i and column k leaves D[i] times the subdiagonal
+    // product over i..k. The cofactor sign is (-1)^(k-i). This works
+    // across zero pivots and singular leading principal blocks.
+    fn principal_minors(&self, meter: &mut impl BudgetMeter) -> Result<Poly, MatrixError> {
+        if self.upper && self.lower {
+            return self.continuant(meter);
+        }
+        storage(meter, self.n * 160 + self.entries.len() * 48)?;
+        let mut columns = vec![Vec::new(); self.n];
+        let mut subdiagonal = vec![None; self.n];
+        for (row, col, _, p) in &self.entries {
+            steps(meter, 1)?;
+            // The lower Hessenberg case uses the transpose for generation.
+            // Specialization checks always use the original coordinates.
+            let (i, j) = if self.upper {
+                (*row, *col)
+            } else {
+                (*col, *row)
+            };
+            if i > j {
+                subdiagonal[j] = Some(p);
+            } else {
+                columns[j].push((i, p));
+            }
+        }
+        let one = Poly::one(self.symbol.clone());
+        let mut minors = Vec::with_capacity(self.n + 1);
+        minors.push(one.clone());
+        for (j, column) in columns.iter_mut().enumerate() {
+            steps(
+                meter,
+                1 + column.len() * (1 + column.len()).ilog2() as usize,
+            )?;
+            column.sort_unstable_by_key(|&(i, _)| i);
+            let mut last = j;
+            let mut product = one.clone();
+            let mut minor = Poly::zero(self.symbol.clone());
+            'cofactors: for &(i, entry) in column.iter().rev() {
+                while last > i {
+                    last -= 1;
+                    // A missing or zero link also eliminates all earlier cofactors.
+                    let Some(link) = subdiagonal[last] else {
+                        break 'cofactors;
+                    };
+                    if link.is_zero() {
+                        break 'cofactors;
+                    }
+                    product = multiply(&product, link, meter)?;
+                }
+                let coefficient = multiply(entry, &product, meter)?;
+                let term = multiply(&coefficient, &minors[i], meter)?;
+                let length = term.coeffs.len().max(minor.coeffs.len());
+                steps(meter, length)?;
+                storage(meter, length * std::mem::size_of::<BigRational>())?;
+                minor = if (j - i).is_multiple_of(2) {
+                    minor.add(&term)
+                } else {
+                    minor.sub(&term)
+                }
+                .map_err(poly_error)?;
+            }
+            minors.push(minor);
+        }
+        minors
+            .pop()
+            .ok_or(MatrixError::ArithmeticInvariantViolation(
+                "missing constant minor",
+            ))
+    }
+
     fn verify(&self, candidate: &Poly, meter: &mut impl BudgetMeter) -> Result<(), MatrixError> {
         steps(meter, self.degree_bound + 1)?;
         if candidate.coeffs.len() > self.degree_bound + 1
@@ -293,7 +382,7 @@ impl<'a> Band<'a> {
             })
         {
             return Err(MatrixError::InvalidCertificate(
-                "tridiagonal determinant generator or degree".into(),
+                "polynomial determinant generator or degree".into(),
             ));
         }
         for i in 0..=self.degree_bound {
@@ -310,7 +399,7 @@ impl<'a> Band<'a> {
             let reference = matrix.metered_rational_det(meter)?;
             if numeric_value(&reference).as_ref() != Some(&candidate.eval(&point)) {
                 return Err(MatrixError::InvalidCertificate(
-                    "tridiagonal determinant specialization".into(),
+                    "polynomial determinant specialization".into(),
                 ));
             }
         }
@@ -321,14 +410,15 @@ impl<'a> Band<'a> {
 fn checked<'a>(
     n: usize,
     entries: impl Iterator<Item = (usize, usize, &'a Expr)>,
+    structure: Structure,
     caller: &mut impl BudgetMeter,
 ) -> Result<Option<Expr>, MatrixError> {
     let mut meter = Work::with_step_limit(caller, MAX_WORK);
     steps(&mut meter, 1)?;
-    let Some(band) = Band::read(n, entries, &mut meter)? else {
+    let Some(band) = Band::read(n, entries, structure, &mut meter)? else {
         return Ok(None);
     };
-    let candidate = band.continuant(&mut meter)?;
+    let candidate = band.principal_minors(&mut meter)?;
     band.verify(&candidate, &mut meter)?;
     storage(&mut meter, candidate.coeffs.len() * 128)?;
     let mut output = candidate.to_expr();
@@ -343,11 +433,12 @@ fn checked<'a>(
 }
 
 impl Matrix {
-    pub(crate) fn tridiagonal_polynomial_det(&self) -> Result<Option<Expr>, MatrixError> {
+    pub(crate) fn hessenberg_polynomial_det(&self) -> Result<Option<Expr>, MatrixError> {
         let n = self.rows;
         checked(
             n,
             self.data.iter().enumerate().map(|(i, e)| (i / n, i % n, e)),
+            Structure::Hessenberg,
             &mut Unbounded,
         )
     }
@@ -358,11 +449,24 @@ impl SparseMatrix {
     /// Unsupported structure or scalar syntax returns None. Resource failures
     /// are terminal. Only stored coordinates are inspected or materialized.
     pub fn tridiagonal_polynomial_det(&self) -> Result<Option<Expr>, MatrixError> {
-        self.metered_tridiagonal_polynomial_det(&mut Unbounded)
+        self.polynomial_det(Structure::Tridiagonal, &mut Unbounded)
     }
 
-    pub(crate) fn metered_tridiagonal_polynomial_det(
+    /// Checked polynomial determinant for either upper or lower Hessenberg structure.
+    pub fn hessenberg_polynomial_det(&self) -> Result<Option<Expr>, MatrixError> {
+        self.metered_hessenberg_polynomial_det(&mut Unbounded)
+    }
+
+    pub(crate) fn metered_hessenberg_polynomial_det(
         &self,
+        meter: &mut impl BudgetMeter,
+    ) -> Result<Option<Expr>, MatrixError> {
+        self.polynomial_det(Structure::Hessenberg, meter)
+    }
+
+    fn polynomial_det(
+        &self,
+        structure: Structure,
         meter: &mut impl BudgetMeter,
     ) -> Result<Option<Expr>, MatrixError> {
         meter.checkpoint().map_err(crate::determinant_meter_error)?;
@@ -372,6 +476,7 @@ impl SparseMatrix {
         checked(
             self.rows(),
             self.entries().iter().map(|(&(r, c), e)| (r, c, e)),
+            structure,
             meter,
         )
     }
@@ -382,6 +487,23 @@ impl SparseMatrix {
         &self,
         candidate: &Poly,
     ) -> Result<(), MatrixError> {
+        self.verify_polynomial_det(candidate, Structure::Tridiagonal)
+    }
+
+    /// Check the claimed polynomial against the original Hessenberg source at
+    /// more distinct rational points than its determinant's degree bound.
+    pub fn verify_hessenberg_polynomial_determinant(
+        &self,
+        candidate: &Poly,
+    ) -> Result<(), MatrixError> {
+        self.verify_polynomial_det(candidate, Structure::Hessenberg)
+    }
+
+    fn verify_polynomial_det(
+        &self,
+        candidate: &Poly,
+        structure: Structure,
+    ) -> Result<(), MatrixError> {
         if self.rows() != self.cols() {
             return Err(MatrixError::NotSquare(self.rows(), self.cols()));
         }
@@ -390,11 +512,12 @@ impl SparseMatrix {
         let band = Band::read(
             self.rows(),
             self.entries().iter().map(|(&(r, c), e)| (r, c, e)),
+            structure,
             &mut meter,
         )?
         .ok_or_else(|| {
             MatrixError::InvalidCertificate(
-                "expected a univariate polynomial tridiagonal source".into(),
+                "expected the requested univariate polynomial matrix structure".into(),
             )
         })?;
         band.verify(candidate, &mut meter)
