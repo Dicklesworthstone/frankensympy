@@ -34,6 +34,7 @@ pub mod finite_field_source;
 pub mod finite_field_syzygy;
 pub mod gcd;
 pub mod groebner;
+pub mod hilbert;
 pub mod ideal;
 pub mod ideal_inverse;
 pub mod ideal_quotient;
