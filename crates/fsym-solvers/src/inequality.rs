@@ -14,10 +14,10 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
-use fsym_core::{BigInt, BigRational, Constant, Expr, Symbol};
+use fsym_core::{BigInt, Constant, Expr, Symbol};
 use fsym_sets::SymSet;
 use fsym_sets::realline::{self, Piece, real_order};
-use num_traits::{One, Signed, Zero};
+use num_traits::{Signed, Zero};
 
 use crate::SolverError;
 use crate::univariate::solve_univariate;
@@ -222,39 +222,23 @@ fn sign_at(
     }
 }
 
-fn floor_q(q: &BigRational) -> BigRational {
-    let t = BigRational::from_integer(q.to_integer());
-    if &t > q { t - BigRational::one() } else { t }
+fn sample_between(a: &Expr, b: &Expr) -> Result<Expr, SolverError> {
+    realline::rational_between(a, b)
+        .map(fsym_core::elementary::rational_expr)
+        .ok_or_else(|| refuse("cannot certify a rational sample between the critical points"))
 }
 
-/// A rational strictly between two certified-ordered endpoints.
-fn sample_between(a: &Expr, b: &Expr) -> Result<Expr, SolverError> {
-    let ninf = matches!(a, Expr::Const(Constant::NegativeInfinity));
-    let pinf = matches!(b, Expr::Const(Constant::Infinity));
-    let ball = |e: &Expr| {
-        e.evalf_ball(30)
-            .map_err(|_| refuse("cannot enclose a critical point"))
-    };
-    let q = match (ninf, pinf) {
-        (true, true) => BigRational::zero(),
-        (true, false) => floor_q(&ball(b)?.lower()) - BigRational::one(),
-        (false, true) => floor_q(&ball(a)?.upper()) + BigRational::one() + BigRational::one(),
-        (false, false) => {
-            let lo = ball(a)?.upper();
-            let hi = ball(b)?.lower();
-            if lo >= hi {
-                return Err(refuse("critical points too close to separate"));
-            }
-            // Prefer an integer in the gap, else the midpoint.
-            let k = floor_q(&lo) + BigRational::one();
-            if k < hi {
-                k
-            } else {
-                (lo + hi) / BigRational::from_integer(BigInt::from(2))
-            }
-        }
-    };
-    Ok(fsym_core::elementary::rational_expr(q))
+/// An undecided comparison cannot discard a boundary from a sign chart.
+/// A certified outside endpoint suffices even when the other side is undecided.
+fn inside_open_region(root: &Expr, lo: &Expr, hi: &Expr) -> Result<bool, SolverError> {
+    match (real_order(root, lo), real_order(root, hi)) {
+        (Some(Ordering::Greater), Some(Ordering::Less)) => Ok(true),
+        (Some(Ordering::Less | Ordering::Equal), _)
+        | (_, Some(Ordering::Greater | Ordering::Equal)) => Ok(false),
+        _ => Err(refuse(
+            "cannot certify a root's position in its sign region",
+        )),
+    }
 }
 
 /// Solution set of `f(x) op 0` over the reals.
@@ -306,9 +290,7 @@ pub fn solve_univariate_inequality(
         }
         let fr = fsym_simplify::simplify(&fr);
         for r in real_zeros(&fr, x)? {
-            let inside = real_order(&r, a) == Some(Ordering::Greater)
-                && real_order(&r, b) == Some(Ordering::Less);
-            if inside {
+            if inside_open_region(&r, a, b)? {
                 points.push(r);
             }
         }
@@ -409,6 +391,63 @@ mod tests {
         assert_eq!(solve("Abs(x) - 3", IneqOp::Lt), "Interval(-3, 3)");
         assert_eq!(solve("x**(1/2) - 2", IneqOp::Lt), "Interval[0, 4)");
         assert_eq!(solve("log(x)", IneqOp::Gt), "Interval(1, oo)");
+    }
+
+    fn near_pi(places: usize) -> Expr {
+        let denominator = format!("1{}", "0".repeat(places))
+            .parse::<BigInt>()
+            .unwrap();
+        Expr::Add(vec![
+            Expr::Const(Constant::Pi),
+            Expr::Rational(fsym_core::BigRational::new(1.into(), denominator)),
+        ])
+    }
+
+    #[test]
+    fn sample_separates_close_irrational_endpoints_after_refinement() {
+        let a = Expr::Const(Constant::Pi);
+        let b = near_pi(50);
+        assert!(a.evalf_ball(30).unwrap().upper() >= b.evalf_ball(30).unwrap().lower());
+        assert_eq!(real_order(&a, &b), Some(Ordering::Less));
+        let sample = sample_between(&a, &b).unwrap();
+        assert!(matches!(sample, Expr::Integer(_) | Expr::Rational(_)));
+        assert_eq!(real_order(&a, &sample), Some(Ordering::Less));
+        assert_eq!(real_order(&sample, &b), Some(Ordering::Less));
+    }
+
+    #[test]
+    fn coarse_finite_enclosure_failure_is_retried() {
+        // The exact denominator is positive. At low precision, subtraction
+        // of the two sqrt(2) enclosures makes the interval straddle zero.
+        let root = parse("2**(1/2)").unwrap();
+        let tiny = Expr::Rational(fsym_core::BigRational::new(
+            1.into(),
+            BigInt::from(10).pow(80),
+        ));
+        let difference = Expr::Add(vec![root.clone(), tiny, -root]);
+        let endpoint = Expr::Pow(difference.into(), Expr::from_i64(-1).into());
+        assert!(endpoint.evalf_ball(30).is_err());
+        assert_eq!(real_order(&zero(), &endpoint), Some(Ordering::Less));
+        let sample = sample_between(&endpoint, &Expr::Const(Constant::Infinity)).unwrap();
+        assert_eq!(real_order(&endpoint, &sample), Some(Ordering::Less));
+        assert!(
+            sample_between(&Expr::Const(Constant::I), &Expr::Const(Constant::Infinity)).is_err()
+        );
+    }
+
+    #[test]
+    fn unresolved_order_cannot_erase_a_root_from_a_sign_region() {
+        let pi = Expr::Const(Constant::Pi);
+        let root = near_pi(200);
+        let inf = Expr::Const(Constant::Infinity);
+        assert_eq!(real_order(&root, &pi), None);
+        assert!(matches!(
+            inside_open_region(&root, &pi, &inf),
+            Err(SolverError::IncompleteSolutionSet(_))
+        ));
+        assert!(sample_between(&pi, &root).is_err());
+        assert!(!inside_open_region(&root, &pi, &root).unwrap());
+        assert!(!inside_open_region(&pi, &pi, &inf).unwrap());
     }
 
     #[test]

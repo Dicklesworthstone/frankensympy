@@ -10,7 +10,8 @@
 
 use std::cmp::Ordering;
 
-use fsym_core::{Constant, Expr};
+use fsym_core::{BigRational, Constant, Expr};
+use num_traits::{One, Zero};
 
 use crate::SymSet;
 
@@ -56,7 +57,7 @@ pub fn real_order(a: &Expr, b: &Expr) -> Option<Ordering> {
     }
     for digits in ORDER_DIGITS {
         let (Ok(ba), Ok(bb)) = (a.evalf_ball(digits), b.evalf_ball(digits)) else {
-            return None;
+            continue;
         };
         if ba.upper() < bb.lower() {
             return Some(Ordering::Less);
@@ -74,6 +75,67 @@ fn rational(e: &Expr) -> Option<fsym_core::BigRational> {
         Expr::Rational(r) => Some(r.clone()),
         _ => None,
     }
+}
+
+fn floor_q(q: &BigRational) -> BigRational {
+    let trunc = BigRational::from_integer(q.to_integer());
+    if trunc > *q {
+        trunc - BigRational::one()
+    } else {
+        trunc
+    }
+}
+
+/// Construct a rational strictly between two extended-real endpoints. Exact
+/// rational endpoints need no precision choice. Algebraic or transcendental
+/// endpoints use the same directed enclosures and precision ladder as ordering.
+pub fn rational_between(a: &Expr, b: &Expr) -> Option<BigRational> {
+    if a == b || is_pos_inf(a) || is_neg_inf(b) {
+        return None;
+    }
+    if is_neg_inf(a) && is_pos_inf(b) {
+        return Some(BigRational::zero());
+    }
+    let left = rational(a);
+    let right = rational(b);
+    for digits in ORDER_DIGITS {
+        let lo = if is_neg_inf(a) {
+            None
+        } else {
+            let Some(bound) = left
+                .clone()
+                .or_else(|| a.evalf_ball(digits).ok().map(|v| v.upper()))
+            else {
+                continue;
+            };
+            Some(bound)
+        };
+        let hi = if is_pos_inf(b) {
+            None
+        } else {
+            let Some(bound) = right
+                .clone()
+                .or_else(|| b.evalf_ball(digits).ok().map(|v| v.lower()))
+            else {
+                continue;
+            };
+            Some(bound)
+        };
+        match (lo, hi) {
+            (None, Some(hi)) => return Some(floor_q(&hi) - BigRational::one()),
+            (Some(lo), None) => return Some(floor_q(&lo) + BigRational::one()),
+            (Some(lo), Some(hi)) if lo < hi => {
+                let integer = floor_q(&lo) + BigRational::one();
+                return Some(if integer < hi {
+                    integer
+                } else {
+                    (lo + hi) / BigRational::from_integer(2.into())
+                });
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// One connected component: `lo..hi` with openness flags. A point is the

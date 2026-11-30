@@ -5,7 +5,9 @@
 use crate::SolverError;
 use crate::polysys::{MAX_EQUATIONS, finite_tuples, lift_checked_polynomial, system_budget};
 use fsym_core::{Expr, Symbol};
-use fsym_polys::{MAX_BOUNDED_MONOMIAL_DEGREE, MultivariatePoly, TermOrder, checked_groebner_basis};
+use fsym_polys::{
+    MAX_BOUNDED_MONOMIAL_DEGREE, MultivariatePoly, TermOrder, checked_groebner_basis,
+};
 use fsym_simplify::try_simplify;
 use num_traits::Zero;
 use std::collections::HashMap;
