@@ -15,6 +15,42 @@ def _check_values(values, expected, detail):
             raise ValueError(f"{detail}: {value} differs from {wanted}")
 
 
+def _analytic_model(point):
+    a, b, c, d = point
+    residuals = (a*a+math.sin(b)-1, b*c-math.cos(c)+a**3, math.exp(c)+d**3-4, a*d-2+2*a)
+    jacobian = ((2*a, math.cos(b), 0, 0), (3*a*a, c, b+math.sin(c), 0),
+                (0, 0, math.exp(c), 3*d*d), (d+2, 0, 0, a))
+    return residuals, jacobian
+
+
+def _validate_fit(fit):
+    point = fit["point"]
+    if len(point) != 4 or any(not math.isfinite(x) for x in point):
+        raise ValueError("invalid mixed constitutive fit point")
+    if any(not lo < x < hi for x, (lo, hi) in zip(point, ((.60, .65), (.65, .70),
+                                                          (.72, .77), (1.21, 1.26)))):
+        raise ValueError("mixed fit left the expected solution neighborhood")
+    residuals, jacobian = _analytic_model(point)
+    gradient = [sum(v*r for v, r in zip(column, residuals)) for column in zip(*jacobian)]
+    cost = sum(v*v for v in residuals) / 2
+    gradient_norm = max(map(abs, gradient))
+    _check_values(fit["residuals"], residuals, "mixed fit residual")
+    _check_values([fit["gradient_norm"]], [gradient_norm], "mixed fit gradient")
+    if fit["cost"] < 0 or not math.isclose(fit["cost"], cost, rel_tol=1e-8, abs_tol=1e-26):
+        raise ValueError("mixed fit cost differs from its residuals")
+    if (max(map(abs, residuals)) > 1e-8 or gradient_norm > 1.01e-10
+            or not 0 <= fit["gradient_norm"] <= 1e-10 or fit["evidence"] != "approximate"
+            or fit["backend"] != "hybrid_qr" or fit["termination"] != "gradient_tolerance"):
+        raise ValueError("mixed fit failed its original-source stationarity check")
+    effects = fit["callback_inputs"]
+    if (type(fit["iterations"]) is not int or type(fit["evaluations"]) is not int
+            or not 1 <= fit["iterations"] <= 32
+            or not fit["iterations"] + 1 <= fit["evaluations"] <= 1 + 32*fit["iterations"]
+            or len(effects) != fit["evaluations"] or effects[0] != _POINTS[0][0]
+            or effects[-1] != point[0] or not all(map(math.isfinite, effects))):
+        raise ValueError("mixed fit callback observations differ from its evaluations")
+
+
 def validate_constitutive_case(case):
     if (case["case_id"] != CASE_ID or case["status"] != "completed"
             or (case["num_residuals"], case["num_vars"]) != (4, 4)
@@ -30,6 +66,10 @@ def validate_constitutive_case(case):
             or case["evidence"] != "approximate_with_user_callbacks"
             or case["jacobian_evidence"] != ("mixed" if mixed else "user_supplied")):
         raise ValueError("wrong mixed-source capture or user-callback evidence")
+    if "mixed_fit" in case:
+        if not mixed:
+            raise ValueError("mixed fit requires the recorded Jacobian row evidence")
+        _validate_fit(case["mixed_fit"])
     proofs = case["builtin_derivative_receipts"]
     coordinates = [(row, column) for row in (0, 2) for column in range(4)]
     for proof, (row, column) in zip(proofs, coordinates, strict=True):
@@ -41,10 +81,7 @@ def validate_constitutive_case(case):
     for sample, point in zip(case["observations"], _POINTS, strict=True):
         if tuple(sample["point"]) != point:
             raise ValueError("unexpected constitutive evaluation point")
-        a, b, c, d = point
-        residuals = (a*a+math.sin(b)-1, b*c-math.cos(c)+a**3, math.exp(c)+d**3-4, a*d-2+2*a)
-        jacobian = ((2*a, math.cos(b), 0, 0), (3*a*a, c, b+math.sin(c), 0),
-                    (0, 0, math.exp(c), 3*d*d), (d+2, 0, 0, a))
+        residuals, jacobian = _analytic_model(point)
         _check_values(sample["residuals"], residuals, "residual")
         _check_values(sample["jacobian_values"], [jacobian[r][c] for r, c in _PATTERN], "sparse partial")
         if mixed:
@@ -63,7 +100,7 @@ def builtin_residuals(sp, axes):
     return {0: x0**2 + sp.sin(x1) - 1, 2: sp.exp(x2) + x3**3 - 4}
 
 
-def run_constitutive_case(sp, axes, *, verified_rows=True):
+def run_constitutive_case(sp, axes, *, verified_rows=True, fit=True):
     from sympy.core import diff_with_receipt, replay_diff_receipt, supervised_callback_session
 
     x0, x1, x2, x3 = axes
@@ -162,11 +199,24 @@ def run_constitutive_case(sp, axes, *, verified_rows=True):
         "jacobian_rows": [[str(jacobian[i, j]) for j in range(columns)] for i in range(rows)],
         "jacobian_pattern": [list(coordinate) for coordinate in program.jacobian_pattern],
         "builtin_derivative_receipts": receipts,
-        "derivative_hook_calls": hook_count, "numerical_callback_inputs": value_calls,
+        "derivative_hook_calls": hook_count, "numerical_callback_inputs": list(value_calls),
         "evidence": program.evidence, "jacobian_evidence": program.jacobian_evidence,
         "observations": observations,
     }
     if verified_rows:
         case["jacobian_row_evidence"] = list(program.jacobian_row_evidence)
+        if fit:
+            before = len(value_calls)
+            with supervised_callback_session() as session:
+                candidate = program.solve_least_squares(_POINTS[0], gtol=1e-10, maxiter=32, session=session)
+                if session.invocations != candidate.evaluations or len(derivative_calls) != hook_count:
+                    raise ValueError("mixed fit did not use one constitutive-law call per observation")
+            case["mixed_fit"] = {
+                "point": list(candidate.point), "residuals": list(candidate.residuals),
+                "cost": candidate.cost, "gradient_norm": candidate.gradient_norm,
+                "evaluations": candidate.evaluations, "iterations": candidate.iterations,
+                "termination": candidate.termination, "backend": candidate.backend,
+                "evidence": candidate.evidence, "callback_inputs": value_calls[before:],
+            }
     validate_constitutive_case(case)
     return case

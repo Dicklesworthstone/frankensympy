@@ -53,7 +53,9 @@ def replay_constitutive(sp, case, axes):
 
     # The custom derivative remains user supplied. Re-run its receiver-owned law to check
     # callback supervision, the held matrix snapshot, and the submitted sparse observations.
-    observed = mixed.run_constitutive_case(sp, axes, verified_rows="jacobian_row_evidence" in case)
+    observed = mixed.run_constitutive_case(
+        sp, axes, verified_rows="jacobian_row_evidence" in case, fit="mixed_fit" in case,
+    )
     _compare(case, observed, "constitutive observation", ("builtin_derivative_receipts",))
 
 

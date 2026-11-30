@@ -53,6 +53,22 @@ class ConstitutiveCampaign(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     validate_constitutive_case(case)
 
+    def test_mixed_fit_is_bound_to_its_reported_point_and_effect_count(self):
+        for key in ("point", "callback_inputs", "evidence", "cost"):
+            with self.subTest(field=key):
+                case = copy.deepcopy(self.case)
+                fit = case["mixed_fit"]
+                if key == "point":
+                    fit["point"][0] += 0.001
+                elif key == "callback_inputs":
+                    fit["callback_inputs"].pop()
+                elif key == "cost":
+                    fit["cost"] = -1e-31
+                else:
+                    fit["evidence"] = "certified"
+                with self.assertRaises(ValueError):
+                    validate_constitutive_case(case)
+
     def test_receipt_from_another_axis_is_detected(self):
         case = copy.deepcopy(self.case)
         proofs = case["builtin_derivative_receipts"]
