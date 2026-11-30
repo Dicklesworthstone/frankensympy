@@ -34,9 +34,12 @@ def _armijo_target(gradient, step, budget, session):
     return descent / 10_000
 
 
-def solve_least_squares(system, initial, gtol, maxiter, max_step_norm, linear_solver, budget, session):
+def solve_least_squares(system, initial, gtol, maxiter, max_step_norm, linear_solver, budget, session, *, rank_policy="full"):
     rows, columns = system.residual_count, system.variable_count
-    if rows < columns:
+    if type(rank_policy) is not str or rank_policy not in ("full", "minimum_norm"):
+        raise ValueError("hybrid least-squares rank_policy must be full or minimum_norm")
+    minimum_norm = rank_policy == "minimum_norm"
+    if rows < columns and not minimum_norm:
         raise ValueError("hybrid least squares requires at least as many residuals as variables")
     if type(linear_solver) is not str or linear_solver not in ("dense", "block_qr"):
         raise ValueError("hybrid least-squares linear_solver must be dense or block_qr")
@@ -83,9 +86,9 @@ def solve_least_squares(system, initial, gtol, maxiter, max_step_norm, linear_so
             _system_work(budget, active, qr_work)
             if block_qr is None:
                 matrix = system._dense_jacobian(sample.jacobian_values, budget, active)
-                step, _ = _least_squares_step(matrix, sample.residuals, equilibrate_rows=False)
+                step, _ = _least_squares_step(matrix, sample.residuals, equilibrate_rows=False, minimum_norm=minimum_norm)
             else:
-                step, _ = block_qr.step(sample.jacobian_values, sample.residuals, equilibrate_rows=False)
+                step, _ = block_qr.step(sample.jacobian_values, sample.residuals, equilibrate_rows=False, minimum_norm=minimum_norm)
             norm = max(map(abs, step))
             if norm > max_step_norm:
                 step = [value * (max_step_norm / norm) for value in step]

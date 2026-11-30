@@ -589,12 +589,16 @@ class _HybridResidualSystem:
             return result
 
     def solve_least_squares(self, initial, *, gtol=1e-10, maxiter=64, max_step_norm=1e6,
-                            linear_solver="dense", budget=None, session=None):
+                            linear_solver="dense", rank_policy="full", budget=None, session=None):
         """Fit all residuals with equal weights using bounded, pivoted Gauss-Newton QR.
 
         Returns a NumericLeastSquaresCandidate at a sampled point where the
         infinity norm of J.T @ r is at most gtol. Residuals may be nonzero.
-        The Jacobian needs full numerical column rank away from stationarity.
+        With rank_policy="full" the Jacobian needs full numerical column rank
+        away from stationarity. With rank_policy="minimum_norm", a complete
+        orthogonal decomposition computes the shortest Gauss-Newton step in
+        the original variable coordinates, including for underdetermined systems.
+        This step criterion does not select a minimum-norm nonlinear solution.
         Callback values and Jacobian entries are sampled together once per
         trial under the same session. The returned diagnostics use the accepted
         sample. A callback exception propagates immediately. A native trial
@@ -602,14 +606,14 @@ class _HybridResidualSystem:
 
         Use linear_solver="block_qr" to factor disconnected sparse blocks
         without building a dense Jacobian. The default "dense" uses one QR
-        factorization. Both require at least as many rows as columns, allow up
+        factorization. Both allow up
         to 1024 iterations, and clip the step by its infinity norm. Initial
         coordinates are flat and follow the compiled variable order.
         """
         from ._hybrid_least_squares import solve_least_squares
 
         return solve_least_squares(self, initial, gtol, maxiter, max_step_norm,
-                                   linear_solver, budget, session)
+                                   linear_solver, budget, session, rank_policy=rank_policy)
 
     def solve(self, initial, *, parameters=None, tol=1e-12, maxiter=200,
               linear_solver="dense", budget=None, session=None):

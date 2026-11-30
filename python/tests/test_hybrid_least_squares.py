@@ -132,3 +132,30 @@ def test_finite_objective_survives_a_directional_derivative_above_float_max(solv
                                              callbacks={law: lambda v: 1e154*v})
     candidate = model.solve_least_squares(1.5, linear_solver=solver, maxiter=3)
     assert candidate.point == pytest.approx([0]) and candidate.gradient_norm <= 1e-10
+
+
+@pytest.mark.parametrize("solver", ["dense", "block_qr"])
+def test_minimum_norm_fit_uses_physical_coordinates_and_preserves_nullspace(solver):
+    x, y, z = s.symbols("fit_min_x fit_min_y fit_min_z")
+    law = s.Function("fit_min_law")
+    calls = []
+    model = s.compile_hybrid_residual_system(
+        law(x, y), (x, y, z), jacobian=[[1, 2, 0]],
+        callbacks={law: lambda a, b: calls.append((a, b)) or a+2*b-5})
+    result = model.solve_least_squares([0, 0, 9], linear_solver=solver, rank_policy="minimum_norm")
+    assert result.point == pytest.approx([1, 2, 9])
+    assert result.gradient_norm <= 1e-10 and len(calls) == result.evaluations
+    shifted = model.solve_least_squares([4, -2, 7], linear_solver=solver, rank_policy="minimum_norm")
+    assert shifted.point == pytest.approx([5, 0, 7])
+
+
+@pytest.mark.parametrize("solver", ["dense", "block_qr"])
+def test_minimum_norm_fit_on_dependent_inconsistent_rows(solver):
+    x, y = s.symbols("fit_def_x fit_def_y")
+    model = s.compile_hybrid_residual_system([x+2*y-1, 2*x+4*y-4], (x, y), callbacks={})
+    result = model.solve_least_squares([0, 0], rank_policy="minimum_norm", linear_solver=solver)
+    assert result.point == pytest.approx([9/25, 18/25])
+    assert result.residuals == pytest.approx([.8, -.4])
+    assert result.cost == pytest.approx(.4)
+    with pytest.raises(ValueError, match="rank_policy"):
+        model.solve_least_squares([0, 0], rank_policy="unknown")

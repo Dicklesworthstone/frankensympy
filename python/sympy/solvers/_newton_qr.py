@@ -3,7 +3,55 @@
 import math
 
 
-def _least_squares_step(jacobian, residuals, *, equilibrate_rows=True):
+def _minimum_norm_step(matrix, rhs, rank, permutation, scales):
+    """Solve the independent QR equations in the original Euclidean coordinates.
+
+    Factor the transpose of the leading, unscaled R rows as Q*T. The
+    shortest solution is Q*(T.T**-1 * rhs, 0). Row normalization here
+    scales each constraint and its RHS together.
+    """
+    columns = len(scales)
+    vectors, values = [], []
+    for row in range(rank):
+        vector = [matrix[row][j] * scales[permutation[j]] for j in range(columns)]
+        scale = max(map(abs, vector))
+        if scale == 0:
+            raise ValueError("minimum-norm QR lost an independent constraint")
+        vectors.append([v / scale for v in vector])
+        values.append(rhs[row] / scale)
+
+    reflectors = []
+    for k, column in enumerate(vectors):
+        tail = column[k:]
+        norm = math.hypot(*tail)
+        if norm == 0:
+            raise ValueError("minimum-norm QR lost numerical rank")
+        diagonal = -math.copysign(norm, tail[0])
+        tail[0] -= diagonal
+        length = math.hypot(*tail)
+        reflector = [v / length for v in tail]
+        reflectors.append(reflector)
+        for other in vectors[k+1:]:
+            projection = 2 * math.fsum(v * w for v, w in zip(reflector, other[k:]))
+            for i, v in enumerate(reflector, k):
+                other[i] -= projection * v
+        values[k] = (values[k] - math.fsum(column[i] * values[i] for i in range(k))) / diagonal
+
+    solution = values + [0.0] * (columns - rank)
+    for k in reversed(range(rank)):
+        reflector = reflectors[k]
+        projection = 2 * math.fsum(v * w for v, w in zip(reflector, solution[k:]))
+        for i, v in enumerate(reflector, k):
+            solution[i] -= projection * v
+    step = [0.0] * columns
+    for j, original in enumerate(permutation):
+        step[original] = solution[j]
+    if not all(map(math.isfinite, step)):
+        raise ValueError("minimum-norm QR step left the finite real domain")
+    return step
+
+
+def _least_squares_step(jacobian, residuals, *, equilibrate_rows=True, minimum_norm=False):
     """Solve ``J * step = residual`` by equilibrated, pivoted Householder QR.
 
     Row equilibration prevents independently scaled equations from disappearing;
@@ -18,7 +66,9 @@ def _least_squares_step(jacobian, residuals, *, equilibrate_rows=True):
         # A zero row has no projection onto any column. An arbitrarily large
         # constant residual should not perturb the finite-precision QR step.
         active = [(row, value) for row, value in zip(jacobian, residuals) if any(row)]
-        if len(active) < columns:
+        if not active and minimum_norm:
+            return [0.0] * columns, [1.0] * original_rows
+        if len(active) < columns and not minimum_norm:
             raise ValueError("least-squares Jacobian is numerically rank-deficient")
         jacobian, residuals = zip(*active)
         rows = len(active)
@@ -32,7 +82,9 @@ def _least_squares_step(jacobian, residuals, *, equilibrate_rows=True):
               for row, weight in zip(jacobian, weights)]
     rhs = [value / weight for value, weight in zip(residuals, weights)]
     scales = [max(abs(row[column]) for row in matrix) for column in range(columns)]
-    if any(scale == 0.0 for scale in scales):
+    if minimum_norm:
+        scales = [scale or 1.0 for scale in scales]
+    elif any(scale == 0.0 for scale in scales):
         raise ValueError("nsolve Jacobian is numerically rank-deficient away from a root")
     for row in matrix:
         for column in range(columns):
@@ -42,12 +94,16 @@ def _least_squares_step(jacobian, residuals, *, equilibrate_rows=True):
     largest_norm = max(math.hypot(*(row[column] for row in matrix))
                        for column in range(columns))
     rank_threshold = 8.0 * math.ulp(1.0) * max(rows, columns) * largest_norm
-    for column in range(columns):
+    rank = min(rows, columns)
+    for column in range(rank):
         norms = [math.hypot(*(matrix[row][other] for row in range(column, rows)))
                  for other in range(column, columns)]
         pivot = column + max(range(len(norms)), key=norms.__getitem__)
         norm = norms[pivot - column]
         if norm <= rank_threshold:
+            if minimum_norm:
+                rank = column
+                break
             raise ValueError("nsolve Jacobian is numerically rank-deficient or ill-conditioned")
         if pivot != column:
             for row in matrix:
@@ -74,6 +130,10 @@ def _least_squares_step(jacobian, residuals, *, equilibrate_rows=True):
         matrix[column][column] = diagonal
         for row in range(column + 1, rows):
             matrix[row][column] = 0.0
+
+    if minimum_norm and rank < columns:
+        step = _minimum_norm_step(matrix, rhs, rank, permutation, scales)
+        return step, weights if equilibrate_rows else [1.0] * original_rows
 
     permuted = [0.0] * columns
     for row in range(columns - 1, -1, -1):
@@ -137,19 +197,21 @@ class BlockQR:
             self.blocks.append((members, columns, scatter))
             self.work_units += m * n * (n + 1)
 
-    def step(self, entries, residuals, *, equilibrate_rows=True):
+    def step(self, entries, residuals, *, equilibrate_rows=True, minimum_norm=False):
         result = [0.0] * self.columns
         # Constant rows still participate in the global line search and convergence.
         weights = ([abs(value) or 1.0 for value in residuals] if equilibrate_rows
                    else [1.0] * len(residuals))
         for rows, columns, scatter in self.blocks:
-            if len(rows) < len(columns):
+            if minimum_norm and not rows:
+                continue
+            if len(rows) < len(columns) and not minimum_norm:
                 raise ValueError("nsolve Jacobian block is structurally rank-deficient")
             matrix = [[0.0] * len(columns) for _ in rows]
             for row, column, slot in scatter:
                 matrix[row][column] = entries[slot]
             delta, scales = _least_squares_step(matrix, [residuals[i] for i in rows],
-                                                equilibrate_rows=equilibrate_rows)
+                                                equilibrate_rows=equilibrate_rows, minimum_norm=minimum_norm)
             for col, value in zip(columns, delta):
                 result[col] = value
             if equilibrate_rows:
