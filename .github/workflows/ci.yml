@@ -141,7 +141,9 @@ jobs:
         run: cargo test --locked -p fsym-core --test reciprocal_inverse_certificates -j1
       - name: Reciprocal-inverse values, checked derivatives and Laurent poles
         run: cargo test --locked -p fsym-calculus --test reciprocal_inverse_programs --test reciprocal_pole_series --test inverse_logarithmic_series -j1
-      - name: Build the full extension for complex decimal regression coverage
+      - name: Exact Pell fundamental units and independent period checks
+        run: cargo test --locked -p fsym-solvers --test pell -j1
+      - name: Build the full extension for public algebra and calculus regressions
         run: cargo build --locked -p fsym-python --features extension-module -j1
       - name: Public exact algebra, calculus and numerical solver regressions
         run: |

@@ -11,6 +11,7 @@ pub mod lambert;
 pub mod localized_components;
 pub mod ode;
 pub mod pde;
+pub mod pell;
 pub mod polynomial_components;
 pub mod polynomial_graph;
 pub mod polysys;
