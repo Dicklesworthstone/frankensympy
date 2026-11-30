@@ -1,0 +1,49 @@
+{
+  "workstream": "WS19",
+  "bead": "fra-7kf",
+  "status": "implemented_uncertified",
+  "native_commit": "0b220efb356863d5e90db066f2304a2f23426323",
+  "scope": {
+    "native": "Fundamental positive and negative units for bounded positive nonsquare D, with an independently checked complete minimal continued-fraction period.",
+    "public": "diop_DN(D, +/-1) and complete integer families for content-normalized, untranslated diagonal unit-norm Pell equations. Positive square D has its finite elementary result. Preserve pinned presentations, requested coordinate order, original source domains and unrestricted integer parameters.",
+    "limits": "Native bounds: 4096-bit D, 4096 period digits, 16384-bit solution coordinates and separate bounded generator/verifier phases. Public coefficients are at most 4096 bits, presentation residue classes at most 64, and the existing 65536-step shell work bound is unchanged.",
+    "excluded": [
+      "General Pell right-hand sides, nonpositive D and translated or mixed indefinite conics",
+      "Unresolved original-domain restrictions on infinite families",
+      "Portable proof-kernel receipts or compatibility-profile certification"
+    ]
+  },
+  "validation": {
+    "native_tests": {
+      "command": "cargo test --locked -p fsym-solvers --test pell",
+      "result": "10 test groups passed",
+      "coverage": [
+        "144000 independent bounded integer-lattice checks",
+        "D=661 and a 1025-bit period-one radicand",
+        "Malformed, repeated, truncated and nonminimal periods; norm-correct nonfundamental proposals",
+        "Every observed cancellation checkpoint in both phases, including publication, and separate phase limits"
+      ]
+    },
+    "native_clippy": {
+      "command": "cargo clippy --locked -p fsym-solvers --test pell --no-deps -- -D warnings",
+      "result": "passed"
+    },
+    "isolated_reference": {
+      "engine": "SymPy 1.14.0, Python 3.12.14, isolated import",
+      "suite": "python/tests/test_diophantine_pell.py",
+      "result": "11 passed, 7 native-only admission tests skipped",
+      "meaning": "Validates fixed reference values, types, symbolic presentations and integer instantiations; does not execute the FrankenSymPy candidate."
+    },
+    "static_checks": "Pinned cargo fmt --check, Python AST parsing and git diff --check passed.",
+    "production_bridge_check": {
+      "command": "cargo check --locked -p fsym-python --features extension-module -j1",
+      "toolchain": "nightly-2026-08-20",
+      "result": "exit 101 after 130.832 seconds; rustc checking pinned asupersync terminated by SIGKILL before reaching fsym-python",
+      "conditions": "Serialized compiler; 8 GiB address-space cap; owned process-group memory guard did not terminate the build. Lowest sampled available memory 1265036 KiB; peak reported child RSS 2048536 KiB. No source or allocator diagnostic established the cause.",
+      "source_integrity": "All 404 native source and manifest hashes were unchanged across the attempt.",
+      "not_run": "The full extension build and candidate Python suites did not run after this prerequisite failed. The new PyO3 bridge has not been compiler-checked."
+    },
+    "review": "Independent read-only reviews checked native period verification, both canonical-axis family constructions, source retention and unrestricted-parameter admission."
+  },
+  "remaining_gates": "The full production extension and public candidate tests, the broad WS19 gate and the immutable compatibility profile remain open. No claim status or bead closure is promoted."
+}

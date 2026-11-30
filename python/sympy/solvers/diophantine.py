@@ -12,10 +12,13 @@ Supported, exactly, with upstream's parametrizations:
 * definite binary quadratics within explicit integer-work bounds: every
   lattice point, including arbitrarily large translations within the
   coefficient-height limit;
+* unit-norm Pell equations ``x**2 - D*y**2 = +/-1`` for positive D,
+  including content-scaled and coordinate-swapped forms;
 * the Pythagorean equation ``x**2 + y**2 = z**2``: ``(2*p*q, p**2 - q**2,
   p**2 + q**2)``.
 
-Other classes (Pell-type, general ternary) raise NotImplementedError.
+Other indefinite binary quadratics and general ternary equations raise
+NotImplementedError.
 """
 
 from __future__ import annotations
@@ -873,6 +876,20 @@ def diophantine(eq: Any, param: Any = None, syms: Any = None, permute: bool = Fa
         names = {(2, 0): "xx", (1, 1): "xy", (0, 2): "yy", (1, 0): "x", (0, 1): "y", (0, 0): "1"}
         for m, c in terms:
             coeffs[names[tuple(m)]] = int(c)
+        from ._pell import quadratic_family
+
+        try:
+            pell = quadratic_family(coeffs, var, original_axes, param, work, source_snapshot)
+            if pell is not None:
+                family, candidate_snapshot = pell
+                result = admitted(family)
+                _linear_source_unchanged(source_snapshot, work)
+                _linear_source_unchanged(candidate_snapshot, work)
+                return result
+        except _Unsupported:
+            if work.failure is not None:
+                raise work.failure
+            raise NotImplementedError("diophantine: exact Pell work limit exceeded") from None
         return admitted(_diop_quadratic(coeffs, x, y))
     if deg == 2 and len(var) == 3:
         sq = {tuple(m): int(c) for m, c in terms}
@@ -890,4 +907,16 @@ def diophantine(eq: Any, param: Any = None, syms: Any = None, permute: bool = Fa
     raise NotImplementedError("diophantine: equation class not supported")
 
 
-__all__ = ["base_solution_linear", "diophantine"]
+def diop_DN(D: Any, N: Any, t: Any = None) -> list:
+    """Fundamental nonnegative pairs for positive D and unit norm N=+/-1.
+
+    Positive square D has its finite elementary answer. Other right-hand
+    sides and nonpositive D remain outside this bounded exact implementation.
+    Resource and verification failures propagate; only proved absence is [].
+    """
+    from ._pell import fundamental_solutions
+
+    return fundamental_solutions(D, N, t)
+
+
+__all__ = ["base_solution_linear", "diophantine", "diop_DN"]

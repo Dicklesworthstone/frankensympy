@@ -2142,6 +2142,7 @@ pub mod objective;
 mod ode;
 mod ode_system;
 mod pde;
+mod pell;
 mod polynomial_composition;
 mod polynomial_evaluation;
 mod polynomial_laplace;
@@ -2185,6 +2186,7 @@ fn fsym_python(m: &Bound<'_, PyModule>) -> PyResult<()> {
     numeric_budget::register(m)?;
     scalar_bracket::register(m)?;
     lambert::register(m)?;
+    pell::register(m)?;
     ode::register(m)?;
     finite_field_polynomial::register(m)?;
     finite_field_multivariate::register(m)?;
