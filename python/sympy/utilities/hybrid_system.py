@@ -351,9 +351,33 @@ class _HybridLinearization:
         """Apply its transpose to a new vector of residual weights."""
         return self._product(weights, True, budget, session)
 
+    def least_squares_value_gradient(self, *, budget=None, session=None):
+        """Return (half squared residual norm, J.T @ residuals) from this observation."""
+        with _evaluation_session(session) as active, _evaluation_budget(budget) as budget:
+            _system_work(budget, active, len(self.residuals) + 1)
+            norm = math.hypot(*self.residuals)
+            cost = (0.5 * norm) * norm
+            if not math.isfinite(cost):
+                raise ValueError("hybrid least-squares cost must remain finite")
+            gradient = _reduce_product(
+                len(self.residuals), len(self.point), self.jacobian_pattern,
+                self.jacobian_values, self.residuals, True, budget, active,
+            )
+            return cost, gradient
+
+    def gauss_newton_product(self, direction, *, budget=None, session=None):
+        """Return J.T @ (J @ direction) using the same sampled sparse entries twice."""
+        rows, columns = len(self.residuals), len(self.point)
+        with _evaluation_session(session) as active, _evaluation_budget(budget) as budget:
+            vector = _product_vector(direction, columns, "direction", budget, active)
+            forward = _reduce_product(rows, columns, self.jacobian_pattern, self.jacobian_values,
+                                      vector, False, budget, active)
+            return _reduce_product(rows, columns, self.jacobian_pattern, self.jacobian_values,
+                                   forward, True, budget, active)
+
 
 class _HybridResidualSystem:
-    """One immutable residual/Jacobian graph with explicit user provenance."""
+    """One immutable residual/Jacobian graph with recorded row provenance."""
 
     __slots__ = (
         "_program", "_residual_program", "_rows", "_columns", "_jacobian_pattern", "_variable_keys",
@@ -693,7 +717,11 @@ def compile_hybrid_residual_system(residuals, args, *, jacobian=None, callbacks)
     residual and stored derivative once, even with zero direction or weights,
     then reduce without allocating dense Jacobian rows. Direction and weights
     are finite flat exact lists/tuples in variable and residual order.
-    Products and partial sums must remain finite.
+    Products and partial sums must remain finite. ``linearize(*values)`` samples
+    once. Its ``least_squares_value_gradient()`` computes half the squared
+    residual norm and the sparse transpose product with the residuals. Its
+    ``gauss_newton_product(direction)`` applies the normal matrix to a vector.
+    Both reuse this observation, including its exact callback occurrence values.
 
     ``solve(initial, parameters={axis: value, ...})`` reuses this exact graph
     while fixing selected typed axes. Initial values and the returned Matrix
