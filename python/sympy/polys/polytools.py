@@ -2673,6 +2673,22 @@ class GroebnerBasis:
         snapshot.unchanged()
         return GroebnerBasis(values, gens, "QQ", "lex")
 
+    def radical_contains(self, polynomial: Any) -> bool:
+        """Return whether some positive power of polynomial belongs to this ideal.
+
+        Works in arbitrary dimension over QQ (including ZZ extended to QQ)
+        and retained prime fields. For example, the radical of <x**2*y>
+        contains x*y, but contains neither x nor y. Over GF(p) the test
+        concerns the ideal over the algebraic closure, including points
+        defined over extensions of GF(p).
+
+        A checked saturation by the given polynomial is the unit ideal
+        exactly when such a power exists. Input and work bounds for
+        :meth:`saturate` apply. Exhaustion raises an exception.
+        """
+        saturated = GroebnerBasis.saturate(self, polynomial)
+        return saturated.exprs == [Integer(1)]
+
     def radical(self) -> GroebnerBasis:
         """Return the radical of this bounded zero-dimensional ideal.
 
@@ -2898,10 +2914,15 @@ class GroebnerBasis:
         if finite.has_field_marker(self):
             from . import _finitefield_ideals
             return _finitefield_ideals.saturate(self, polynomial)
-        sources, gens, equations, bindings = self._ideal_inputs()
-        factor = _ideal_polynomial_source(polynomial)
-        raw = _native.ideal_saturation_native(equations, bindings, _native_expr(factor))
-        values = [_lift_native_result(value, *sources, factor, *gens) for value in raw]
+        element_basis = GroebnerBasis([polynomial], (), "QQ", "lex")
+        snapshot = _IdealQuotientSnapshot(self, element_basis)
+        source_data, element_data = snapshot.inputs()
+        sources, gens, equations, bindings = source_data
+        elements, _, factors, _ = element_data
+        raw = _native.ideal_saturation_native(equations, bindings, factors[0])
+        snapshot.unchanged()
+        values = [_lift_native_result(value, *sources, *elements, *gens) for value in raw]
+        snapshot.unchanged()
         return GroebnerBasis(values, gens, "QQ", "lex")
 
     def _ordered_str(self, e: Any) -> str:
