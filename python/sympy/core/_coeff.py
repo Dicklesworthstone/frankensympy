@@ -30,33 +30,39 @@ def commutative_coeff(expression, target, exponent):
     # this change focused on nonzero-power exact factor extraction.
     if power == 0 or target is _ONE:
         return None
-    if type(target) in (Symbol, Dummy) and target.is_commutative is False:
-        return None
     if contains_opaque(expression) or contains_opaque(target):
+        if type(target) in (Symbol, Dummy) and target.is_commutative is False:
+            return None
         raise NotImplementedError("coeff requires closed built-in commutative expressions")
     _admit_source((expression, target), check_identity=True)
     for value in (expression, target):
         _native.CompiledFunction._validate_source(_native_expr(value))
-    if (expression.is_commutative is not True or target.is_commutative is not True
-            or any(symbol.is_commutative is False
-                   for value in (expression, target) for symbol in value.free_symbols)):
-        return None
-    if target == 0:
-        return _ZERO
-    if expression == target:
-        return _ONE if power == 1 else _ZERO
-    if power.bit_length() > 4096:
-        raise ValueError("coeff exponent exceeds its literal limit")
-
+    # Symbol assumption queries charge the enclosing request and can yield
+    # before factor matching begins. Capture both original operands first.
     original = tuple((_key(value), _native_expr(value)) for value in (expression, target))
-    remaining = 65_536
-    cache = {}
 
     def check():
         require_original_owners()
         current = tuple((_key(value), _native_expr(value)) for value in (expression, target))
         if current != original:
             raise RuntimeError("coeff source changed during structural matching")
+
+    if (expression.is_commutative is not True or target.is_commutative is not True
+            or any(symbol.is_commutative is False
+                   for value in (expression, target) for symbol in value.free_symbols)):
+        check()
+        return None
+    if target == 0:
+        check()
+        return _ZERO
+    if expression == target:
+        check()
+        return _ONE if power == 1 else _ZERO
+    if power.bit_length() > 4096:
+        raise ValueError("coeff exponent exceeds its literal limit")
+
+    remaining = 65_536
+    cache = {}
 
     def charge(depth=0):
         nonlocal remaining

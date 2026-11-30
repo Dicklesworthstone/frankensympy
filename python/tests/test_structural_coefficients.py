@@ -203,6 +203,23 @@ class StructuralCoefficientAdmissionTests(unittest.TestCase):
         finally:
             source._args = original
 
+    def test_source_changes_cannot_escape_through_early_coeff_returns(self):
+        x, y, z = s.symbols("x y z")
+        source = s.Mul(x, y, evaluate=False)
+        original = source.args
+        for target in (source, s.Symbol("A", commutative=False), s.Integer(0)):
+            def mutate(_cost):
+                source._args = (x, z)
+
+            try:
+                with self.subTest(target=target), patch.object(
+                    s.core, "_charge_nested_if_active", side_effect=mutate
+                ):
+                    with self.assertRaisesRegex(RuntimeError, "source changed"):
+                        source.coeff(target)
+            finally:
+                source._args = original
+
 
 if __name__ == "__main__":
     unittest.main()
