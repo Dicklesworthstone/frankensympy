@@ -586,7 +586,9 @@ def _checked_sparse_lift(native, cls):
 
 def _triangular_solve(matrix, rhs, *, lower):
     from ..core import _charge_nested_if_active
-    from ._pseudoinverse import _ingress_snapshot, _check_ingress
+    from ._pseudoinverse import (
+        _check_ingress, _ingress_snapshot, _needs_gaussian, gaussian_triangular_solve,
+    )
     from .exceptions import NonSquareMatrixError, ShapeError
 
     context = "triangular solve"
@@ -623,6 +625,8 @@ def _triangular_solve(matrix, rhs, *, lower):
             work += len(surface)
     _charge_nested_if_active(work)
     unchanged()
+    if _needs_gaussian(matrix) or _needs_gaussian(rhs):
+        return gaussian_triangular_solve(matrix, rhs, lower, session, inputs)
 
     sources = []
     for item in inputs:

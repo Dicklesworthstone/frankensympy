@@ -403,3 +403,35 @@ def test_triangular_request_refuses_before_materializing_rational_cells(monkeypa
     with supervised_callback_session(max_nested_steps=0):
         with pytest.raises(ValueError, match="budget exhausted"):
             coefficients.upper_triangular_solve(rhs)
+
+
+@pytest.mark.parametrize("cls", CLASSES)
+@pytest.mark.parametrize("method,entries,rhs_values", [
+    ("lower_triangular_solve", [[1+I, 0], [2-I, I]], [[2*I, 1+I], [3-I, 3]]),
+    ("upper_triangular_solve", [[1+I, 2-I], [0, I]], [[5*I, 2+3*I], [-2, -1]]),
+])
+def test_gaussian_triangular_solve_preserves_complex_pivots_and_coefficient_class(
+    cls, method, entries, rhs_values,
+):
+    coefficients, rhs = cls(entries), ImmutableSparseMatrix(rhs_values)
+    result = getattr(coefficients, method)(rhs)
+    assert type(result) is cls
+    assert_exact(coefficients * result, rhs)
+
+
+@native_only
+@pytest.mark.parametrize("method", ["lower_triangular_solve", "upper_triangular_solve"])
+def test_complex_triangular_solve_checks_original_held_poles_and_empty_rhs(method):
+    # Exact interpretation admits a held zero outside the selected triangle.
+    zero = Add(I, -I, evaluate=False)
+    coefficients = Matrix([[I, zero], [zero, 1-I]])
+    rhs = ImmutableMatrix([1, I])
+    assert_exact(coefficients * getattr(coefficients, method)(rhs), rhs)
+
+    singular = Matrix([[I, 0], [0, zero]])
+    with pytest.raises((TypeError, ValueError), match="non-singular"):
+        getattr(singular, method)(Matrix(2, 0, []))
+    pole = Pow(Integer(0), Integer(-1), evaluate=False)
+    bad = Matrix([[I, 0], [0, Mul(Integer(0), pole, evaluate=False)]])
+    with pytest.raises((ValueError, ZeroDivisionError), match="zero|undefined"):
+        getattr(bad, method)(rhs)

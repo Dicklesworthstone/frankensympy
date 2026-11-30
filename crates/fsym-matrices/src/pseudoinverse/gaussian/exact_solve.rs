@@ -8,7 +8,8 @@
 //! at this acceptance boundary. All work shares the existing bounded ledger.
 
 use super::{
-    BudgetMeter, Constant, Expr, GaussianMatrix, Matrix, MatrixError, Result, Work, limit, propose,
+    BudgetMeter, Constant, Expr, GaussianMatrix, Matrix, MatrixError, Operation, Result, Work, limit,
+    propose,
 };
 use fsym_proof_kernel::hermitian_inertia::{MAX_GAUSSIAN_SOURCE_DEPTH, MAX_GAUSSIAN_SOURCE_NODES};
 use num_traits::{One, Zero};
@@ -229,6 +230,76 @@ impl Matrix {
             ExactCheck::NoLeftInverse => Err(MatrixError::SingularMatrix),
             ExactCheck::Inconsistent => Err(MatrixError::InconsistentLinearSystem),
         }
+    }
+
+    /// Solve a closed Q(i) triangular system by forward/back substitution.
+    /// The original nonzero diagonal establishes uniqueness even for an empty
+    /// RHS. Check the published expression matrix against the original product
+    /// under the same bounded Gaussian arithmetic ledger.
+    pub fn metered_gaussian_triangular_solve(
+        &self,
+        rhs: &Self,
+        lower: bool,
+        meter: &mut impl BudgetMeter,
+    ) -> Result<Self> {
+        let mut work = Work::new(meter);
+        let a = GaussianMatrix::read(self, &mut work)?;
+        let b = GaussianMatrix::read(rhs, &mut work)?;
+        let n = a.rows;
+        if n != a.cols {
+            return Err(MatrixError::NotSquare(n, a.cols));
+        }
+        if b.rows != n {
+            return Err(MatrixError::ShapeMismatch(n, n, b.rows, b.cols));
+        }
+        for row in 0..n {
+            let outside = if lower { row + 1..n } else { 0..row };
+            for col in outside {
+                work.tick(1)?;
+                let value = a.get(row, col);
+                if !value.0.is_zero() || !value.1.is_zero() {
+                    return Err(MatrixError::Solver(if lower {
+                        "Matrix must be lower triangular.".into()
+                    } else {
+                        "Matrix is not upper triangular.".into()
+                    }));
+                }
+            }
+        }
+        let mut x = GaussianMatrix::zeros(n, b.cols, &mut work)?;
+        for step in 0..n {
+            work.tick(1)?;
+            let row = if lower { step } else { n - 1 - step };
+            let pivot = a.get(row, row);
+            if pivot.0.is_zero() && pivot.1.is_zero() {
+                return Err(MatrixError::SingularMatrix);
+            }
+            for col in 0..b.cols {
+                let right = b.get(row, col);
+                let mut value = (work.clone_scalar(&right.0)?, work.clone_scalar(&right.1)?);
+                let dependencies = if lower { 0..row } else { row + 1..n };
+                for inner in dependencies {
+                    work.tick(1)?;
+                    let coefficient = a.get(row, inner);
+                    if coefficient.0.is_zero() && coefficient.1.is_zero() {
+                        continue;
+                    }
+                    let term = work.multiply(coefficient, x.get(inner, col))?;
+                    value.0 = work.rational(&value.0, &term.0, Operation::Subtract)?;
+                    value.1 = work.rational(&value.1, &term.1, Operation::Subtract)?;
+                }
+                x.entries[row * b.cols + col] = super::lu::quotient(&value, pivot, &mut work)?;
+            }
+        }
+        let solution = x.into_matrix(&mut work)?;
+        let candidate = GaussianMatrix::read(&solution, &mut work)?;
+        if !a.multiply(&candidate, &mut work)?.equal(&b, &mut work)? {
+            return Err(MatrixError::InvalidCertificate(
+                "Gaussian triangular solution has a nonzero original-system residual".into(),
+            ));
+        }
+        work.tick(1)?;
+        Ok(solution)
     }
 
     /// Compute an exact Q(i) inverse and independently check both products

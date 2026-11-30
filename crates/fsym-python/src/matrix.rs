@@ -454,6 +454,18 @@ fn matrix_err(err: MatrixError) -> PyErr {
     }
 }
 
+fn triangular_solve_err(error: MatrixError, lower: bool) -> PyErr {
+    match error {
+        MatrixError::Solver(message) if lower => PyValueError::new_err(message),
+        MatrixError::Solver(message) => PyTypeError::new_err(message),
+        MatrixError::SingularMatrix if lower => {
+            PyTypeError::new_err("Matrix must be non-singular.")
+        }
+        MatrixError::SingularMatrix => PyValueError::new_err("Matrix must be non-singular."),
+        other => matrix_err(other),
+    }
+}
+
 fn hermitian_source_err(error: MatrixError) -> PyErr {
     match error {
         MatrixError::UnsupportedCertificateDomain => PyNotImplementedError::new_err(
@@ -1792,6 +1804,26 @@ impl PyMatrix {
         }
     }
 
+    /// Bounded direct complex triangular solve with exact residual checking.
+    #[pyo3(signature = (rhs, lower, *, session=None))]
+    pub fn gaussian_triangular_solve(
+        &self,
+        rhs: &Self,
+        lower: bool,
+        py: Python<'_>,
+        session: Option<PyRef<'_, PySupervisedCallbackSession>>,
+    ) -> PyResult<Self> {
+        let mut meter = InertiaRequestMeter::new(py, session.as_deref());
+        let result = self
+            .inner
+            .metered_gaussian_triangular_solve(&rhs.inner, lower, &mut meter);
+        if let Some(error) = meter.failure {
+            return Err(error);
+        }
+        let inner = result.map_err(|error| triangular_solve_err(error, lower))?;
+        Ok(Self { inner })
+    }
+
     /// Complete exact-rational solution family for rectangular or singular A.
     /// `None` means inconsistency was independently checked. Otherwise the
     /// result is `(particular, nullspace_basis, free_columns)`, with one basis
@@ -2584,15 +2616,7 @@ impl PySparseMatrix {
         if let Some(error) = meter.failure {
             return Err(error);
         }
-        let inner = result.map_err(|error| match error {
-            MatrixError::Solver(message) if lower => PyValueError::new_err(message),
-            MatrixError::Solver(message) => PyTypeError::new_err(message),
-            MatrixError::SingularMatrix if lower => {
-                PyTypeError::new_err("Matrix must be non-singular.")
-            }
-            MatrixError::SingularMatrix => PyValueError::new_err("Matrix must be non-singular."),
-            other => matrix_err(other),
-        })?;
+        let inner = result.map_err(|error| triangular_solve_err(error, lower))?;
         Ok(Self { inner })
     }
 

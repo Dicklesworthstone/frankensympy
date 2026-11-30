@@ -104,7 +104,22 @@ fn hand_derived_integer_corpus_exercises_complex_pivots_and_rhs() {
                 let b1 = multiply((1, -1), x1);
                 let a = matrix(2, 2, &[diagonal, upper, (0, 0), (1, -1)], 1);
                 let b = matrix(2, 1, &[(d0.0 + u0.0, d0.1 + u0.1), b1], 1);
-                assert_eq!(a.solve(&b).unwrap(), matrix(2, 1, &[x0, x1], 1));
+                let expected = matrix(2, 1, &[x0, x1], 1);
+                assert_eq!(a.solve(&b).unwrap(), expected);
+                assert_eq!(
+                    a.metered_gaussian_triangular_solve(&b, false, &mut Unbounded)
+                        .unwrap(),
+                    expected
+                );
+
+                let lower = matrix(2, 2, &[diagonal, (0, 0), upper, (1, -1)], 1);
+                let term = multiply(upper, x0);
+                let rhs = matrix(2, 1, &[d0, (b1.0 + term.0, b1.1 + term.1)], 1);
+                assert_eq!(
+                    lower.metered_gaussian_triangular_solve(&rhs, true, &mut Unbounded)
+                        .unwrap(),
+                    expected
+                );
             }
         }
     }

@@ -59,7 +59,7 @@ fn identity(size: usize, work: &mut Work<'_, impl BudgetMeter>) -> Result<Gaussi
     Ok(matrix)
 }
 
-fn quotient(
+pub(super) fn quotient(
     numerator: &Gaussian,
     denominator: &Gaussian,
     work: &mut Work<'_, impl BudgetMeter>,
