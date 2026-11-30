@@ -35,6 +35,7 @@ from ..matrices._integer_solve import solve_integer as _checked_integer_solve
 
 _INTEGER_SOLVER_IMPLEMENTATION = _implementation(_checked_integer_solve)
 _NATIVE_EXPR = _core._native.Expr
+_NATIVE_PELL = _core._native.pell_fundamentals_native
 _NATIVE_MATRIX = _integer_forms._NATIVE[_IntegerMatrix]
 _NATIVE_FLAT = _integer_forms._DICT.__get__(_NATIVE_MATRIX)["flat"]
 _NATIVE_NUMERATOR = _integer_forms._DICT.__get__(_NATIVE_EXPR)["exact_numerator"]

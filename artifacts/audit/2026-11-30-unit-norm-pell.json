@@ -31,7 +31,7 @@
     "isolated_reference": {
       "engine": "SymPy 1.14.0, Python 3.12.14, isolated import",
       "suite": "python/tests/test_diophantine_pell.py",
-      "result": "11 passed, 7 native-only admission tests skipped",
+      "result": "11 passed, 8 native-only admission tests skipped",
       "meaning": "Validates fixed reference values, types, symbolic presentations and integer instantiations; does not execute the FrankenSymPy candidate."
     },
     "static_checks": "Pinned cargo fmt --check, Python AST parsing and git diff --check passed.",
@@ -43,7 +43,7 @@
       "source_integrity": "All 404 native source and manifest hashes were unchanged across the attempt.",
       "not_run": "The full extension build and candidate Python suites did not run after this prerequisite failed. The new PyO3 bridge has not been compiler-checked."
     },
-    "review": "Independent read-only reviews checked native period verification, both canonical-axis family constructions, source retention and unrestricted-parameter admission."
+    "review": "Independent read-only reviews checked native period verification, both canonical-axis family constructions, source retention and unrestricted-parameter admission. A subsequent source review moved the native Pell capability capture to the eagerly imported Diophantine module: replacing the native function before the lazy helper loads must not bypass fundamental-unit verification. Its regression is one of the unexecuted candidate-only tests."
   },
   "remaining_gates": "The full production extension and public candidate tests, the broad WS19 gate and the immutable compatibility profile remain open. No claim status or bead closure is promoted."
 }

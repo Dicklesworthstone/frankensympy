@@ -11,9 +11,7 @@ from math import gcd, isqrt
 
 from .. import core
 from ._checksol import _Unsupported, _Work, _require_original, _source_nodes
-
-
-_NATIVE_PELL = core._native.pell_fundamentals_native
+from .diophantine import _NATIVE_PELL
 
 
 def _interfaces():

@@ -5,6 +5,7 @@ cases distinguish a proved empty family from an unsupported or stopped query.
 """
 
 import importlib
+import importlib.util
 import unittest
 from unittest.mock import patch
 
@@ -193,6 +194,18 @@ class PellAdmissionTests(unittest.TestCase):
         with patch.object(s.core._native, "pell_fundamentals_native", side_effect=AssertionError("hook")):
             with self.assertRaisesRegex(NotImplementedError, "Pell solver interface changed"):
                 diop_DN(2, 1)
+
+    def test_native_interface_is_captured_before_lazy_helper_loading(self):
+        # Execute a fresh helper namespace without disturbing an already
+        # imported module. A lazy import must not bless a replaced native
+        # function as the authority for fundamental-unit completeness.
+        spec = importlib.util.find_spec("sympy.solvers._pell")
+        fresh = importlib.util.module_from_spec(spec)
+        with patch.object(s.core._native, "pell_fundamentals_native", side_effect=AssertionError("hook")) as hook:
+            spec.loader.exec_module(fresh)
+            with self.assertRaisesRegex(NotImplementedError, "Pell solver interface changed"):
+                fresh.fundamental_solutions(2, 1)
+            hook.assert_not_called()
 
     def test_terminal_enclosing_budget_failure_is_preserved(self):
         checker = importlib.import_module("sympy.solvers._checksol")
