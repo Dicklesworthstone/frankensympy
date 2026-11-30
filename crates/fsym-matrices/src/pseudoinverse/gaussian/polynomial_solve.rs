@@ -9,6 +9,8 @@
 //! not a portable proof-kernel certificate. Symbols are formal commuting
 //! coordinates, keyed by their complete typed identity.
 
+mod triangular;
+
 use super::{
     BudgetMeter, Constant, Expr, Gaussian, GaussianMatrix, Matrix, MatrixError, Operation, Result,
     SparseMatrix, Work, check_bits, limit, propose,

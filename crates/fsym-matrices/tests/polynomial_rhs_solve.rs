@@ -672,3 +672,75 @@ fn published_polynomials_have_the_canonical_expression_structure() {
     let actual = identity.solve(&expected).unwrap();
     assert_eq!(actual, expected);
 }
+
+#[test]
+fn polynomial_triangular_solution_is_verified_against_both_original_variable_sets() {
+    let u = variable("u");
+    let v = variable("v");
+    // (1, u; 0, i) * (v, 1; u, -v) = (v+u², 1-uv; iu, -iv).
+    let x = matrix(
+        2,
+        2,
+        vec![
+            v.clone(),
+            integer(1),
+            u.clone(),
+            multiply(vec![integer(-1), v.clone()]),
+        ],
+    );
+    let a = matrix(2, 2, vec![integer(1), u.clone(), integer(0), imaginary()]);
+    let rhs = matrix(
+        2,
+        2,
+        vec![
+            add(vec![v.clone(), power(u.clone(), 2)]),
+            add(vec![
+                integer(1),
+                multiply(vec![integer(-1), u.clone(), v.clone()]),
+            ]),
+            multiply(vec![imaginary(), u.clone()]),
+            multiply(vec![integer(-1), imaginary(), v.clone()]),
+        ],
+    );
+    assert_same(
+        &a.metered_polynomial_triangular_solve(&rhs, false, &mut Unbounded)
+            .unwrap(),
+        &x,
+    );
+    a.verify_polynomial_triangular_solution(&rhs, false, &x, &mut Unbounded)
+        .unwrap();
+
+    let wrong = matrix(2, 2, vec![v, integer(1), u.clone(), integer(0)]);
+    assert!(matches!(
+        a.verify_polynomial_triangular_solution(&rhs, false, &wrong, &mut Unbounded),
+        Err(MatrixError::InvalidCertificate(_))
+    ));
+    let foreign = matrix(2, 2, vec![variable("foreign"), integer(1), u, integer(0)]);
+    assert!(matches!(
+        a.verify_polynomial_triangular_solution(&rhs, false, &foreign, &mut Unbounded),
+        Err(MatrixError::InvalidCertificate(_))
+    ));
+    assert!(matches!(
+        a.metered_polynomial_triangular_solve(&rhs, true, &mut Unbounded),
+        Err(MatrixError::Solver(_))
+    ));
+}
+
+#[test]
+fn symbolic_or_zero_polynomial_pivots_refuse_empty_rhs() {
+    let rhs = Matrix::zeros(1, 0).unwrap();
+    for (diagonal, expected) in [
+        (variable("x"), MatrixError::SymbolicZeroUndetermined),
+        (
+            add(vec![variable("x"), integer(1)]),
+            MatrixError::SymbolicZeroUndetermined,
+        ),
+        (integer(0), MatrixError::SingularMatrix),
+    ] {
+        let a = matrix(1, 1, vec![diagonal]);
+        assert_eq!(
+            a.metered_polynomial_triangular_solve(&rhs, true, &mut Unbounded),
+            Err(expected)
+        );
+    }
+}
