@@ -299,19 +299,29 @@ def _product_vector(vector, expected, lane, budget, session):
 
 def _reduce_product(rows, columns, pattern, entries, vector, transpose, budget, session):
     size = columns if transpose else rows
-    _system_work(budget, session, size + 1)
+    _system_work(budget, session, 2 * size + 1)
     result = [0.0] * size
+    corrections = [0.0] * size
     for (row, column), derivative in zip(pattern, entries):
-        _system_work(budget, session, 2)
+        _system_work(budget, session, 6)
         target, coordinate = (column, row) if transpose else (row, column)
         contribution = derivative * vector[coordinate]
         if not math.isfinite(contribution):
             raise ValueError("hybrid Jacobian product contribution must remain finite")
-        total = result[target] + contribution
+        previous = result[target]
+        total = previous + contribution
         if not math.isfinite(total):
             raise ValueError("hybrid Jacobian product partial sum must remain finite")
+        if abs(previous) >= abs(contribution):
+            corrections[target] += (previous - total) + contribution
+        else:
+            corrections[target] += (contribution - total) + previous
         result[target] = total
-    _system_work(budget, session, 1)
+    _system_work(budget, session, size + 1)
+    for index in range(size):
+        result[index] += corrections[index]
+        if not math.isfinite(result[index]):
+            raise ValueError("hybrid Jacobian product corrected sum must remain finite")
     _session_ready(session)
     _check_evaluation_budget(budget)
     return result
@@ -491,13 +501,19 @@ class _HybridResidualSystem:
         _check_evaluation_budget(budget)
         with _evaluation_session(session) as active, _evaluation_budget(budget) as budget:
             inputs = _call_arguments(self._program._layout, values, native=True)
-            _system_work(budget, active, self._rows + self._columns + len(self._jacobian_pattern) + 1)
-            residuals, entries = self._program._evaluate(inputs, budget, active)
-            sample = _HybridLinearization(tuple(inputs), tuple(residuals), self._jacobian_pattern,
-                                          tuple(entries), self.jacobian_row_evidence)
-            _session_ready(active)
-            _check_evaluation_budget(budget)
-            return sample
+            return self._sample(inputs, budget, active)
+
+    def _sample(self, inputs, budget, active, *, trial=False):
+        _system_work(budget, active, self._rows + self._columns + len(self._jacobian_pattern) + 1)
+        result = self._program._evaluate(inputs, budget, active, reject_native_domain=trial)
+        if result is None:
+            return None
+        residuals, entries = result
+        sample = _HybridLinearization(tuple(inputs), tuple(residuals), self._jacobian_pattern,
+                                      tuple(entries), self.jacobian_row_evidence)
+        _session_ready(active)
+        _check_evaluation_budget(budget)
+        return sample
 
     def residuals(self, *values, budget=None, session=None):
         """Evaluate the residual prefix without invoking derivative callbacks."""
@@ -572,6 +588,29 @@ class _HybridResidualSystem:
             _check_evaluation_budget(budget)
             return result
 
+    def solve_least_squares(self, initial, *, gtol=1e-10, maxiter=64, max_step_norm=1e6,
+                            linear_solver="dense", budget=None, session=None):
+        """Fit all residuals with equal weights using bounded, pivoted Gauss-Newton QR.
+
+        Returns a NumericLeastSquaresCandidate at a sampled point where the
+        infinity norm of J.T @ r is at most gtol. Residuals may be nonzero.
+        The Jacobian needs full numerical column rank away from stationarity.
+        Callback values and Jacobian entries are sampled together once per
+        trial under the same session. The returned diagnostics use the accepted
+        sample. A callback exception propagates immediately. A native trial
+        domain refusal can backtrack before the first callback in that trial.
+
+        Use linear_solver="block_qr" to factor disconnected sparse blocks
+        without building a dense Jacobian. The default "dense" uses one QR
+        factorization. Both require at least as many rows as columns, allow up
+        to 1024 iterations, and clip the step by its infinity norm. Initial
+        coordinates are flat and follow the compiled variable order.
+        """
+        from ._hybrid_least_squares import solve_least_squares
+
+        return solve_least_squares(self, initial, gtol, maxiter, max_step_norm,
+                                   linear_solver, budget, session)
+
     def solve(self, initial, *, parameters=None, tol=1e-12, maxiter=200,
               linear_solver="dense", budget=None, session=None):
         """Return an approximate column Matrix using bounded pivoted-QR Newton.
@@ -581,8 +620,8 @@ class _HybridResidualSystem:
         systems above the combined dense-output limit. Residuals, parameter
         derivatives, callback order and line search remain global.
 
-        The explicit Jacobian is a caller assertion, never verified derivative
-        evidence. Square and overdetermined systems use the same scaling, rank,
+        Jacobian rows retain their recorded symbolic or caller provenance.
+        Square and overdetermined systems use the same scaling, rank,
         residual/step tolerances and fixed work bounds as ordinary ``nsolve``.
         A zero binary64 residual may terminate before derivative evaluation.
         Initial values are a flat exact list/tuple in ``variables`` order,

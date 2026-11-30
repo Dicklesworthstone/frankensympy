@@ -3,7 +3,7 @@
 import math
 
 
-def _least_squares_step(jacobian, residuals):
+def _least_squares_step(jacobian, residuals, *, equilibrate_rows=True):
     """Solve ``J * step = residual`` by equilibrated, pivoted Householder QR.
 
     Row equilibration prevents independently scaled equations from disappearing;
@@ -12,9 +12,22 @@ def _least_squares_step(jacobian, residuals):
     number. Numerically rank-deficient systems refuse. This is approximate
     linear algebra, with no root, rank, or conditioning certificate implied.
     """
-    rows, columns = len(jacobian), len(jacobian[0])
+    original_rows = len(jacobian)
+    rows, columns = original_rows, len(jacobian[0])
+    if not equilibrate_rows:
+        # A zero row has no projection onto any column. An arbitrarily large
+        # constant residual should not perturb the finite-precision QR step.
+        active = [(row, value) for row, value in zip(jacobian, residuals) if any(row)]
+        if len(active) < columns:
+            raise ValueError("least-squares Jacobian is numerically rank-deficient")
+        jacobian, residuals = zip(*active)
+        rows = len(active)
     weights = [max(abs(value), *(abs(entry) for entry in row)) or 1.0
                for row, value in zip(jacobian, residuals)]
+    if not equilibrate_rows:
+        # A common scale preserves the minimizer of an unweighted residual
+        # objective. Relative row weights would change an inconsistent fit.
+        weights = [max(weights)] * rows
     matrix = [[entry / weight for entry in row]
               for row, weight in zip(jacobian, weights)]
     rhs = [value / weight for value, weight in zip(residuals, weights)]
@@ -74,7 +87,7 @@ def _least_squares_step(jacobian, residuals):
         step[original] = permuted[column] / scales[original]
     if any(not math.isfinite(value) for value in step):
         raise ValueError("nsolve Newton step left the finite real domain")
-    return step, weights
+    return step, weights if equilibrate_rows else [1.0] * original_rows
 
 
 class BlockQR:
@@ -124,19 +137,22 @@ class BlockQR:
             self.blocks.append((members, columns, scatter))
             self.work_units += m * n * (n + 1)
 
-    def step(self, entries, residuals):
+    def step(self, entries, residuals, *, equilibrate_rows=True):
         result = [0.0] * self.columns
         # Constant rows still participate in the global line search and convergence.
-        weights = [abs(value) or 1.0 for value in residuals]
+        weights = ([abs(value) or 1.0 for value in residuals] if equilibrate_rows
+                   else [1.0] * len(residuals))
         for rows, columns, scatter in self.blocks:
             if len(rows) < len(columns):
                 raise ValueError("nsolve Jacobian block is structurally rank-deficient")
             matrix = [[0.0] * len(columns) for _ in rows]
             for row, column, slot in scatter:
                 matrix[row][column] = entries[slot]
-            delta, scales = _least_squares_step(matrix, [residuals[i] for i in rows])
+            delta, scales = _least_squares_step(matrix, [residuals[i] for i in rows],
+                                                equilibrate_rows=equilibrate_rows)
             for col, value in zip(columns, delta):
                 result[col] = value
-            for row, value in zip(rows, scales):
-                weights[row] = value
+            if equilibrate_rows:
+                for row, value in zip(rows, scales):
+                    weights[row] = value
         return result, weights

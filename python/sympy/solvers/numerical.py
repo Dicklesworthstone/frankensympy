@@ -595,6 +595,10 @@ def _candidate_options(backend, tol, maxiter, max_step_norm, *, allow_python):
         maxiter = 200 if maxiter is None else maxiter
         return _newton_options(tol, maxiter), maxiter, None
     label = "sparse" if backend == "sparse" else "FrankenNumPy"
+    return _qr_options(label, tol, maxiter, max_step_norm)
+
+
+def _qr_options(label, tol, maxiter, max_step_norm):
     tol = _finite_real(1e-12 if tol is None else tol, "tolerance")
     if tol < 0:
         raise ValueError(f"{label} tolerance must be nonnegative")

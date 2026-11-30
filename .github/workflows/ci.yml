@@ -831,6 +831,7 @@ jobs:
               "python/tests/test_hybrid_sparse_products.py",
               "python/tests/test_hybrid_block_qr.py",
               "python/tests/test_hybrid_linearization.py",
+              "python/tests/test_hybrid_least_squares.py",
               "tools/campaign/test_constitutive_case.py",
               "tools/campaign/test_campaign_replay.py",
               "python/tests/test_relational_source_identity.py",

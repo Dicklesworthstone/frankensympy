@@ -1,0 +1,134 @@
+"""Hybrid least-squares fitting with original unit weights and supervised observations."""
+
+import pytest
+
+import sympy as s
+from sympy.core import supervised_callback_session
+
+
+@pytest.mark.parametrize("solver", ["dense", "block_qr"])
+def test_inconsistent_fit_uses_original_units_and_one_callback_pair_per_observation(solver):
+    x = s.Symbol("hybrid_fit_x")
+    law, slope = s.Function("fit_law"), s.Function("fit_slope")
+    effects = []
+
+    def value(v):
+        effects.append(("value", v))
+        return 10*v-30
+
+    def derivative(v):
+        effects.append(("derivative", v))
+        return 10
+
+    program = s.compile_hybrid_residual_system(
+        [x-1, law(x)], x, jacobian={1: [slope(x)]}, callbacks={law: value, slope: derivative})
+    with supervised_callback_session() as session:
+        candidate = program.solve_least_squares(0, linear_solver=solver, session=session)
+        assert session.invocations == 2*candidate.evaluations
+    assert candidate.point == pytest.approx([301/101])
+    assert candidate.residuals == pytest.approx([200/101, -20/101])
+    assert candidate.cost == pytest.approx(200/101)
+    assert candidate.gradient_norm <= 1e-10
+    assert candidate.iterations == 1 and candidate.evaluations == 2
+    assert candidate.evidence == "approximate"
+    assert [kind for kind, _ in effects] == ["value", "derivative"] * 2
+    assert effects[0][1] == effects[1][1] == 0
+    assert effects[2][1] == effects[3][1] == candidate.point[0]
+
+
+@pytest.mark.parametrize("solver", ["dense", "block_qr"])
+def test_dominant_constant_residual_cannot_hide_increases_in_nonlinear_merit(solver):
+    x = s.Symbol("hybrid_dominant_x")
+    law = s.Function("fit_square")
+    points = []
+    program = s.compile_hybrid_residual_system(
+        [10**18, law(x)], x, jacobian={1: [2*x]},
+        callbacks={law: lambda v: points.append(v) or v*v-1})
+    candidate = program.solve_least_squares(0.1, linear_solver=solver)
+    assert points[:4] == pytest.approx([0.1, 5.05, 2.575, 1.3375])
+    assert len(points) == candidate.evaluations
+    assert candidate.point == pytest.approx([1]) and candidate.cost == pytest.approx(5e35)
+    assert candidate.gradient_norm <= 1e-10
+
+
+def test_rank_and_stationarity_use_original_coordinates_and_compensated_gradient():
+    x, y = s.symbols("hybrid_fit_rank_x hybrid_fit_rank_y")
+    stationary = s.compile_hybrid_residual_system([x-1, x+1], x, callbacks={})
+    result = stationary.solve_least_squares(0, maxiter=0)
+    assert result.point == (0,) and result.iterations == 0 and result.residuals == (-1, 1)
+    rank_one = s.compile_hybrid_residual_system([x+y-1, 2*x+2*y-2], (x, y), callbacks={})
+    with pytest.raises(ValueError, match="rank-deficient"):
+        rank_one.solve_least_squares([0, 0])
+    cancellation = s.compile_hybrid_residual_system(
+        [x+10**16, x+1, x-10**16], x, callbacks={})
+    assert cancellation.linearize(0).least_squares_value_gradient()[1] == [1]
+    with pytest.raises(ValueError, match="iteration limit"):
+        cancellation.solve_least_squares(0, maxiter=0)
+
+
+def test_step_limit_clips_before_merit_and_last_accepted_sample_can_terminate():
+    x = s.Symbol("hybrid_fit_cap_x")
+    law = s.Function("fit_cap")
+    seen = []
+    model = s.compile_hybrid_residual_system(
+        law(x), x, jacobian=[[1]], callbacks={law: lambda v: seen.append(v) or v-1e12})
+    with pytest.raises(ValueError, match="iteration limit"):
+        model.solve_least_squares(0, maxiter=1, max_step_norm=1e6)
+    assert seen == [0, 1e6]
+    single = s.compile_hybrid_residual_system(x-3, x, callbacks={})
+    assert single.solve_least_squares(0, maxiter=1).point == pytest.approx([3])
+
+
+def test_callback_failure_is_terminal_and_shape_or_budget_refusals_precede_effects():
+    x, y = s.symbols("hybrid_fit_effect_x hybrid_fit_effect_y")
+    law = s.Function("fit_failure")
+    seen = []
+
+    def callback(value):
+        seen.append(value)
+        if len(seen) == 2:
+            raise ArithmeticError("trial callback failed")
+        return value-1
+
+    program = s.compile_hybrid_residual_system(law(x), x, jacobian=[[1]], callbacks={law: callback})
+    with pytest.raises(s.EvaluationBudgetExceeded):
+        program.solve_least_squares(0, budget=s.EvaluationBudget(max_steps=0))
+    with pytest.raises(ValueError, match="linear_solver"):
+        program.solve_least_squares(0, linear_solver="unknown")
+    wide = s.compile_hybrid_residual_system(law(x), (x, y), jacobian=[[1, 0]], callbacks={law: callback})
+    with pytest.raises(ValueError, match="as many residuals"):
+        wide.solve_least_squares([0, 0])
+    assert seen == []
+    with pytest.raises(ArithmeticError, match="trial callback failed"):
+        program.solve_least_squares(0)
+    assert seen == [0, 1]
+
+
+def test_block_fit_exceeds_dense_output_limit_without_dense_jacobian(monkeypatch):
+    n = 60
+    axes = [s.Symbol(f"hybrid_fit_block_{i}") for i in range(n)]
+    rows = n + 12
+    residuals = [axes[i % n] - (i % n + 1) for i in range(rows)]
+    jacobian = s.SparseMatrix(rows, n, {(i, i % n): 1 for i in range(rows)})
+    model = s.compile_hybrid_residual_system(residuals, axes, jacobian=jacobian, callbacks={})
+
+    def dense_forbidden(*args):
+        raise AssertionError("block QR constructed a dense Jacobian")
+
+    monkeypatch.setattr(type(model), "_dense_jacobian", dense_forbidden)
+    with pytest.raises(ValueError, match="dense entry"):
+        model.solve_least_squares([0]*n)
+    candidate = model.solve_least_squares([0]*n, linear_solver="block_qr")
+    assert candidate.backend == "hybrid_block_qr"
+    assert candidate.point == pytest.approx(list(range(1, n+1)))
+    assert candidate.gradient_norm <= 1e-10
+
+
+@pytest.mark.parametrize("solver", ["dense", "block_qr"])
+def test_finite_objective_survives_a_directional_derivative_above_float_max(solver):
+    x = s.Symbol("large_finite_fit")
+    law = s.Function("fit_scaled_linear")
+    model = s.compile_hybrid_residual_system(law(x), x, jacobian=[[1e154]],
+                                             callbacks={law: lambda v: 1e154*v})
+    candidate = model.solve_least_squares(1.5, linear_solver=solver, maxiter=3)
+    assert candidate.point == pytest.approx([0]) and candidate.gradient_norm <= 1e-10
