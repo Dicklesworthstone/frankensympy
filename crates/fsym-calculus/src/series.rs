@@ -19,7 +19,8 @@
 //! exact Taylor coefficients, Laurent expansions at finite poles of reciprocal
 //! circular/hyperbolic functions, real one-sided square-root branch points of
 //! `asin`/`acos` at +/-1 and `acosh` at +1, logarithmic branch points of
-//! `atanh`/`acoth` at +/-1, and `atan`/`acot` at infinite arguments.
+//! `atanh`/`acoth` at +/-1, the principal Lambert W germ at zero, and
+//! `atan`/`acot` at infinite arguments.
 //! Anything else is refused with a typed error rather than approximated.
 
 #![forbid(unsafe_code)]
@@ -38,7 +39,7 @@ pub(crate) use inverse::{
     continuous_at as inverse_is_continuous, finite_limit as finite_inverse_limit,
     validate_inputs as validate_inverse_inputs,
 };
-pub(crate) use modulus::validate_inputs as validate_modulus_inputs;
+pub(crate) use modulus::{validate_inputs as validate_modulus_inputs, validate_lambert_inputs};
 
 /// Preferred name of the fresh placeholder for `log(t)` in coefficients.
 pub const LOG_T: &str = "_fsym_log_t";
@@ -446,6 +447,15 @@ fn expand_inner(e: &Expr, target: &BigRational, ctx: &mut Ctx) -> SResult<Series
                 expand_at(&rewritten, target, ctx)
             }
         }
+        Expr::Function(name, args) if name == "LambertW" => match args.as_slice() {
+            [arg] => expand_function(name, arg, target, ctx),
+            [arg, Expr::Integer(branch)] if branch.is_zero() => {
+                expand_function(name, arg, target, ctx)
+            }
+            _ => Err(SeriesError::Unsupported(
+                "Lambert W series requires the principal literal branch".into(),
+            )),
+        },
         Expr::Function(name, args) if args.len() == 1 => {
             expand_function(name, &args[0], target, ctx)
         }
@@ -770,6 +780,92 @@ fn meromorphic_pole(
 
 fn expand_function(name: &str, arg: &Expr, target: &BigRational, ctx: &mut Ctx) -> SResult<Series> {
     match name {
+        "LambertW" => {
+            branch::preflight(arg)?;
+            // This lane composes an ordinary Taylor germ with algebraic
+            // local powers. Inspect the complete original source so a late
+            // logarithmic factor, nested branch, or variable exponent cannot
+            // disappear before admission at a low requested order.
+            let mut pending = vec![arg];
+            while let Some(node) = pending.pop() {
+                match node {
+                    Expr::Function(name, _)
+                        if name == "LambertW"
+                            || (matches!(name.as_str(), "log" | "ln" | "atanh" | "acoth")
+                                && !is_free_of(node, ctx.t)) =>
+                    {
+                        return Err(SeriesError::Unsupported(
+                            "Lambert W argument needs an algebraic local power series".into(),
+                        ));
+                    }
+                    Expr::Pow(base, exponent) => {
+                        if !is_free_of(exponent, ctx.t) {
+                            return Err(SeriesError::Unsupported(
+                                "Lambert W argument has a variable exponent".into(),
+                            ));
+                        }
+                        pending.push(base);
+                        pending.push(exponent);
+                    }
+                    Expr::Add(args) | Expr::Mul(args) | Expr::Function(_, args) => {
+                        pending.extend(args);
+                    }
+                    _ => {}
+                }
+            }
+            fsym_core::assume::with_symbol_facts(
+                HashMap::from([(
+                    ctx.t.clone(),
+                    fsym_core::assume::Facts::from_names(&["positive"]),
+                )]),
+                || {
+                    let mut checks = 0;
+                    modulus::validate_source(arg, ctx.t, &mut checks)
+                },
+            )?;
+            // With every original partial operation admitted, held zero
+            // coefficients such as 0/a (with a proved nonzero) may now be
+            // removed. They must not masquerade as a nonzero constant term.
+            let mut meter = fsym_budget::Budget::new(fsym_budget::BudgetLimits::uniform(65_536, 0));
+            let arg =
+                fsym_simplify::expand_with(arg, &mut meter).map_err(|_| SeriesError::Precision)?;
+            let arg = fsym_simplify::simplify_with(&arg, &mut meter)
+                .map_err(|_| SeriesError::Precision)?;
+            // Probe at positive order even for a request below order zero:
+            // truncation must not hide a nonzero or singular argument center.
+            let probe = if target > &q(1) { target.clone() } else { q(1) };
+            let mut argument = expand_at(&arg, &probe, ctx)?;
+            if argument.terms.is_empty() && argument.order.is_some() {
+                // Establish a positive leading power or an exact zero;
+                // absence of a term in a truncated map is insufficient.
+                argument = retry_until_term(&arg, &probe, ctx)?;
+            }
+            if argument.terms.iter().any(|(power, coefficient)| {
+                !power.is_positive() || !is_free_of(coefficient, &ctx.log_symbol)
+            }) || argument
+                .order
+                .as_ref()
+                .is_some_and(|order| !order.is_positive())
+            {
+                return Err(SeriesError::Unsupported(
+                    "principal Lambert W series requires an argument tending to zero".into(),
+                ));
+            }
+            // Lagrange inversion of w*exp(w)=z gives
+            // [z^k] W0(z)=(-k)^(k-1)/k!. Composition requests at most
+            // MAX_TERMS=64 coefficients, with bounded integer heights.
+            Series::compose(
+                &argument,
+                |k| {
+                    if k == 0 {
+                        Expr::from_i64(0)
+                    } else {
+                        rat_expr(BigInt::from(-(k as i64)).pow((k - 1) as u32), factorial(k))
+                    }
+                },
+                target,
+            )
+        }
         "exp" => {
             let a = expand_at(arg, target, ctx)?;
             if a.valuation().is_some_and(|v| v.is_negative()) {
@@ -985,6 +1081,7 @@ pub fn series_in(
     log_t: &Expr,
 ) -> Result<Series, SeriesError> {
     modulus::validate_inputs(e, t, &Expr::from_i64(0), crate::gruntz::Direction::Plus)?;
+    validate_lambert_inputs(e, t, &Expr::from_i64(0), crate::gruntz::Direction::Plus)?;
     let log_symbol = fresh_symbol(LOG_T, &[e, log_t], &[t])?;
     let mut ctx = Ctx {
         t,
@@ -1019,6 +1116,7 @@ pub fn leading_term(
     log_t: &Expr,
 ) -> Result<(Expr, BigRational), SeriesError> {
     modulus::validate_inputs(e, t, &Expr::from_i64(0), crate::gruntz::Direction::Plus)?;
+    validate_lambert_inputs(e, t, &Expr::from_i64(0), crate::gruntz::Direction::Plus)?;
     let lt = fresh_symbol(LOG_T, &[e, log_t], &[t])?;
     let mut target = q(1);
     for _ in 0..8 {

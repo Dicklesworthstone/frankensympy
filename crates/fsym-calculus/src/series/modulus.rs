@@ -243,6 +243,19 @@ pub(crate) fn validate_inputs(
     validate_function_inputs(source, variable, point, direction, &["Abs", "abs"])
 }
 
+/// Principal Lambert W's zero germ needs finite original arguments before
+/// limit normalization can discard held zero products. This checks the source
+/// domain and literal branch only; the series lane separately establishes
+/// zero center and positive valuation.
+pub(crate) fn validate_lambert_inputs(
+    source: &Expr,
+    variable: &Symbol,
+    point: &Expr,
+    direction: Direction,
+) -> Result<(), SeriesError> {
+    validate_function_inputs(source, variable, point, direction, &["LambertW"])
+}
+
 /// Retain complete function arguments and the original point before public
 /// substitution can cancel held children or expand a small tree excessively.
 pub(super) fn validate_function_inputs(
@@ -260,13 +273,28 @@ pub(super) fn validate_function_inputs(
     while let Some(node) = pending.pop() {
         match node {
             Expr::Function(name, args) if names.contains(&name.as_str()) => {
-                let [_arg] = args.as_slice() else {
-                    return Err(unsupported());
+                let checked = if name == "LambertW" {
+                    // A held or nonliteral branch must not normalize to
+                    // zero before the principal-series dispatch sees it.
+                    match args.as_slice() {
+                        [argument] => argument,
+                        [argument, Expr::Integer(branch)] if branch.is_zero() => argument,
+                        _ => {
+                            return Err(SeriesError::Unsupported(
+                                "Lambert W series requires the principal literal branch".into(),
+                            ));
+                        }
+                    }
+                } else {
+                    let [_arg] = args.as_slice() else {
+                        return Err(unsupported());
+                    };
+                    node
                 };
                 if arguments.len() == MAX_DENOMINATOR_CHECKS {
                     return Err(unsupported());
                 }
-                arguments.push(node);
+                arguments.push(checked);
             }
             Expr::Add(args) | Expr::Mul(args) | Expr::Function(_, args) => pending.extend(args),
             Expr::Pow(base, exponent) => {

@@ -141,6 +141,8 @@ jobs:
         run: cargo test --locked -p fsym-core --test reciprocal_inverse_certificates -j1
       - name: Reciprocal-inverse values, checked derivatives and Laurent poles
         run: cargo test --locked -p fsym-calculus --test reciprocal_inverse_programs --test reciprocal_pole_series --test inverse_logarithmic_series -j1
+      - name: Principal Lambert W series and composed limits
+        run: cargo test --locked -p fsym-calculus --test lambert_series -j1
       - name: Exact Pell fundamental units and independent period checks
         run: cargo test --locked -p fsym-solvers --test pell -j1
       - name: Build the full extension for public algebra and calculus regressions
@@ -191,6 +193,7 @@ jobs:
               "python/tests/test_reciprocal_inverse_numeric.py",
               "python/tests/test_reciprocal_pole_series.py",
               "python/tests/test_inverse_logarithmic_series.py",
+              "python/tests/test_lambert_series.py",
               "python/tests/test_reciprocal_function_residues.py",
               "python/tests/test_residue_meromorphic.py",
               "python/tests/test_nsolve_convergence.py",

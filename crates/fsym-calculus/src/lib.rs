@@ -1781,6 +1781,8 @@ pub fn limit_dir(
         .map_err(|error| CalculusError::Undetermined(error.to_string()))?;
     series::validate_inverse_inputs(expr, var, to, dir)
         .map_err(|error| CalculusError::Undetermined(error.to_string()))?;
+    series::validate_lambert_inputs(expr, var, to, dir)
+        .map_err(|error| CalculusError::Undetermined(error.to_string()))?;
     if carries_diff_sentinel(expr) {
         return Err(CalculusError::Undetermined(expr.to_string()));
     }
@@ -1928,6 +1930,8 @@ pub fn series_expansion_dir(
     series::validate_modulus_inputs(expr, var, x0, direction)
         .map_err(|error| CalculusError::NonDifferentiable(error.to_string()))?;
     series::validate_inverse_inputs(expr, var, x0, direction)
+        .map_err(|error| CalculusError::NonDifferentiable(error.to_string()))?;
+    series::validate_lambert_inputs(expr, var, x0, direction)
         .map_err(|error| CalculusError::NonDifferentiable(error.to_string()))?;
     if let Some(result) = rational_limits::try_series(expr, var, x0, n, from_left) {
         return result.map_err(|error| CalculusError::NonDifferentiable(error.to_string()));

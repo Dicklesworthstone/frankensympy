@@ -1,0 +1,49 @@
+{
+  "workstream": "WS18",
+  "bead": "fra-a5x",
+  "status": "implemented_uncertified",
+  "scope": "Principal Lambert W at zero, including an explicit literal branch zero, composed with admitted positive-valuation local power series.",
+  "behavior": [
+    "Exact Lagrange coefficients (-k)^(k-1)/k! through the existing 64-coefficient composition cap, with an honest remainder when that cap is reached",
+    "Nonlinear and rational arguments, positive fractional valuations, complex slopes, shifted centers, left approaches and reciprocal coordinates at infinity",
+    "Products, reciprocals, exponential and positive-side logarithmic composition, and normalized limits",
+    "Typed real parameter slopes may vanish; no unnecessary nonzero assumption is introduced",
+    "Original argument domains and literal branch syntax are checked before limit or series normalization can erase held partial operations"
+  ],
+  "excluded": [
+    "Nonprincipal, symbolic or held nonliteral branches",
+    "Nonzero-center Lambert W Taylor expansions",
+    "Nested Lambert W arguments, variable-dependent logarithmic scales or exponents, and essential-singularity arguments",
+    "Analytic remainder bounds, certified neighborhoods, portable proofs and compatibility-profile certification"
+  ],
+  "validation": {
+    "toolchain": "nightly-2026-08-20",
+    "baseline": "The initial 10 native feature groups failed before the implementation.",
+    "native": {
+      "command": "cargo test --locked -p fsym-calculus --test lambert_series -j1",
+      "result": "10 passed",
+      "independent_check": "Substitution of the truncated proposed series into w*exp(w)=z uses exponential convolution rather than the Lagrange coefficient formula.",
+      "adversaries": "Unknown typed facts, hidden original poles, bare and normalized held-domain limits, nonliteral branch expressions, low-order hidden unsupported scales and the 64-coefficient remainder boundary."
+    },
+    "adjacent_native": {
+      "result": "61 passed",
+      "groups": {
+        "branch_cut_series": 8,
+        "complex_modulus_series": 14,
+        "generalized_series": 12,
+        "inverse_branch_series": 12,
+        "inverse_endpoint_series": 7,
+        "inverse_logarithmic_series": 8
+      }
+    },
+    "isolated_reference": {
+      "engine": "SymPy 1.14.0, isolated import",
+      "suite": "python/tests/test_lambert_series.py",
+      "result": "7 passed, 3 native-only tests skipped",
+      "meaning": "Reference values and ordinary mathematical presentations only; the FrankenSymPy candidate Python extension was not executed."
+    },
+    "production_limit": "The full pinned production extension remains unavailable after the recorded asupersync cargo-check SIGKILL. The public candidate suite and complete workspace gates have not passed."
+  },
+  "review": "Independent source review checked the composition formula, exact zero-center admission, complete raw argument inspection, positive-valuation probing and the new source checks before normalization.",
+  "remaining_gates": "WS18, the residual bead and the immutable compatibility-profile gate stay open. No claim status is promoted."
+}
