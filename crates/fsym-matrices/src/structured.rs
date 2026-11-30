@@ -737,7 +737,7 @@ impl SparseMatrix {
         Ok(certificate)
     }
 
-    /// Exact rational determinant or checked Hessenberg polynomial determinant
+    /// Exact rational determinant or checked univariate polynomial determinant
     /// without dense materialization.
     pub fn det(&self) -> Result<Expr, MatrixError> {
         self.metered_det(&mut Unbounded)
@@ -754,7 +754,7 @@ impl SparseMatrix {
                 .map_err(meter_error)?;
             if !matches!(entry, Expr::Integer(_) | Expr::Rational(_)) {
                 return self
-                    .metered_hessenberg_polynomial_det(meter)?
+                    .metered_univariate_polynomial_det(meter)?
                     .ok_or(MatrixError::UnsupportedCertificateDomain);
             }
         }

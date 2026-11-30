@@ -1,4 +1,4 @@
-//! Division-free Hessenberg determinants over Q[x]. The verifier evaluates
+//! Determinants over Q[x] by band recurrences or exact interpolation. The verifier evaluates
 //! the original entries and checks pivoted rational LU at enough distinct
 //! points to prove the entire polynomial identity, including a zero result.
 
@@ -186,7 +186,7 @@ fn multiply(a: &Poly, b: &Poly, meter: &mut impl BudgetMeter) -> Result<Poly, Ma
     a.mul(b).map_err(poly_error)
 }
 
-struct Band<'a> {
+struct PolynomialMatrix<'a> {
     n: usize,
     symbol: &'a Symbol,
     degree_bound: usize,
@@ -199,9 +199,10 @@ struct Band<'a> {
 enum Structure {
     Tridiagonal,
     Hessenberg,
+    General,
 }
 
-impl<'a> Band<'a> {
+impl<'a> PolynomialMatrix<'a> {
     fn read(
         n: usize,
         entries: impl Iterator<Item = (usize, usize, &'a Expr)>,
@@ -230,6 +231,7 @@ impl<'a> Band<'a> {
             let admitted = match structure {
                 Structure::Tridiagonal => upper && lower,
                 Structure::Hessenberg => upper || lower,
+                Structure::General => true,
             };
             if !admitted {
                 return Ok(None);
@@ -372,7 +374,11 @@ impl<'a> Band<'a> {
             ))
     }
 
-    fn verify(&self, candidate: &Poly, meter: &mut impl BudgetMeter) -> Result<(), MatrixError> {
+    fn validate_candidate(
+        &self,
+        candidate: &Poly,
+        meter: &mut impl BudgetMeter,
+    ) -> Result<(), MatrixError> {
         steps(meter, self.degree_bound + 1)?;
         if candidate.coeffs.len() > self.degree_bound + 1
             || &candidate.gen_sym != self.symbol
@@ -385,8 +391,19 @@ impl<'a> Band<'a> {
                 "polynomial determinant generator or degree".into(),
             ));
         }
+        Ok(())
+    }
+
+    fn samples(
+        &self,
+        meter: &mut impl BudgetMeter,
+    ) -> Result<Vec<(BigRational, BigRational)>, MatrixError> {
+        storage(
+            meter,
+            (self.degree_bound + 1) * 2 * std::mem::size_of::<BigRational>(),
+        )?;
+        let mut samples = Vec::with_capacity(self.degree_bound + 1);
         for i in 0..=self.degree_bound {
-            // Center the distinct integer evaluation points to keep heights small.
             let point =
                 BigRational::from_integer((i as i64 - (self.degree_bound / 2) as i64).into());
             storage(meter, self.entries.len() * 128)?;
@@ -397,7 +414,61 @@ impl<'a> Band<'a> {
                 .collect::<Result<_, MatrixError>>()?;
             let matrix = SparseMatrix::new(self.n, self.n, evaluated)?;
             let reference = matrix.metered_rational_det(meter)?;
-            if numeric_value(&reference).as_ref() != Some(&candidate.eval(&point)) {
+            let determinant =
+                numeric_value(&reference).ok_or(MatrixError::ArithmeticInvariantViolation(
+                    "polynomial determinant specialization was not rational",
+                ))?;
+            samples.push((point, determinant));
+        }
+        Ok(samples)
+    }
+
+    // Consecutive integer abscissae make the denominator in column k of
+    // the Newton divided-difference table exactly k, even at singular samples.
+    fn interpolate(
+        &self,
+        samples: &[(BigRational, BigRational)],
+        meter: &mut impl BudgetMeter,
+    ) -> Result<Poly, MatrixError> {
+        storage(meter, samples.len() * std::mem::size_of::<BigRational>())?;
+        let mut differences: Vec<_> = samples.iter().map(|(_, value)| value.clone()).collect();
+        for k in 1..differences.len() {
+            steps(meter, 2 * (differences.len() - k))?;
+            let divisor = BigRational::from_integer((k as u64).into());
+            for i in (k..differences.len()).rev() {
+                differences[i] = (&differences[i] - &differences[i - 1]) / &divisor;
+            }
+        }
+        // Convert the Newton basis to monomials by nested multiplication.
+        use num_traits::One;
+        let mut result = Poly::new(
+            self.symbol.clone(),
+            vec![differences[self.degree_bound].clone()],
+        );
+        for i in (0..self.degree_bound).rev() {
+            let factor = Poly::new(
+                self.symbol.clone(),
+                vec![-&samples[i].0, BigRational::one()],
+            );
+            result = multiply(&result, &factor, meter)?
+                .add(&Poly::new(
+                    self.symbol.clone(),
+                    vec![differences[i].clone()],
+                ))
+                .map_err(poly_error)?;
+        }
+        Ok(result)
+    }
+
+    fn check_samples(
+        &self,
+        candidate: &Poly,
+        samples: &[(BigRational, BigRational)],
+        meter: &mut impl BudgetMeter,
+    ) -> Result<(), MatrixError> {
+        for (point, determinant) in samples {
+            steps(meter, 1 + 2 * candidate.coeffs.len())?;
+            if candidate.eval(point) != *determinant {
                 return Err(MatrixError::InvalidCertificate(
                     "polynomial determinant specialization".into(),
                 ));
@@ -415,11 +486,19 @@ fn checked<'a>(
 ) -> Result<Option<Expr>, MatrixError> {
     let mut meter = Work::with_step_limit(caller, MAX_WORK);
     steps(&mut meter, 1)?;
-    let Some(band) = Band::read(n, entries, structure, &mut meter)? else {
+    let Some(source) = PolynomialMatrix::read(n, entries, structure, &mut meter)? else {
         return Ok(None);
     };
-    let candidate = band.principal_minors(&mut meter)?;
-    band.verify(&candidate, &mut meter)?;
+    let samples = source.samples(&mut meter)?;
+    let candidate = if source.upper || source.lower {
+        source.principal_minors(&mut meter)?
+    } else {
+        source.interpolate(&samples, &mut meter)?
+    };
+    // Each sample has its own checked LU. Agreement at d+1 distinct points
+    // proves the candidate for every value of the original generator.
+    source.validate_candidate(&candidate, &mut meter)?;
+    source.check_samples(&candidate, &samples, &mut meter)?;
     storage(&mut meter, candidate.coeffs.len() * 128)?;
     let mut output = candidate.to_expr();
     // Dense polynomial coefficients are stored by degree. Public Add equality
@@ -433,12 +512,12 @@ fn checked<'a>(
 }
 
 impl Matrix {
-    pub(crate) fn hessenberg_polynomial_det(&self) -> Result<Option<Expr>, MatrixError> {
+    pub(crate) fn univariate_polynomial_det(&self) -> Result<Option<Expr>, MatrixError> {
         let n = self.rows;
         checked(
             n,
             self.data.iter().enumerate().map(|(i, e)| (i / n, i % n, e)),
-            Structure::Hessenberg,
+            Structure::General,
             &mut Unbounded,
         )
     }
@@ -454,14 +533,19 @@ impl SparseMatrix {
 
     /// Checked polynomial determinant for either upper or lower Hessenberg structure.
     pub fn hessenberg_polynomial_det(&self) -> Result<Option<Expr>, MatrixError> {
-        self.metered_hessenberg_polynomial_det(&mut Unbounded)
+        self.polynomial_det(Structure::Hessenberg, &mut Unbounded)
     }
 
-    pub(crate) fn metered_hessenberg_polynomial_det(
+    /// Checked determinant of a matrix over Q[x] on any sparsity pattern.
+    pub fn univariate_polynomial_det(&self) -> Result<Option<Expr>, MatrixError> {
+        self.metered_univariate_polynomial_det(&mut Unbounded)
+    }
+
+    pub(crate) fn metered_univariate_polynomial_det(
         &self,
         meter: &mut impl BudgetMeter,
     ) -> Result<Option<Expr>, MatrixError> {
-        self.polynomial_det(Structure::Hessenberg, meter)
+        self.polynomial_det(Structure::General, meter)
     }
 
     fn polynomial_det(
@@ -499,6 +583,14 @@ impl SparseMatrix {
         self.verify_polynomial_det(candidate, Structure::Hessenberg)
     }
 
+    /// Check an independently supplied candidate against the original univariate matrix.
+    pub fn verify_univariate_polynomial_determinant(
+        &self,
+        candidate: &Poly,
+    ) -> Result<(), MatrixError> {
+        self.verify_polynomial_det(candidate, Structure::General)
+    }
+
     fn verify_polynomial_det(
         &self,
         candidate: &Poly,
@@ -509,7 +601,7 @@ impl SparseMatrix {
         }
         let mut caller = Unbounded;
         let mut meter = Work::with_step_limit(&mut caller, MAX_WORK);
-        let band = Band::read(
+        let band = PolynomialMatrix::read(
             self.rows(),
             self.entries().iter().map(|(&(r, c), e)| (r, c, e)),
             structure,
@@ -520,6 +612,8 @@ impl SparseMatrix {
                 "expected the requested univariate polynomial matrix structure".into(),
             )
         })?;
-        band.verify(candidate, &mut meter)
+        band.validate_candidate(candidate, &mut meter)?;
+        let samples = band.samples(&mut meter)?;
+        band.check_samples(candidate, &samples, &mut meter)
     }
 }

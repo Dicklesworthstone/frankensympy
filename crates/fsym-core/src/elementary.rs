@@ -1086,9 +1086,9 @@ fn rational_power(r: &BigRational, e: &BigRational) -> Expr {
         // allowance. Otherwise two held factors can recombine into this
         // same rational power and re-enter normalization.
         let magnitude = e.numer().abs().to_u64();
-        if magnitude.is_none_or(|p| {
-            !radical_integer_fits(&n, p, 0) || !radical_integer_fits(&d, p, 0)
-        }) {
+        if magnitude
+            .is_none_or(|p| !radical_integer_fits(&n, p, 0) || !radical_integer_fits(&d, p, 0))
+        {
             return raw_pow(Expr::Rational(r.clone()), Expr::Rational(e.clone()));
         }
         return integer_rational_power(&n, e) * integer_rational_power(&d, &(-e.clone()));

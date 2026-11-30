@@ -77,3 +77,18 @@ def test_hessenberg_companion_det_and_characteristic_polynomial(cls, transpose):
     assert matrix.charpoly(t).all_coeffs() == [1] + [0] * (n - 3) + [-Rational(3, 2), 0, 2]
     shifted = cls(n, n, lambda i, j: (t if i == j else 0) - edges.get((i, j), 0))
     assert shifted.det() == t**n - Rational(3, 2)*t**2 + 2
+
+
+@pytest.mark.parametrize("cls", [Matrix, ImmutableMatrix, SparseMatrix, ImmutableSparseMatrix])
+def test_general_polynomial_determinant_outside_both_hessenberg_bands(cls):
+    x = Symbol("x")
+    n = 11
+    # Three distant coordinates form a dense polynomial block. Its first
+    # principal pivot vanishes at zero. The smaller identity block is inert.
+    block = [[x, 1, 2], [3, x*x, Rational(1, 2)], [-2, 4, x+1]]
+    indices = (1, 5, 10)
+    entries = {(i, i): 1 for i in range(n) if i not in indices}
+    entries.update({(i, j): block[r][c] for r, i in enumerate(indices)
+                    for c, j in enumerate(indices)})
+    matrix = cls(n, n, lambda i, j: entries.get((i, j), 0))
+    assert Poly(matrix.det(), x).all_coeffs() == [1, 1, 4, -5, 20]

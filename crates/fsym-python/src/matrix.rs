@@ -2384,6 +2384,14 @@ impl PySparseMatrix {
             .map_err(matrix_err)
     }
 
+    /// Checked polynomial determinant for any bounded sparse matrix over Q[x].
+    pub fn univariate_polynomial_det(&self) -> PyResult<Option<PyExpr>> {
+        self.inner
+            .univariate_polynomial_det()
+            .map(|value| value.map(PyExpr::from_expr))
+            .map_err(matrix_err)
+    }
+
     /// Borrowed sparse admission before any dense inertia storage.
     pub fn validate_rational_inertia_source(&self) -> PyResult<()> {
         self.inner

@@ -299,3 +299,43 @@ fn standard_sparse_determinant_charges_the_caller_through_reference_verification
         ));
     }
 }
+
+#[test]
+fn general_polynomial_det_handles_singular_samples_and_detects_late_mutants() {
+    let x = Symbol::new("x");
+    let input = Expr::Sym(x.clone());
+    // Weighted permutation with both distant orientations. Its determinant
+    // vanishes at -1, 0 and 1, three of the five interpolation points.
+    let entries = [
+        ((0, 6), input.clone() + Expr::from_i64(1)),
+        ((6, 0), input.clone() - Expr::from_i64(1)),
+        ((1, 1), input.clone().pow(Expr::from_i64(2))),
+        ((2, 2), Expr::from_i64(3)),
+        ((3, 3), Expr::from_i64(1)),
+        ((4, 4), Expr::from_i64(1)),
+        ((5, 5), Expr::from_i64(1)),
+    ];
+    let matrix = SparseMatrix::new(7, 7, entries.into_iter().collect()).unwrap();
+    let poly = |a: [i64; 5]| {
+        Poly::new(
+            x.clone(),
+            a.map(|v| BigRational::from_integer(v.into())).into(),
+        )
+    };
+    let expected = poly([0, 0, 3, 0, -3]);
+    assert!(matrix.hessenberg_polynomial_det().unwrap().is_none());
+    assert_eq!(
+        Poly::from_expr(&matrix.det().unwrap(), &x).unwrap(),
+        expected
+    );
+    matrix
+        .verify_univariate_polynomial_determinant(&expected)
+        .unwrap();
+    // Difference (x+2)(x+1)x(x-1) agrees at all except the last point.
+    assert!(matches!(
+        matrix.verify_univariate_polynomial_determinant(&poly([0, -2, 2, 2, -2])),
+        Err(MatrixError::InvalidCertificate(_))
+    ));
+    let singular = SparseMatrix::new(8, 8, matrix.entries().clone()).unwrap();
+    assert!(singular.det().unwrap().is_zero());
+}
