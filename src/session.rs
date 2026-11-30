@@ -1253,6 +1253,7 @@ impl Session {
                     | "SolveAndCertifyCompiledParametricSystem"
                     | "SolveAndCertifyCompiledResidualSystem"
                     | "SolveCompiledLeastSquares"
+                    | "SolveCompiledParametricLeastSquares"
                     | "SolveCompiledBoundedLeastSquares"
                     | "ReleaseCompiledResidualSystem"
                     | "EncloseResidualJacobian"

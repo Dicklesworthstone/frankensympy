@@ -629,6 +629,16 @@ pub enum CertificationRequest {
         #[serde(default)]
         options: CompiledStationarityOptions,
     },
+    /// Fit rectangular residuals in the unknown prefix with a fixed parameter
+    /// suffix. Stationarity is measured in unknown coordinates only.
+    SolveCompiledParametricLeastSquares {
+        schema_version: u32,
+        program: CompiledResidualSystemId,
+        initial: Vec<String>,
+        parameters: Vec<String>,
+        #[serde(default)]
+        options: CompiledStationarityOptions,
+    },
     /// Fit the original residuals subject to coordinate bounds in variable order.
     /// A null endpoint leaves that side open. Equal finite endpoints fix an axis.
     SolveCompiledBoundedLeastSquares {
@@ -1129,6 +1139,7 @@ impl CertificationRequest {
             | Self::SolveAndCertifyCompiledParametricSystem { schema_version, .. }
             | Self::SolveAndCertifyCompiledResidualSystem { schema_version, .. }
             | Self::SolveCompiledLeastSquares { schema_version, .. }
+            | Self::SolveCompiledParametricLeastSquares { schema_version, .. }
             | Self::SolveCompiledBoundedLeastSquares { schema_version, .. }
             | Self::ReleaseCompiledResidualSystem { schema_version, .. }
             | Self::RegisterParametricProblem { schema_version, .. }
@@ -1423,6 +1434,25 @@ pub enum CertificationResponse {
         backend: CompiledLeastSquaresBackend,
         outcome: &'static str,
         numeric_model: &'static str,
+        point: Vec<f64>,
+        residuals: Vec<f64>,
+        cost: f64,
+        gradient_norm: f64,
+        iterations: usize,
+        evaluations: usize,
+        termination: &'static str,
+        context_digest: [u8; 32],
+    },
+    CompiledParametricLeastSquaresSolved {
+        schema_version: u32,
+        system: ResidualSystemId,
+        program: CompiledResidualSystemId,
+        backend: CompiledLeastSquaresBackend,
+        outcome: &'static str,
+        numeric_model: &'static str,
+        unknowns: Vec<Symbol>,
+        parameter_variables: Vec<Symbol>,
+        parameters: Vec<f64>,
         point: Vec<f64>,
         residuals: Vec<f64>,
         cost: f64,
@@ -3793,6 +3823,15 @@ impl CertificationState {
             } => self
                 .compiled
                 .least_squares(program, &initial, backend, &options, budget),
+            CertificationRequest::SolveCompiledParametricLeastSquares {
+                program,
+                initial,
+                parameters,
+                options,
+                ..
+            } => self
+                .compiled
+                .parametric_least_squares(program, &initial, &parameters, &options, budget),
             CertificationRequest::SolveCompiledBoundedLeastSquares {
                 program,
                 initial,

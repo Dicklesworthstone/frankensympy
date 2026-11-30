@@ -61,6 +61,23 @@ struct ResidentProgram {
     program: VerifiedResidualSystem,
 }
 
+impl ResidentProgram {
+    fn parametric_axes(
+        &self,
+        count: usize,
+        budget: &mut RequestBudget<'_>,
+    ) -> Result<(Vec<fsym_core::Symbol>, Vec<fsym_core::Symbol>), CertificationSessionError> {
+        let axes = self.program.vars();
+        charge(
+            budget,
+            axes.len() + 1,
+            axes.iter().map(|axis| axis.name.len() + 128).sum::<usize>()
+                + self.source.as_str().len(),
+        )?;
+        Ok((axes[..count].to_vec(), axes[count..].to_vec()))
+    }
+}
+
 #[derive(Default)]
 pub(super) struct CompiledState {
     programs: BTreeMap<CompiledResidualSystemId, ResidentProgram>,
@@ -312,14 +329,8 @@ impl CompiledState {
             options,
             budget,
         )?;
-        let axes = resident.program.vars();
-        charge(
-            budget,
-            axes.len() + 1,
-            axes.iter().map(|axis| axis.name.len() + 128).sum::<usize>()
-                + resident.source.as_str().len(),
-        )?;
-        let dimension = proposal.root.len();
+        let (unknowns, parameter_variables) =
+            resident.parametric_axes(proposal.root.len(), budget)?;
         let response = CertificationResponse::CompiledParametricSystemSolved {
             schema_version: CERTIFICATION_REQUEST_SCHEMA,
             system: resident.source.clone(),
@@ -327,8 +338,8 @@ impl CompiledState {
             backend: method.backend(),
             outcome: "approximate",
             numeric_model: "binary64",
-            unknowns: axes[..dimension].to_vec(),
-            parameter_variables: axes[dimension..].to_vec(),
+            unknowns,
+            parameter_variables,
             parameters,
             root: proposal.root,
             residual_norm: proposal.residual_norm,
@@ -368,6 +379,58 @@ impl CompiledState {
             backend,
             outcome: "approximate",
             numeric_model: "binary64",
+            point: proposal.point,
+            residuals: proposal.residuals,
+            cost: proposal.cost,
+            gradient_norm: proposal.gradient_norm,
+            iterations: proposal.iterations,
+            evaluations: proposal.evaluations,
+            termination: match proposal.termination {
+                LeastSquaresTermination::GradientTolerance => "gradient_tolerance",
+            },
+            context_digest: resident.context_digest,
+        };
+        admit_response(&response, budget)?;
+        Ok(response)
+    }
+
+    pub(super) fn parametric_least_squares(
+        &self,
+        id: CompiledResidualSystemId,
+        initial: &[String],
+        parameters: &[String],
+        options: &CompiledStationarityOptions,
+        budget: &mut RequestBudget<'_>,
+    ) -> Result<CertificationResponse, CertificationSessionError> {
+        budget.checkpoint()?;
+        let resident = self
+            .programs
+            .get(&id)
+            .ok_or(CertificationSessionError::UnknownCompiledSystem)?;
+        let program = &resident.program;
+        fsym_numeric_consumer::validate_sparse_root_shape(program.num_vars(), program.num_residuals())?;
+        let controls = super::compiled_solvers::least_squares_controls(options, budget)?;
+        let (initial, parameters) = super::compiled_solvers::parametric_values(
+            program.num_vars(),
+            initial.len(),
+            initial,
+            parameters,
+            budget,
+        )?;
+        let proposal = fsym_numeric_consumer::sparse_least_squares_parametric_with_meter(
+            program, &initial, &parameters, &controls, budget,
+        )?;
+        let (unknowns, parameter_variables) = resident.parametric_axes(initial.len(), budget)?;
+        let response = CertificationResponse::CompiledParametricLeastSquaresSolved {
+            schema_version: CERTIFICATION_REQUEST_SCHEMA,
+            system: resident.source.clone(),
+            program: id,
+            backend: CompiledLeastSquaresBackend::Sparse,
+            outcome: "approximate",
+            numeric_model: "binary64",
+            unknowns,
+            parameter_variables,
+            parameters,
             point: proposal.point,
             residuals: proposal.residuals,
             cost: proposal.cost,

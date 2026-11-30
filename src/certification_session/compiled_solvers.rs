@@ -261,17 +261,18 @@ pub(super) fn solve_parametric_root(
             validate_sparse_root_shape(total, system.num_residuals())?;
             initial.len()
         }
-        ParametricRootMethod::Dense => system.num_residuals(),
+        ParametricRootMethod::Dense => {
+            if total > MAX_CONSUMER_VARIABLES {
+                return Err(SystemConsumerError::InvalidRequest(
+                    "dense parametric roots accept at most 16 total variables",
+                )
+                .into());
+            }
+            system.num_residuals()
+        }
     };
-    if !(1..total).contains(&unknowns) {
-        return Err(SystemConsumerError::InvalidRequest(
-            "parametric roots require nonempty unknown and parameter groups",
-        )
-        .into());
-    }
     let guards = root_controls(options, budget)?;
-    let initial = numeric_values(initial, unknowns, "initial unknowns", budget)?;
-    let parameters = numeric_values(parameters, total - unknowns, "parameters", budget)?;
+    let (initial, parameters) = parametric_values(total, unknowns, initial, parameters, budget)?;
     let proposal = match method {
         ParametricRootMethod::Sparse => sparse_newton_refine_parametric_with_meter(
             system,
@@ -286,6 +287,24 @@ pub(super) fn solve_parametric_root(
     }?;
     budget.checkpoint()?;
     Ok((proposal, parameters))
+}
+
+pub(super) fn parametric_values(
+    total: usize,
+    unknowns: usize,
+    initial: &[String],
+    parameters: &[String],
+    budget: &mut RequestBudget<'_>,
+) -> Result<(Vec<f64>, Vec<f64>), CertificationSessionError> {
+    if !(1..total).contains(&unknowns) {
+        return Err(SystemConsumerError::InvalidRequest(
+            "parametric solvers require nonempty unknown and parameter groups",
+        )
+        .into());
+    }
+    let initial = numeric_values(initial, unknowns, "initial unknowns", budget)?;
+    let parameters = numeric_values(parameters, total - unknowns, "parameters", budget)?;
+    Ok((initial, parameters))
 }
 
 /// Solve at the parameter midpoint and propose one exact uniform witness.

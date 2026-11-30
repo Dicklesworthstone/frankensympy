@@ -754,7 +754,7 @@ source and replay it under new session-local names:
 The product is `[-5,3,0]`. The received handle also supports
 `EvaluateResidualJacobian`, `EvaluateJacobianTransposeVectorProduct`,
 `SolveCompiledResidualSystem`, `SolveCompiledParametricSystem`,
-`SolveCompiledSparseParametricSystem`,
+`SolveCompiledSparseParametricSystem`, `SolveCompiledParametricLeastSquares`,
 `SolveCompiledLeastSquares`, reexport, and
 `ReleaseCompiledResidualSystem` just like a locally compiled program.
 
@@ -836,6 +836,7 @@ the registered source, or select a replacement backend after a refusal.
 | `SolveCompiledParametricSystem` | Fixed `frankennumpy` | A root of the unknown prefix at the supplied fixed parameter suffix |
 | `SolveCompiledSparseParametricSystem` | Sparse | A point meeting the residual tolerance on every row at fixed parameters, including rectangular systems |
 | `SolveCompiledLeastSquares` | `dense` or `sparse` | A point meeting the tolerance for the gradient of `0.5 * sum(residuals^2)` |
+| `SolveCompiledParametricLeastSquares` | Sparse | A point meeting the least-squares gradient tolerance in the unknown coordinates at the supplied fixed parameters |
 | `SolveCompiledBoundedLeastSquares` | Sparse | A feasible point meeting the projected-gradient tolerance on the supplied box |
 | `MinimizeCompiledObjective` | `dense` (default, 1–16 variables) or `sparse` (1–64 variables) | A point meeting the objective-gradient tolerance |
 
@@ -976,6 +977,15 @@ must meet the tolerance. The result identifies the sparse backend and returns
 the unknown axes and fixed parameters in their declared order. An
 underdetermined solve returns one candidate. Registered sources retain the
 session limits of 16 axes and 64 residuals.
+
+To fit inconsistent measurements at a fixed parameter, send
+`SolveCompiledParametricLeastSquares` with the same `program`, `initial` and
+`parameters`. The optional controls match `SolveCompiledLeastSquares`.
+For residuals `["x-p","x-p-2"]`, fixing `p=3` yields a fitted `x` near 4,
+residuals near `[1,-1]` and cost near 1. The reported gradient norm measures
+stationarity with respect to the unknowns. The response retains the typed
+axes, parameter values and every original residual, including rows that
+depend only on fixed parameters.
 
 The Python interface exposes the same reusable path:
 

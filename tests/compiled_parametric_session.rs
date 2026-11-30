@@ -417,3 +417,47 @@ fn sparse_parameter_root_refuses_stationary_nonzero_residual() {
     );
     retained(&session);
 }
+
+fn fit_fixed(session: &mut Session, initial: &[&str], parameters: &[&str]) -> Value {
+    call(
+        session,
+        "SolveCompiledParametricLeastSquares",
+        json!({"program":PROGRAM, "initial":initial, "parameters":parameters}),
+    )
+}
+
+#[test]
+fn fixed_data_fit_checks_unknown_stationarity_and_includes_parameter_only_rows_in_cost() {
+    let mut session = compiled(limits(), &["x-p", "x-p-2", "p"], &["x", "p"]);
+    for (p, value) in [("3", 3.0), ("-2", -2.0)] {
+        let result = success(fit_fixed(&mut session, &["0"], &[p]));
+        assert_eq!(result["kind"], "compiled_parametric_least_squares_solved");
+        assert_eq!(result["backend"], "sparse");
+        assert_eq!(result["outcome"], "approximate");
+        assert_eq!(result["termination"], "gradient_tolerance");
+        assert_eq!(result["parameter_variables"][0]["name"], "p");
+        assert_eq!(result["parameters"], json!([value]));
+        let x = result["point"][0].as_f64().unwrap();
+        assert!((x - value - 1.0).abs() < 1e-10);
+        let residuals = result["residuals"].as_array().unwrap();
+        assert_eq!(residuals.len(), 3);
+        for (actual, expected) in residuals.iter().zip([x - value, x - value - 2.0, value]) {
+            assert!((actual.as_f64().unwrap() - expected).abs() < 1e-12);
+        }
+        assert!((result["cost"].as_f64().unwrap() - (1.0 + 0.5 * value * value)).abs() < 1e-10);
+        assert!(result["gradient_norm"].as_f64().unwrap() <= 1e-10);
+    }
+}
+
+#[test]
+fn parameter_only_derivative_and_missing_suffix_refuse_without_losing_the_program() {
+    let mut session = compiled(limits(), &["x-sqrt(p)"], &["x", "p"]);
+    refused(
+        fit_fixed(&mut session, &["0"], &["0"]),
+        "numeric_evaluation_refused",
+    );
+    refused(fit_fixed(&mut session, &["0"], &[]), "invalid_input");
+    retained(&session);
+    let result = success(fit_fixed(&mut session, &["2"], &["4"]));
+    assert_eq!(result["iterations"], 0);
+}
