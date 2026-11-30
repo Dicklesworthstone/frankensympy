@@ -116,3 +116,24 @@ def test_general_irreducible_rational_block_uses_checked_samples(cls):
     edges[0, 3] = 2
     matrix = cls(n, n, lambda i, j: edges.get((i, j), 0))
     assert matrix.charpoly("s").all_coeffs() == [1] + [0]*(n-3) + [-2*third, 0, -third]
+
+
+@pytest.mark.parametrize("cls", [Matrix, ImmutableSparseMatrix])
+def test_large_connected_star_has_exact_characteristic_polynomial_and_spectrum(cls):
+    n = 82
+    # The two row-space directions give eigenvalues ±9 even with asymmetric
+    # edge weights. All 80 remaining eigenvalues are zero.
+    entries = {(0, j): Rational(j, 2) for j in range(1, n)}
+    entries.update({(j, 0): Rational(2, j) for j in range(1, n)})
+    matrix = cls(n, n, lambda i, j: entries.get((i, j), 0))
+    assert matrix.charpoly("t").all_coeffs() == [1, 0, -81] + [0]*(n-2)
+    assert matrix.eigenvals() == {0: 80, -9: 1, 9: 1}
+
+
+def test_low_rank_compression_preserves_additional_zero_eigenvalues():
+    # A is rank one and A² = 0. Its spectrum has n zeros, including the
+    # zero from the compressed 1x1 matrix, although its graph is complete.
+    n = 66
+    matrix = SparseMatrix(n, n, lambda i, j: 1 if j % 2 else -1)
+    assert matrix.charpoly().all_coeffs() == [1] + [0]*n
+    assert matrix.eigenvals() == {0: n}

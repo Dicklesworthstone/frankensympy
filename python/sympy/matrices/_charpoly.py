@@ -89,6 +89,70 @@ def _expression(coefficients, gen):
     return Add(*(_wrap(c) * gen**(n-i) for i, c in enumerate(coefficients) if c != zero))
 
 
+def _compress_low_rank(n, entries):
+    """Factor a large rational block A = L R and form R L on its row space.
+
+    Sylvester's determinant identity then gives charpoly(A) as
+    x**(n-r) * charpoly(R L), including the algebraic multiplicity of zero.
+    The input has already passed the rational source, height and axis checks.
+    """
+    from fractions import Fraction
+
+    rows = [{} for _ in range(n)]
+    for (i, j), entry in entries.items():
+        rows[i][j] = Fraction(entry.exact_numerator(), entry.exact_denominator())
+    basis = []
+    pivots = []
+    left = []
+    # Four independent rows keep exact intermediate minor sizes bounded.
+    # A fifth independent row terminates before it can grow the basis.
+    for source in rows:
+        _charge_nested_if_active(1 + len(source) + sum(len(b) for b in basis))
+        residual = source.copy()
+        weights = {}
+        for k, (pivot, row) in enumerate(zip(pivots, basis)):
+            weight = residual.get(pivot)
+            if weight is None:
+                continue
+            weights[k] = weight
+            for j, coefficient in row.items():
+                value = residual.get(j, 0) - weight*coefficient
+                if value:
+                    residual[j] = value
+                else:
+                    residual.pop(j, None)
+        if residual:
+            if len(basis) == 4:
+                raise NotImplementedError(
+                    "irreducible characteristic-polynomial blocks above degree 64 require rank at most 4")
+            pivot = min(residual)
+            weight = residual[pivot]
+            weights[len(basis)] = weight
+            pivots.append(pivot)
+            basis.append({j: value/weight for j, value in residual.items()})
+        left.append(weights)
+
+    # Reconstruct all original rows, including their structural zeros, before
+    # using the smaller matrix. This check uses no pivot or elimination steps.
+    for source, weights in zip(rows, left):
+        restored = {}
+        for k, weight in weights.items():
+            _charge_nested_if_active(1 + 2*len(basis[k]))
+            for j, coefficient in basis[k].items():
+                restored[j] = restored.get(j, 0) + weight*coefficient
+        if {j: v for j, v in restored.items() if v} != source:
+            raise RuntimeError("invalid rational matrix rank factorization")
+
+    reduced = {}
+    for i, row in enumerate(basis):
+        _charge_nested_if_active(1 + 2*len(basis)*len(row))
+        for j in range(len(basis)):
+            value = sum(c * left[k][j] for k, c in row.items() if j in left[k])
+            if value:
+                reduced[i, j] = _native.py_rational(value.numerator, value.denominator)
+    return len(basis), reduced
+
+
 def _block_factor(n, entries, gen):
     if n == 1:
         diagonal = entries.get((0, 0))
@@ -96,8 +160,9 @@ def _block_factor(n, entries, gen):
     if n <= 64 and (n > 32 or all(abs(row - col) <= 1 for row, col in entries)):
         return _shifted_determinant(n, entries, gen)
     if n > 64:
-        raise NotImplementedError(
-            "irreducible characteristic-polynomial block exceeds the checked degree limit of 64")
+        rank, reduced = _compress_low_rank(n, entries)
+        factor = _block_factor(rank, reduced, gen) if rank else 1
+        return gen**(n-rank) * factor
     _charge_nested_if_active(1 + n**4)
     block = sparse._NativeSparseMatrix(n, n, entries).to_dense()
     return _expression(block.checked_char_poly(), gen)
@@ -259,6 +324,10 @@ def _indexed_spectrum(poly, degree):
 
 
 def _block_eigenvalues(size, entries):
+    if size > 64:
+        rank, reduced = _compress_low_rank(size, entries)
+        roots = _block_eigenvalues(rank, reduced) if rank else []
+        return [Rational(0)]*(size-rank) + roots
     if size == 1:
         return [_wrap(entries.get((0, 0), sparse._REDUCTION_NATIVE_ZERO))]
     if size <= 32:
