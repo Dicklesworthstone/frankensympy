@@ -387,3 +387,19 @@ def test_large_sparse_triangular_publication_and_shared_request_limit():
     with supervised_callback_session(max_nested_steps=4):
         with pytest.raises(ValueError, match="budget exhausted"):
             coefficients.lower_triangular_solve(rhs)
+
+
+@native_only
+def test_triangular_request_refuses_before_materializing_rational_cells(monkeypatch):
+    from sympy.core import supervised_callback_session
+    from sympy.matrices import sparse
+
+    coefficients, rhs = SparseMatrix.eye(50), Matrix.ones(50, 1)
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("exhausted request reached per-cell admission")
+
+    monkeypatch.setattr(sparse, "_rational_source_snapshot", unexpected)
+    with supervised_callback_session(max_nested_steps=0):
+        with pytest.raises(ValueError, match="budget exhausted"):
+            coefficients.upper_triangular_solve(rhs)

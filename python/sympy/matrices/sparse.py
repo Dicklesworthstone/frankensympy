@@ -611,6 +611,19 @@ def _triangular_solve(matrix, rhs, *, lower):
         for item in inputs:
             _check_ingress(item)
 
+    # Charge dense conversion by area and sparse admission by stored cells.
+    work = 1
+    for item in inputs:
+        native, (height, width), surface, _ = item[2]
+        if item[1] is Matrix:
+            work += height * width
+        elif native is not None:
+            work += _STRUCTURAL_NATIVE_NNZ.__get__(native, _NativeSparseMatrix)
+        if surface is not None:
+            work += len(surface)
+    _charge_nested_if_active(work)
+    unchanged()
+
     sources = []
     for item in inputs:
         dense = item[1] is Matrix
@@ -618,17 +631,6 @@ def _triangular_solve(matrix, rhs, *, lower):
         if original is None:
             raise NotImplementedError("triangular solve requires literal exact rational entries")
         sources.append(original)
-    # Charge dense conversion by area and sparse admission by stored cells.
-    work = 1
-    for item in inputs:
-        native, (height, width), surface, _ = item[2]
-        if item[1] is Matrix:
-            work += height * width
-        else:
-            work += _STRUCTURAL_NATIVE_NNZ.__get__(native, _NativeSparseMatrix)
-        if surface is not None:
-            work += len(surface)
-    _charge_nested_if_active(work)
 
     def check_sources():
         unchanged()
