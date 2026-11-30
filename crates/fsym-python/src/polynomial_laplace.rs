@@ -4,6 +4,7 @@ use crate::binding::PySymbolBinding;
 use crate::expr::PyExpr;
 use crate::rational_laplace::validate_held_transform_domains;
 use crate::{rational_to_expr, to_value_error};
+use fsym_calculus::rational_laplace::forward_impulse::metered_impulse_laplace;
 use fsym_calculus::rational_laplace::{RationalLaplaceError, metered_laplace};
 use fsym_core::{Expr, Symbol};
 use fsym_runtime::{Budget, BudgetLimits, Dimension};
@@ -68,6 +69,7 @@ struct Scan<'a> {
     meter: &'a mut Budget,
     nodes: usize,
     text: usize,
+    contains_impulse: bool,
 }
 
 impl Scan<'_> {
@@ -183,6 +185,7 @@ impl Scan<'_> {
                 }
             }
             Expr::Function(name, children) => {
+                self.contains_impulse |= name == "DiracDelta";
                 self.name(name)?;
                 self.fanout(children.len())?;
                 let mut argument = Shape::outside();
@@ -257,13 +260,29 @@ pub fn polynomial_laplace_native(
             "Laplace input and output variables must be distinct",
         ));
     }
-    let shape = Scan {
+    let mut scan = Scan {
         variable: &time_variable,
         meter: &mut generator,
         nodes: 0,
         text: 0,
+        contains_impulse: false,
+    };
+    let shape = scan.visit(&source.inner, 0)?;
+    if scan.contains_impulse {
+        validate_held_transform_domains(&source.inner, &mut generator)?;
+        let (transform, abscissa) = metered_impulse_laplace(
+            &source.inner,
+            &time_variable,
+            &transform_variable,
+            &mut generator,
+            &mut verifier,
+        )
+        .map_err(laplace_error)?;
+        return Ok(Some((
+            PyExpr::from_expr(transform),
+            abscissa.map(rational_to_expr).map(PyExpr::from_expr),
+        )));
     }
-    .visit(&source.inner, 0)?;
     let denominator_bound = shape
         .blocks
         .saturating_mul(shape.degree.saturating_add(1))
@@ -279,10 +298,7 @@ pub fn polynomial_laplace_native(
         &mut generator,
         &mut verifier,
     )
-    .map_err(|error| match error {
-        RationalLaplaceError::Unsupported(message) => PyNotImplementedError::new_err(message),
-        error => to_value_error(error),
-    })?;
+    .map_err(laplace_error)?;
     charge(&mut generator, 1, 16_512)?;
     charge(&mut verifier, 1, 1)?;
     let (transform, abscissa) = checked.into_parts();
@@ -290,4 +306,11 @@ pub fn polynomial_laplace_native(
         PyExpr::from_expr(transform),
         abscissa.map(rational_to_expr).map(PyExpr::from_expr),
     )))
+}
+
+fn laplace_error(error: RationalLaplaceError) -> PyErr {
+    match error {
+        RationalLaplaceError::Unsupported(message) => PyNotImplementedError::new_err(message),
+        error => to_value_error(error),
+    }
 }

@@ -25,6 +25,7 @@ use std::sync::Arc;
 use thiserror::Error;
 
 pub mod distributional;
+pub mod forward_impulse;
 
 const MAX_DEGREE: usize = 32;
 const MAX_INTERNAL_DEGREE: usize = 96;
@@ -1644,6 +1645,16 @@ fn admit_time(
     variable: &Symbol,
     work: &mut Work<'_, impl BudgetMeter>,
 ) -> Result<usize> {
+    admit_time_source(source, time, variable, false, work)
+}
+
+fn admit_time_source(
+    source: &Expr,
+    time: &Symbol,
+    variable: &Symbol,
+    impulses: bool,
+    work: &mut Work<'_, impl BudgetMeter>,
+) -> Result<usize> {
     let mut text = variable.name.len().saturating_add(time.name.len());
     if text > MAX_TEXT {
         return Err(RationalLaplaceError::ResourceLimit("typed symbol names"));
@@ -1684,8 +1695,11 @@ fn admit_time(
             Expr::Add(children) | Expr::Mul(children) | Expr::Function(_, children) => {
                 if let Expr::Function(name, children) = node {
                     text = text.saturating_add(name.len());
-                    unsupported |= children.len() != 1
-                        || !matches!(name.as_str(), "exp" | "sin" | "cos" | "sinh" | "cosh");
+                    let ordinary = children.len() == 1
+                        && matches!(name.as_str(), "exp" | "sin" | "cos" | "sinh" | "cosh");
+                    let impulse =
+                        impulses && name == "DiracDelta" && matches!(children.len(), 1 | 2);
+                    unsupported |= !ordinary && !impulse;
                 }
                 if children.is_empty() || children.len() + pending.len() + visited > MAX_NODES {
                     return Err(RationalLaplaceError::ResourceLimit(
