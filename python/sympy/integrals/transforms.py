@@ -20,10 +20,7 @@ from ..core import (
     _native_expr,
     _lift_native_result,
     _symbol_binding,
-    _native_symbol_key,
-    _parse_result,
     _require_symbol,
-    _wrap,
     Pow,
     diff,
     expand,
@@ -351,40 +348,90 @@ def _laplace_abscissa(F: Any, s: Any) -> Any:
         return Max(*parts)
 
 
+class _UnknownStepSupport(Exception):
+    """The source has no established lower activation bound on the time ray."""
+
+
 def _heaviside_shift(f: Any, t: Any) -> Any:
-    """``(c, g)`` with ``f = Heaviside(t - c) * g(t)``, c > 0 constant."""
+    """Find the latest activation of lower step gates on the unilateral time ray."""
     from ..core import Mul
+    from ..functions.special.delta_functions import Heaviside
 
-    factors = list(f.args) if isinstance(f, Mul) else [f]
-    hs = [h for h in factors if type(h).__name__ == "Heaviside"]
-    if len(hs) != 1:
+    factors = f.args if isinstance(f, Mul) else (f,)
+    steps = [factor for factor in factors
+             if type(factor) is Heaviside and t in factor.args[0].free_symbols]
+    if not steps:
         return None
-    arg = expand(hs[0].args[0])
-    c = expand(t - arg)
-    if t in c.free_symbols or c == 0 or expand(arg - (t - c)) != 0:
-        return None
-    rest = Mul(*[h for h in factors if h is not hs[0]])
-    return c, rest
+    start = Integer(0)
+    for step in steps:
+        arg = step.args[0]
+        slope = diff(arg, t)
+        if t in slope.free_symbols or slope.is_positive is not True:
+            raise _UnknownStepSupport
+        intercept = arg.subs(t, 0)
+        if expand(arg - (slope*t + intercept)) != 0:
+            raise _UnknownStepSupport
+        cut = -intercept/slope
+        distance = cut - start
+        if distance.is_positive is True:
+            start = cut
+        elif distance.is_nonpositive is not True:
+            raise _UnknownStepSupport
+    retained = {id(step) for step in steps}
+    return start, Mul(*(factor for factor in factors if id(factor) not in retained))
 
 
-def _laplace_F(expression: Any, t: Any, s: Any) -> Any:
+def _laplace_table(expression, t, s, noconds):
     from ..core import Add
-    from ..functions import exp as _exp
+    from ..functions.special.delta_functions import DiracDelta, Heaviside
+    from ..functions.elementary.miscellaneous import Max
 
-    expression = sympify(expression)
-    if isinstance(expression, Add):
-        return Add(*[_laplace_F(term, t, s) for term in expression.args])
+    if isinstance(expression, Add) and expression.has(Heaviside):
+        # Route each term through the public typed dispatch. In particular a
+        # delayed ordinary tail and a delta derivative use different kernels.
+        gated, rest = [], []
+        for term in expression.args:
+            (gated if term.has(Heaviside) else rest).append(term)
+        if len(gated) > 64:
+            raise ValueError("Laplace source exceeds 64 additive step terms")
+        if rest:
+            gated.append(Add(*rest, evaluate=False) if len(rest) > 1 else rest[0])
+        pieces = [laplace_transform(term, t, s, noconds=noconds) for term in gated]
+        if noconds:
+            if any(type(piece) is LaplaceTransform for piece in pieces):
+                raise _UnknownStepSupport
+            return Add(*pieces)
+        if any(type(value) is LaplaceTransform for value, _, _ in pieces):
+            raise _UnknownStepSupport
+        values, bounds, _ = zip(*pieces)
+        # This intersection of half-planes is sufficient even when distinct
+        # gated terms cancel. The checked regular kernel handles cancellations
+        # exactly when it admits the complete source.
+        finite_bounds = [bound for bound in bounds if bound != -oo]
+        return Add(*values), Max(*finite_bounds) if finite_bounds else -oo, True
+
     shifted = _heaviside_shift(expression, t)
     if shifted is not None:
-        # L{H(t - c) g(t)} = exp(-c*s) * L{g(t + c)}.
+        if s in expression.free_symbols:
+            raise ValueError("Laplace input must be independent of the transform variable")
         c, g = shifted
-        return _exp(-c * s) * _laplace_F(expand(g.subs(t, t + c)), t, s)
-    result = _native.laplace_expr(
-        str(_wrap(_native_expr(expression))),
-        _native_symbol_key(t),
-        _native_symbol_key(s),
-    )
-    return _parse_result(result)
+        if g.has(DiracDelta):
+            raise _UnknownStepSupport
+        body = g if c == 0 else expand(g.subs(t, t+c))
+        inner = laplace_transform(body, t, s, noconds=noconds)
+        multiplier = exp(-c*s) if c != 0 else Integer(1)
+        if noconds:
+            if type(inner) is LaplaceTransform:
+                raise _UnknownStepSupport
+            return multiplier*inner
+        value, bound, condition = inner
+        if type(value) is LaplaceTransform:
+            raise _UnknownStepSupport
+        return multiplier*value, bound, condition
+
+    result = _native_expr(expression).laplace_table(_symbol_binding(t), _symbol_binding(s))
+    result = _lift_native_result(result, expression, t, s)
+    return result if noconds else (result, _laplace_abscissa(result, s), True)
 
 
 def laplace_transform(expression: Any, t: Any, s: Any, noconds: bool = False, **kwargs: Any) -> Any:
@@ -394,6 +441,11 @@ def laplace_transform(expression: Any, t: Any, s: Any, noconds: bool = False, **
     ``a`` (Re(s) > a) unless ``noconds=True``. Polynomial-weighted
     rational-rate exponential and trigonometric terms use a checked native
     transform identity and an exact cancellation-aware convergence boundary.
+    Polynomial-weighted Dirac delta derivatives of orders 0 through 32 accept
+    nonconstant rational affine arguments. The lower limit at 0- includes
+    impulses at zero. Pure impulse sums converge for every finite s.
+    Affine lower steps clip their activation times to the unilateral time ray.
+    For sums of separately transformed terms, the returned half-plane is sufficient.
     """
     expression = _original_transform_source(expression)
     t_sym = _require_symbol(t)
@@ -406,10 +458,11 @@ def laplace_transform(expression: Any, t: Any, s: Any, noconds: bool = False, **
         result = LaplaceTransform(expression, t_sym, s_sym)
         return result if noconds else (result, Integer(0), True)
     if raw is None:
-        res = _laplace_F(expression, t_sym, s_sym)
-        if noconds:
-            return res
-        return (res, _laplace_abscissa(res, s_sym), True)
+        try:
+            return _laplace_table(expression, t_sym, s_sym, noconds)
+        except _UnknownStepSupport:
+            result = LaplaceTransform(expression, t_sym, s_sym)
+            return result if noconds else (result, Integer(0), True)
     raw_transform, raw_abscissa = raw
     res = _lift_native_result(raw_transform, expression, t_sym, s_sym)
     if noconds:

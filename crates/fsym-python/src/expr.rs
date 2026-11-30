@@ -570,6 +570,15 @@ impl PyExpr {
         ))
     }
 
+    /// Ordinary Laplace table over borrowed source terms and typed coordinates.
+    pub fn laplace_table(
+        &self,
+        time: &crate::binding::PySymbolBinding,
+        variable: &crate::binding::PySymbolBinding,
+    ) -> PyResult<PyExpr> {
+        crate::polynomial_laplace::typed_table(self, time, variable)
+    }
+
     /// Exact differentiation ∂expr / ∂var through the typed binding contract.
     ///
     /// The variable must be a [`PySymbolBinding`]: a printed name is refused,

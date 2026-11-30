@@ -70,6 +70,7 @@ struct Scan<'a> {
     nodes: usize,
     text: usize,
     contains_impulse: bool,
+    contains_step: bool,
 }
 
 impl Scan<'_> {
@@ -186,6 +187,7 @@ impl Scan<'_> {
             }
             Expr::Function(name, children) => {
                 self.contains_impulse |= name == "DiracDelta";
+                self.contains_step |= name == "Heaviside";
                 self.name(name)?;
                 self.fanout(children.len())?;
                 let mut argument = Shape::outside();
@@ -236,12 +238,11 @@ impl Scan<'_> {
     }
 }
 
-#[pyfunction]
-pub fn polynomial_laplace_native(
-    source: &PyExpr,
+fn variables(
     time_variable: &PySymbolBinding,
     transform_variable: &PySymbolBinding,
-) -> PyResult<Option<(PyExpr, Option<PyExpr>)>> {
+    meter: &mut Budget,
+) -> PyResult<(Symbol, Symbol)> {
     let names = time_variable
         .name
         .len()
@@ -250,9 +251,7 @@ pub fn polynomial_laplace_native(
         .ok_or_else(|| {
             PyValueError::new_err("Laplace variable names exceed their bounded envelope")
         })?;
-    let mut generator = budget();
-    let mut verifier = budget();
-    charge(&mut generator, 2, names + 256)?;
+    charge(meter, 2, names + 256)?;
     let time_variable = time_variable.to_symbol();
     let transform_variable = transform_variable.to_symbol();
     if time_variable == transform_variable {
@@ -260,14 +259,59 @@ pub fn polynomial_laplace_native(
             "Laplace input and output variables must be distinct",
         ));
     }
+    Ok((time_variable, transform_variable))
+}
+
+/// Evaluate the legacy elementary table without erasing assumptions or Dummy
+/// identities by printing and reparsing expressions. The callable boundary
+/// checks its own source, including originals constructed by a shift.
+pub(crate) fn typed_table(
+    source: &PyExpr,
+    time: &PySymbolBinding,
+    variable: &PySymbolBinding,
+) -> PyResult<PyExpr> {
+    let mut meter = budget();
+    let (time, variable) = variables(time, variable, &mut meter)?;
+    Scan {
+        variable: &time,
+        meter: &mut meter,
+        nodes: 0,
+        text: 0,
+        contains_impulse: false,
+        contains_step: false,
+    }
+    .visit(&source.inner, 0)?;
+    validate_held_transform_domains(&source.inner, &mut meter)?;
+    let result = fsym_calculus::laplace_transform(&source.inner, &time, &variable)
+        .map_err(to_value_error)?;
+    Ok(PyExpr::from_expr(result))
+}
+
+#[pyfunction]
+pub fn polynomial_laplace_native(
+    source: &PyExpr,
+    time_variable: &PySymbolBinding,
+    transform_variable: &PySymbolBinding,
+) -> PyResult<Option<(PyExpr, Option<PyExpr>)>> {
+    let mut generator = budget();
+    let mut verifier = budget();
+    let (time_variable, transform_variable) =
+        variables(time_variable, transform_variable, &mut generator)?;
     let mut scan = Scan {
         variable: &time_variable,
         meter: &mut generator,
         nodes: 0,
         text: 0,
         contains_impulse: false,
+        contains_step: false,
     };
     let shape = scan.visit(&source.inner, 0)?;
+    if scan.contains_impulse && scan.contains_step {
+        // The shell separates additive ordinary and singular terms. A step
+        // multiplied by a distribution must never use the ordinary shift law.
+        validate_held_transform_domains(&source.inner, &mut generator)?;
+        return Ok(None);
+    }
     if scan.contains_impulse {
         validate_held_transform_domains(&source.inner, &mut generator)?;
         let (transform, abscissa) = metered_impulse_laplace(
