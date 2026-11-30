@@ -441,6 +441,26 @@ fn adaptive_compiled_solve_covers_a_family_that_has_no_uniform_midpoint_contract
         assert!(receipt.root_enclosure()[0].contains(&root));
         assert!(receipt.solution_jacobian()[0][0].contains(&derivative));
     }
+
+    // Restrict the replayed cover, so both the root and its sensitivity are
+    // bound to the transported branch at the original closed endpoint.
+    let point = success(call(
+        &mut session,
+        "RestrictParametricFamily",
+        json!({
+            "source_family": "family:replayed", "family": "family:endpoint",
+            "parameter_domain": [interval("2", "2")], "max_leaves": 1,
+        }),
+    ));
+    assert_eq!(point["leaf_count"], 1);
+    assert_eq!(point["root_enclosure"], json!([interval("1/5", "1/5")]));
+    let slope = success(call(
+        &mut session,
+        "EncloseParametricSensitivity",
+        json!({"family": "family:endpoint", "sensitivity": "sensitivity:endpoint"}),
+    ));
+    let expected = json!([[interval("-4/25", "-4/25")]]);
+    assert_eq!(slope["solution_jacobian"], expected);
 }
 
 #[test]

@@ -171,7 +171,10 @@ fn integer_beta_order_is_folded_and_the_verifier_checks_both_representations() {
     unnormalized.transform = Expr::Mul(factors[1..].to_vec());
     assert!(verify_mellin_candidate(&source, &x, &s, &unnormalized, &mut Unbounded).is_err());
     let mut explicit = factors[1..].to_vec();
-    explicit.push(power(Expr::Function("gamma".into(), vec![Expr::from_i64(5)]), Expr::from_i64(-1)));
+    explicit.push(power(
+        Expr::Function("gamma".into(), vec![Expr::from_i64(5)]),
+        Expr::from_i64(-1),
+    ));
     unnormalized.transform = Expr::Mul(explicit);
     verify_mellin_candidate(&source, &x, &s, &unnormalized, &mut Unbounded).unwrap();
 }
