@@ -390,7 +390,9 @@ fn direct_triangular_substitution_checks_structure_and_the_original_multi_rhs_sy
     ] {
         let mut meter = RecordingMeter::default();
         assert_eq!(
-            matrix.metered_triangular_solve(&rhs, forward, &mut meter).unwrap(),
+            matrix
+                .metered_triangular_solve(&rhs, forward, &mut meter)
+                .unwrap(),
             expected
         );
         let mut cancelled = RecordingMeter {

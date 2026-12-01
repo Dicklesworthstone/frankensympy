@@ -31,6 +31,7 @@ use crate::finite_field_multivariate::{
     copied_polynomial, copy_terms, divide, empty, identity_zero, product, reference_add,
     reference_head, reference_product, same_ring,
 };
+use crate::radical::{CheckedIdealRadical, lex_initial_ideal, monomial_radical_powers};
 use crate::{
     PolyError, PrimeFieldMultivariatePolynomial as Polynomial,
     PrimeFieldMultivariateTerms as Terms, PrimeFieldPolynomial, TermOrder,
@@ -38,7 +39,6 @@ use crate::{
     checked_prime_field_elimination_ideal, checked_prime_field_factorization,
     checked_prime_field_groebner_basis,
 };
-use crate::radical::{CheckedIdealRadical, lex_initial_ideal, monomial_radical_powers};
 use fsym_budget::BudgetMeter;
 use fsym_core::Symbol;
 

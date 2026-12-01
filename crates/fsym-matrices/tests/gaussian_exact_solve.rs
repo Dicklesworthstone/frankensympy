@@ -116,7 +116,8 @@ fn hand_derived_integer_corpus_exercises_complex_pivots_and_rhs() {
                 let term = multiply(upper, x0);
                 let rhs = matrix(2, 1, &[d0, (b1.0 + term.0, b1.1 + term.1)], 1);
                 assert_eq!(
-                    lower.metered_gaussian_triangular_solve(&rhs, true, &mut Unbounded)
+                    lower
+                        .metered_gaussian_triangular_solve(&rhs, true, &mut Unbounded)
                         .unwrap(),
                     expected
                 );

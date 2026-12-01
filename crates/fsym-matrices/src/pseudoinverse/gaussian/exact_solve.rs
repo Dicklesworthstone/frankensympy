@@ -8,8 +8,8 @@
 //! at this acceptance boundary. All work shares the existing bounded ledger.
 
 use super::{
-    BudgetMeter, Constant, Expr, GaussianMatrix, Matrix, MatrixError, Operation, Result, Work, limit,
-    propose,
+    BudgetMeter, Constant, Expr, GaussianMatrix, Matrix, MatrixError, Operation, Result, Work,
+    limit, propose,
 };
 use fsym_proof_kernel::hermitian_inertia::{MAX_GAUSSIAN_SOURCE_DEPTH, MAX_GAUSSIAN_SOURCE_NODES};
 use num_traits::{One, Zero};

@@ -13,8 +13,8 @@ pub mod sparse;
 pub use sparse::*;
 pub mod structured;
 pub use structured::*;
-mod sparse_rref;
 mod determinant_blocks;
+mod sparse_rref;
 mod tridiagonal;
 pub use sparse_rref::{
     MAX_SPARSE_AFFINE_PARAMETER_NAME_BYTES, MAX_SPARSE_AFFINE_PARAMETER_TOTAL_BYTES,

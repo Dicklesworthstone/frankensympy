@@ -101,7 +101,9 @@ fn admit(
     work: &mut PolynomialWork<'_, impl BudgetMeter>,
 ) -> Result<(), PolyError> {
     if generators.is_empty() {
-        return Err(refused("zero-dimensional radical requires a nonempty variable ring"));
+        return Err(refused(
+            "zero-dimensional radical requires a nonempty variable ring",
+        ));
     }
     admit_sources(inputs, generators, work)
 }
@@ -904,12 +906,8 @@ pub fn checked_ideal_radical(
             parts.push(part);
         }
         if repeated {
-            let reduced = checked_groebner_basis(
-                &parts,
-                TermOrder::Lex,
-                &mut generation,
-                &mut verification,
-            )?;
+            let reduced =
+                checked_groebner_basis(&parts, TermOrder::Lex, &mut generation, &mut verification)?;
             let initial = lex_initial_ideal(
                 reduced.basis().iter().map(MultivariatePoly::terms),
                 generators.len(),

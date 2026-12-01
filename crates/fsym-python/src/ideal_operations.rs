@@ -374,13 +374,9 @@ pub fn ideal_radical_native(
     let (mut generator, mut verifier) = (budget(), budget());
     let variables = symbols(variables, &mut generator)?;
     let inputs = polynomials(equations, &variables, &mut generator)?;
-    let result = fsym_polys::checked_ideal_radical(
-        &inputs,
-        &variables,
-        &mut generator,
-        &mut verifier,
-    )
-    .map_err(to_value_error)?;
+    let result =
+        fsym_polys::checked_ideal_radical(&inputs, &variables, &mut generator, &mut verifier)
+            .map_err(to_value_error)?;
     let changed = result.changed_ideal();
     let ring_bytes = variables.iter().map(|symbol| symbol.name.len() + 128).sum();
     let values = lift_basis(result.basis(), ring_bytes, &mut generator, &mut verifier)?;
