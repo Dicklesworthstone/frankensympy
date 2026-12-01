@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use fsym_core::{BigInt, Constant, Expr, Symbol};
 use fsym_sets::SymSet;
 use fsym_sets::realline::{self, Piece, real_order};
-use num_traits::{Signed, Zero};
+use num_traits::Signed;
 
 use crate::SolverError;
 use crate::univariate::solve_univariate;

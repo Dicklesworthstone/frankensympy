@@ -14,6 +14,7 @@ pub use sparse::*;
 pub mod structured;
 pub use structured::*;
 mod sparse_rref;
+mod determinant_blocks;
 mod tridiagonal;
 pub use sparse_rref::{
     MAX_SPARSE_AFFINE_PARAMETER_NAME_BYTES, MAX_SPARSE_AFFINE_PARAMETER_TOTAL_BYTES,
@@ -998,7 +999,9 @@ impl Matrix {
     /// Exact-rational determinant with caller-owned budgets and cancellation.
     ///
     /// Exact zero rectangles split the source into contiguous block triangular
-    /// factors. Each diagonal block uses the same Bareiss kernel, with the
+    /// factors. If these contiguous blocks exceed the work limit, strongly
+    /// connected components expose smaller blocks hidden by the input ordering.
+    /// Each diagonal block uses the same Bareiss kernel, with the
     /// operation bound applied to the sum of the block costs.
     /// Row least-common denominators produce an integer matrix; every Bareiss
     /// quotient must divide exactly, and the final determinant is divided by
@@ -1078,16 +1081,34 @@ impl Matrix {
                 start = end;
             }
         }
-        if operations > MAX_EXACT_DETERMINANT_OPS {
-            return Err(MatrixError::ResourceLimit(format!(
-                "exact determinant exceeds the operation limit of {MAX_EXACT_DETERMINANT_OPS}"
-            )));
-        }
+        // The cheap contiguous cuts may miss every block after a simultaneous
+        // permutation. Refine the partition before rejecting the source.
+        let axes = if operations > MAX_EXACT_DETERMINANT_OPS {
+            let (permutation, block_ends) = self.determinant_blocks(meter)?;
+            let mut start = 0;
+            let mut refined_operations = 0;
+            for &end in &block_ends {
+                refined_operations += 4 * ((end - start) as u128).pow(3);
+                start = end;
+            }
+            if refined_operations > MAX_EXACT_DETERMINANT_OPS {
+                return Err(MatrixError::ResourceLimit(format!(
+                    "exact determinant exceeds the operation limit of {MAX_EXACT_DETERMINANT_OPS}"
+                )));
+            }
+            ends = block_ends;
+            Some(permutation)
+        } else {
+            None
+        };
         let mut product = BigRational::one();
         let mut start = 0;
         for end in ends {
             meter.checkpoint().map_err(determinant_meter_error)?;
-            let factor = self.bareiss_block_det(start, end, meter)?;
+            let factor = match &axes {
+                Some(order) => self.bareiss_block_det(order[start..end].iter().copied(), meter)?,
+                None => self.bareiss_block_det(start..end, meter)?,
+            };
             if product.is_one() || factor.is_zero() {
                 product = factor;
             } else if !factor.is_one() {
@@ -1113,17 +1134,22 @@ impl Matrix {
 
     fn bareiss_block_det<M: fsym_budget::BudgetMeter>(
         &self,
-        start: usize,
-        end: usize,
+        axes: impl ExactSizeIterator<Item = usize> + Clone,
         meter: &mut M,
     ) -> Result<BigRational, MatrixError> {
         use fsym_budget::Dimension;
         use fsym_core::arith::{metered_gcd, metered_subtract};
 
-        let n = end - start;
+        let n = axes.len();
         let one = BigInt::one();
         if n == 1 {
-            let (p, q) = determinant_entry_parts(&self.data[start * self.cols + start], &one)?;
+            let index = axes
+                .clone()
+                .next()
+                .ok_or(MatrixError::ArithmeticInvariantViolation(
+                    "singleton determinant block has no axis",
+                ))?;
+            let (p, q) = determinant_entry_parts(&self.data[index * self.cols + index], &one)?;
             if q.is_one() {
                 return Ok(BigRational::from_integer(determinant_clone(p, meter)?));
             }
@@ -1148,12 +1174,12 @@ impl Matrix {
         })?;
         let mut work_bits = 0u64;
         let mut scale_product = BigInt::one();
-        for row in self.data.chunks_exact(self.cols).skip(start).take(n) {
-            let row = &row[start..end];
+        for row_index in axes.clone() {
+            let row = &self.data[row_index * self.cols..(row_index + 1) * self.cols];
             let mut scale = BigInt::one();
-            for entry in row {
+            for col in axes.clone() {
                 meter.checkpoint().map_err(determinant_meter_error)?;
-                let (_, denominator) = determinant_entry_parts(entry, &one)?;
+                let (_, denominator) = determinant_entry_parts(&row[col], &one)?;
                 if denominator.is_one() {
                     continue;
                 }
@@ -1163,8 +1189,8 @@ impl Matrix {
                 scale = determinant_product(&scale, &factor, meter)?;
             }
             scale_product = determinant_product(&scale_product, &scale, meter)?;
-            for entry in row {
-                let (numerator, denominator) = determinant_entry_parts(entry, &one)?;
+            for col in axes.clone() {
+                let (numerator, denominator) = determinant_entry_parts(&row[col], &one)?;
                 let value = if scale.is_one() {
                     determinant_clone(numerator, meter)?
                 } else {
