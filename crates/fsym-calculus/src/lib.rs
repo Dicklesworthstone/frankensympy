@@ -1819,6 +1819,19 @@ fn continuous_shape(expr: &Expr, var: &Symbol, to: &Expr) -> bool {
             || series::avoids_principal_cut(&base.subs(&HashMap::from([(var.clone(), to.clone())])))
     };
     match expr {
+        Expr::Function(name, args) if name == "atan2" => {
+            let [y, x] = args.as_slice() else {
+                return false;
+            };
+            let at = HashMap::from([(var.clone(), to.clone())]);
+            let (y_at, x_at) = (y.subs(&at), x.subs(&at));
+            fsym_core::assume::is_real(&x_at)
+                && fsym_core::assume::is_real(&y_at)
+                && (gruntz::constant_sign(&x_at) == Some(1)
+                    || matches!(gruntz::constant_sign(&y_at), Some(1 | -1)))
+                && continuous_shape(y, var, to)
+                && continuous_shape(x, var, to)
+        }
         Expr::Function(name, args) => {
             !matches!(
                 name.as_str(),

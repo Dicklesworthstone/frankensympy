@@ -675,11 +675,96 @@ pub fn rational_expression_limit(
     point: &RationalLimitPoint,
     direction: LocalDirection,
 ) -> Result<Option<RationalDirectionalLimit>> {
+    Ok(expression_local_order(expression, variable, point)?
+        .map(|analysis| analysis.verification().limit(direction)))
+}
+
+fn expression_local_order(
+    expression: &Expr,
+    variable: &Symbol,
+    point: &RationalLimitPoint,
+) -> Result<Option<RationalLocalAnalysis>> {
     let Some((numerator, denominator)) = rational_expression_parts(expression, variable)? else {
         return Ok(None);
     };
-    let analysis = rational_local_order(&numerator, &denominator, point)?;
-    Ok(Some(analysis.verification().limit(direction)))
+    rational_local_order(&numerator, &denominator, point).map(Some)
+}
+
+/// Approach the principal argument along the leading real ray. A positive
+/// common scale leaves atan2 unchanged. When the ray lands on the negative
+/// horizontal axis, the eventual sign of y distinguishes -pi from +pi.
+fn angle_on_side(
+    y: &RationalLocalVerification,
+    x: &RationalLocalVerification,
+    negative_side: bool,
+) -> Result<Expr> {
+    let leading = |coordinate: &RationalLocalVerification| {
+        let value = coordinate.leading_coefficient().clone();
+        if negative_side && coordinate.order().is_some_and(|order| order % 2 != 0) {
+            -value
+        } else {
+            value
+        }
+    };
+    let order = y
+        .order()
+        .into_iter()
+        .chain(x.order())
+        .min()
+        .ok_or_else(|| refused("atan2 is undefined along the zero path"))?;
+    let y_lead = leading(y);
+    let x_lead = leading(x);
+    if x.order() == Some(order)
+        && y.order() != Some(order)
+        && x_lead.numer().is_negative()
+        && y_lead.numer().is_negative()
+    {
+        return Ok(-Expr::Const(Constant::Pi));
+    }
+    let component = |source_order, value| {
+        if source_order == Some(order) {
+            fsym_core::elementary::rational_expr(value)
+        } else {
+            Expr::from_i64(0)
+        }
+    };
+    let ray = [component(y.order(), y_lead), component(x.order(), x_lead)];
+    fsym_core::elementary::eval_function("atan2", &ray)
+        .ok_or_else(|| refused("cannot evaluate the limiting rational ray"))
+}
+
+fn rational_angle_limit(
+    y: &Expr,
+    x: &Expr,
+    variable: &Symbol,
+    point: &RationalLimitPoint,
+    direction: LocalDirection,
+) -> std::result::Result<Option<Expr>, crate::gruntz::LimitError> {
+    use crate::gruntz::LimitError;
+    let undetermined = |error: RationalLimitError| LimitError::Undetermined(error.to_string());
+    let Some(y) = expression_local_order(y, variable, point).map_err(undetermined)? else {
+        return Ok(None);
+    };
+    let Some(x) = expression_local_order(x, variable, point).map_err(undetermined)? else {
+        return Ok(None);
+    };
+    let side = |negative| {
+        angle_on_side(y.verification(), x.verification(), negative).map_err(undetermined)
+    };
+    match direction {
+        LocalDirection::Positive => side(false).map(Some),
+        LocalDirection::Negative => side(true).map(Some),
+        LocalDirection::Both => {
+            let right = side(false)?;
+            let left = side(true)?;
+            if left != right {
+                return Err(LimitError::DoesNotExist(format!(
+                    "left hand limit = {left} and right hand limit = {right}"
+                )));
+            }
+            Ok(Some(right))
+        }
+    }
 }
 
 /// Expand an original rational expression without evaluating away excluded
@@ -891,6 +976,12 @@ pub(crate) fn try_limit(
         }
         _ => return None,
     };
+    if let Expr::Function(name, args) = expression
+        && name == "atan2"
+        && let [y, x] = args.as_slice()
+    {
+        return rational_angle_limit(y, x, variable, &point, direction).transpose();
+    }
     Some(
         match rational_expression_limit(expression, variable, &point, direction) {
             Ok(None) => return None,
