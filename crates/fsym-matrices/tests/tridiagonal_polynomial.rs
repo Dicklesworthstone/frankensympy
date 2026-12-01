@@ -361,3 +361,34 @@ fn general_irreducible_characteristic_pencil_exceeds_dense_block_limit() {
         Poly::from_expr(&expected, &x).unwrap()
     );
 }
+
+#[test]
+fn mixed_row_and_column_degree_bound_admits_a_polynomial_arrowhead() {
+    // Both naive degree sums are 72. Each monomial can take at most one
+    // nonconstant entry in the last row and one in the last column, giving degree 8.
+    // With an identity leading block, the exact Schur complement is 1-17x^8.
+    let x = Symbol::new("x");
+    let n = 18;
+    let fourth = Expr::Sym(x.clone()).pow(Expr::from_i64(4));
+    let hub = n - 1;
+    let mut entries = std::collections::BTreeMap::new();
+    for i in 0..n {
+        entries.insert((i, i), Expr::from_i64(1));
+        if i != hub {
+            entries.insert((hub, i), fourth.clone());
+            entries.insert((i, hub), fourth.clone());
+        }
+    }
+    let a = SparseMatrix::new(n, n, entries).unwrap();
+    let expected = Expr::from_i64(1) - Expr::from_i64(17) * fourth.clone() * fourth;
+    let expected = Poly::from_expr(&expected, &x).unwrap();
+    assert_eq!(Poly::from_expr(&a.det().unwrap(), &x).unwrap(), expected);
+    a.verify_univariate_polynomial_determinant(&expected)
+        .unwrap();
+    let mut forged = expected.clone();
+    forged.coeffs[8] = BigRational::from_integer((-16).into());
+    assert!(matches!(
+        a.verify_univariate_polynomial_determinant(&forged),
+        Err(MatrixError::InvalidCertificate(_))
+    ));
+}

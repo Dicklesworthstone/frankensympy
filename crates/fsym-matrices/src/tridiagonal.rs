@@ -186,6 +186,44 @@ fn multiply(a: &Poly, b: &Poly, meter: &mut impl BudgetMeter) -> Result<Poly, Ma
     a.mul(b).map_err(poly_error)
 }
 
+// A determinant monomial uses at most one cell on either axis. Start by
+// paying the largest degree in every column. Paying a whole row instead can
+// lower each column whose unique maximum is in that row to its runner-up.
+// Those column savings are disjoint between rows, so all profitable rows
+// can be selected together. Swapping axes gives another valid bound.
+#[derive(Clone, Copy, Default)]
+struct DegreePeak {
+    degree: usize,
+    runner_up: usize,
+    owner: usize,
+}
+
+impl DegreePeak {
+    fn record(&mut self, degree: usize, owner: usize) {
+        if degree > self.degree {
+            self.runner_up = self.degree;
+            self.degree = degree;
+            self.owner = owner;
+        } else {
+            // A tied maximum has no savings when just one axis is removed.
+            self.runner_up = self.runner_up.max(degree);
+        }
+    }
+}
+
+fn degree_cover(rows: &[DegreePeak], columns: &[DegreePeak], savings: &mut [usize]) -> usize {
+    savings.fill(0);
+    let mut bound = 0;
+    for column in columns {
+        bound += column.degree;
+        savings[column.owner] += column.degree - column.runner_up;
+    }
+    for (row, &saved) in rows.iter().zip(savings.iter()) {
+        bound -= saved.saturating_sub(row.degree);
+    }
+    bound
+}
+
 struct PolynomialMatrix<'a> {
     n: usize,
     symbol: &'a Symbol,
@@ -216,8 +254,10 @@ impl<'a> PolynomialMatrix<'a> {
             symbol: None,
             nodes: 0,
         };
-        storage(meter, n * std::mem::size_of::<usize>())?;
-        let mut row_degrees = vec![0; n];
+        storage(meter, n * std::mem::size_of::<DegreePeak>())?;
+        let mut rows = vec![DegreePeak::default(); n];
+        storage(meter, n * std::mem::size_of::<DegreePeak>())?;
+        let mut columns = vec![DegreePeak::default(); n];
         let mut height = 0;
         let mut originals = Vec::new();
         let (mut upper, mut lower) = (true, true);
@@ -240,7 +280,8 @@ impl<'a> PolynomialMatrix<'a> {
             let Some(size) = source.inspect(entry, 0, meter)? else {
                 return Ok(None);
             };
-            row_degrees[r] = row_degrees[r].max(size.degree);
+            rows[r].record(size.degree, c);
+            columns[c].record(size.degree, r);
             height += size.height;
             if height > MAX_SOURCE_HEIGHT {
                 return Err(limit());
@@ -261,8 +302,11 @@ impl<'a> PolynomialMatrix<'a> {
         let Some(symbol) = source.symbol else {
             return Ok(None);
         };
-        // Each determinant monomial chooses exactly one entry from each row.
-        let degree_bound: usize = row_degrees.iter().sum();
+        steps(meter, 6 * n)?;
+        storage(meter, n * std::mem::size_of::<usize>())?;
+        let mut savings = vec![0; n];
+        let degree_bound = degree_cover(&rows, &columns, &mut savings)
+            .min(degree_cover(&columns, &rows, &mut savings));
         if degree_bound > MAX_DEGREE || n * (degree_bound + 1) > MAX_SAMPLE_ROWS {
             return Err(limit());
         }
@@ -615,5 +659,46 @@ impl SparseMatrix {
         band.validate_candidate(candidate, &mut meter)?;
         let samples = band.samples(&mut meter)?;
         band.check_samples(candidate, &samples, &mut meter)
+    }
+}
+
+#[cfg(test)]
+mod degree_tests {
+    use super::*;
+
+    #[test]
+    fn mixed_covers_bound_every_leibniz_term_in_three_dimensions() {
+        let permutations = [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ];
+        for pattern in 0..3usize.pow(9) {
+            let mut code = pattern;
+            let degrees: [[usize; 3]; 3] = std::array::from_fn(|_| {
+                std::array::from_fn(|_| {
+                    let digit = code % 3;
+                    code /= 3;
+                    digit
+                })
+            });
+            let mut rows = [DegreePeak::default(); 3];
+            let mut columns = rows;
+            for (r, row) in degrees.iter().enumerate() {
+                for (c, &degree) in row.iter().enumerate() {
+                    rows[r].record(degree, c);
+                    columns[c].record(degree, r);
+                }
+            }
+            let mut savings = [0; 3];
+            let bound = degree_cover(&rows, &columns, &mut savings)
+                .min(degree_cover(&columns, &rows, &mut savings));
+            for [i, j, k] in permutations {
+                assert!(bound >= degrees[0][i] + degrees[1][j] + degrees[2][k]);
+            }
+        }
     }
 }
