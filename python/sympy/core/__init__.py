@@ -1159,6 +1159,8 @@ def _literal_product_is_nan(values) -> bool:
 class Basic:
     """Base class for all SymPy objects in the compatibility shell."""
 
+    is_Integer = False
+
     __slots__ = ("_value", "_struct_args", "_surface_args")
 
     def __new__(cls, *args: Any, **kwargs: Any):
@@ -3966,6 +3968,7 @@ class Rational(Number):
 
 class Integer(Rational):
     __slots__ = ()
+    is_Integer = True
 
     def __new__(cls, i: int):
         v = _exact_integer_argument(i)

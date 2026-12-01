@@ -93,13 +93,17 @@ def _slot(descriptor, value):
         return _ABSENT
 
 
+class _FieldLimit(ValueError):
+    """The bounded exact field calculation reached its intrinsic envelope."""
+
+
 class _Work:
     def __init__(self):
         self.remaining = _MAX_WORK
 
     def charge(self, count=1):
         if count < 0 or count > self.remaining:
-            raise ValueError("minimal_polynomial exceeds its cumulative work limit")
+            raise _FieldLimit("minimal_polynomial exceeds its cumulative work limit")
         self.remaining -= count
         _charge_nested_if_active(count)
 
@@ -107,7 +111,7 @@ class _Work:
         self.charge()
         if (value.numerator.bit_length() > maximum
                 or value.denominator.bit_length() > maximum):
-            raise ValueError("minimal_polynomial exceeds its rational coefficient height limit")
+            raise _FieldLimit("minimal_polynomial exceeds its rational coefficient height limit")
         return value
 
 
@@ -166,7 +170,7 @@ class _Field:
                     coefficient = -coefficient
                 return {mask: coefficient}
         if len(self.radicands) == _MAX_GENERATORS:
-            raise ValueError("minimal_polynomial supports at most four independent square classes")
+            raise _FieldLimit("minimal_polynomial supports at most four independent square classes")
         index = len(self.squares)
         products = [self.work.number(square * value) for square in self.squares]
         self.radicands.append(value)
@@ -192,7 +196,7 @@ class _Field:
 
     def power(self, value, exponent):
         if abs(exponent) > _MAX_POWER:
-            raise ValueError("minimal_polynomial integer power exceeds 1024")
+            raise _FieldLimit("minimal_polynomial integer power exceeds 1024")
         if exponent < 0:
             value, exponent = self.inverse(value), -exponent
         result = {0: Fraction(1)}
@@ -368,7 +372,7 @@ class _Source:
         self.nodes += 1
         self.work.charge()
         if self.nodes > _MAX_NODES or depth > _MAX_DEPTH:
-            raise ValueError("minimal_polynomial source exceeds its node or depth limit")
+            raise _FieldLimit("minimal_polynomial source exceeds its node or depth limit")
 
     def retain(self, descriptor, value):
         self.owners.append((value, type(value)))
@@ -398,7 +402,7 @@ class _Source:
             raise NotImplementedError("minimal_polynomial supports exact multiquadratic constants over QQ")
         children = value.args
         if len(children) > _MAX_NODES - self.nodes:
-            raise ValueError("minimal_polynomial source exceeds its node limit")
+            raise _FieldLimit("minimal_polynomial source exceeds its node limit")
         # Materialize all operands before applying multiplication, powers or
         # cancellation. A held undefined child cannot disappear under zero.
         values = [self.native(child, depth + 1) for child in children]
@@ -599,6 +603,40 @@ def _primitive_coefficients(coefficients, work):
         content = gcd(content, value)
     sign = 1 if integers[-1] > 0 else -1
     return [sign * value // content for value in integers]
+
+
+def _rational_multiquadratic_value(expression):
+    """Return a literal only if every irrational basis coefficient cancels.
+
+    Read the original expression, including all denominators, in the same
+    principal square-root embedding as minimal_polynomial. This is a
+    bounded optional simplify rule. Reaching its private field limits
+    declines the rule; caller cancellation and ownership errors propagate.
+    """
+    native = _slot(_VALUE, expression)
+    if type(native) is not _NATIVE_EXPR:
+        return None
+    # This borrowed native probe reads no Python children. Symbols, functions
+    # and inputs beyond the field grammar retain ordinary simplification.
+    try:
+        _NATIVE_SOURCE_SIZE(native)
+    except (NotImplementedError, ValueError):
+        return None
+    _require_original()
+    field = _Field(_Work())
+    source = _Source(field)
+    try:
+        coefficients = source.read(expression)
+    except (NotImplementedError, _FieldLimit, ZeroDivisionError):
+        source.unchanged()
+        return None
+    if not field.radicands or any(mask != 0 for mask in coefficients):
+        source.unchanged()
+        return None
+    value = coefficients.get(0, Fraction(0))
+    result = Rational(value.numerator, value.denominator)
+    source.unchanged()
+    return result
 
 
 def minimal_polynomial(ex, x=None, compose=True, polys=False, domain=None):

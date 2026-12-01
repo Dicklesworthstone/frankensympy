@@ -126,7 +126,10 @@ class DiophantineSourceDomainTests(unittest.TestCase):
         z = s.Symbol("integer_source_z", integer=True)
         for fixed, residual in enumerate((x-1, y-1, z-1)):
             total = s.Add(residual, s.Mul(0, x+y+z, evaluate=False), evaluate=False)
-            guarded = self.guarded_equation((x*x+1)*(z*z+1), residual)
+            # All three axes occur in the source. The two inactive axes occur
+            # only in a guard that is nonzero throughout the integer lattice.
+            u, v = (axis for i, axis in enumerate((x, y, z)) if i != fixed)
+            guarded = self.guarded_equation((u*u+1)*(v*v+1), residual)
             for source in (total, guarded):
                 with self.subTest(residual=residual, guarded=source is guarded):
                     result = s.diophantine(source, syms=(x, y, z))
@@ -146,6 +149,16 @@ class DiophantineSourceDomainTests(unittest.TestCase):
                         self.assertEqual(point[fixed], 1)
                         self.assertEqual(point[inactive[0]], a)
                         self.assertEqual(point[inactive[1]], b)
+
+    def test_guarded_source_omits_only_the_truly_absent_coordinate(self):
+        x, y = self.x, self.y
+        z = s.Symbol("integer_source_z", integer=True)
+        source = self.guarded_equation((x*x+1)*(z*z+1), x-1)
+        # z occurs in the cancelled guard and is a genuine free coordinate.
+        # y occurs only in the requested order and adds no coordinate.
+        n = s.Symbol("n1", integer=True)
+        self.assertEqual(s.diophantine(source, syms=(x, y, z)), {(1, n)})
+        self.assertEqual(s.diophantine(source, syms=(z, y, x)), {(n, 1)})
 
     def test_equality_normalization_uses_retained_sides_without_public_getters(self):
         x, y = self.x, self.y

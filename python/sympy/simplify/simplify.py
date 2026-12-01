@@ -34,6 +34,12 @@ def simplify(expr: Any, **kwargs: Any) -> Any:
         from ..core._surface_transforms import simplify as surface_simplify
 
         return surface_simplify(expr)
+    if type(expr) in (Add, Mul, Pow):
+        from ..polys.numberfields import _rational_multiquadratic_value
+
+        literal = _rational_multiquadratic_value(expr)
+        if literal is not None:
+            return literal
     from ..polys import cancel
 
     # Oracle-pinned: simplify cancels rational functions

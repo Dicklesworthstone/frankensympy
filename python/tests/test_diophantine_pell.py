@@ -32,6 +32,19 @@ class PellDiophantineTests(unittest.TestCase):
             points.add(tuple(int(coordinate) for coordinate in point))
         return points
 
+    def test_integer_class_flag_and_exact_conjugate_norms(self):
+        self.assertTrue(s.Integer(-1).is_Integer)
+        self.assertFalse(self.t.is_Integer)
+        self.assertFalse(s.Rational(1, 2).is_Integer)
+        root = s.sqrt(3)
+        a, b = 2 + root, 2 - root
+        # a*b = 1, so even negative powers have integral trace.
+        for n, trace in ((-4, 194), (-2, 14), (0, 2), (3, 52)):
+            result = s.simplify(a**n + b**n)
+            self.assertTrue(result.is_Integer)
+            self.assertEqual(result, trace)
+        self.assertFalse(s.simplify(a**-2).is_Integer)
+
     def test_known_fundamental_units_are_exact_python_integers(self):
         for d, norm, expected in (
             (2, 1, (3, 2)), (2, -1, (1, 1)), (3, 1, (2, 1)),
