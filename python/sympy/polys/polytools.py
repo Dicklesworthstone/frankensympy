@@ -354,6 +354,9 @@ class Poly(Basic):
         """Compute the content (GCD of coefficients) of this polynomial."""
         if _finitefield.is_finite(self):
             return Integer(0 if self.is_zero else 1)
+        exact = _coefficient_queries.query(self, "content")
+        if exact is not NotImplemented:
+            return exact
         from functools import reduce
         from ..core import Add, Rational
         if self._parametric:
@@ -404,12 +407,27 @@ class Poly(Basic):
             normalized = _finitefield.operation(self, "normalize")
             expression = object.__getattribute__(normalized, "__dict__")["_expr"]
             return (Integer(0 if expression == 0 else 1), normalized)
+        exact = _coefficient_queries.query(self, "primitive")
+        if exact is not NotImplemented:
+            return exact
         from ..core import expand
         cont = self.content()
         if cont == 0:
             return (Integer(0), Poly(0, *self._gens))
         prim_expr = expand(cancel(self.as_expr() / cont)) if self._parametric else expand(self.as_expr() / cont)
         return (cont, self._like(prim_expr))
+
+    def clear_denoms(self, convert: bool = False) -> Tuple[Any, "Poly"]:
+        """Clear rational denominators, optionally moving the result to ZZ."""
+        if type(convert) is not bool:
+            raise TypeError("convert must be a bool")
+        if _finitefield.is_finite(self):
+            return Integer(1), _finitefield.operation(self, "normalize")
+        operation = "clear_denoms_to_ring" if convert else "clear_denoms"
+        exact = _coefficient_queries.query(self, operation)
+        if exact is NotImplemented:
+            raise NotImplementedError("clear_denoms requires exact rational coefficients")
+        return exact
 
     @classmethod
     def from_list(cls, coeffs: Sequence[Any], gens: Any = None, **kwargs: Any) -> "Poly":

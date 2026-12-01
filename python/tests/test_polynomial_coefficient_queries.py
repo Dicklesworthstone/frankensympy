@@ -528,3 +528,68 @@ def test_native_projection_work_accumulates_across_queries_on_one_request():
             polynomial.coeffs()
     assert len(result) == 8
 
+
+@pytest.mark.parametrize("cls", CLASSES)
+@pytest.mark.parametrize("ring, scale", [("ZZ", 6), ("QQ", sp.Rational(6, 35))])
+def test_content_and_primitive_see_cancellation_in_multivariate_products(cls, ring, scale):
+    x, y = sp.symbols("x y")
+    source = scale * ((x + y)**2 - (x - y)**2)
+    polynomial = cls(source, y, x, domain=ring)
+    assert polynomial.content() == 4 * scale
+    factor, result = polynomial.primitive()
+    assert factor == 4 * scale
+    assert type(result) is cls
+    assert str(result.domain) == ring
+    assert result.gens == (y, x)
+    assert result.as_dict() == {(1, 1): 1}
+    assert result.content() == 1
+
+
+@pytest.mark.parametrize("convert", [False, True])
+@pytest.mark.parametrize("cls", CLASSES)
+def test_clearing_denominators_preserves_scaled_coefficients_and_declared_axes(cls, convert):
+    x, y, unused = sp.symbols("x y unused")
+    value = -sp.Rational(6, 35)*x**3 + sp.Rational(9, 14)*x*y - sp.Rational(3, 5)
+    p = cls(value, y, unused, x, domain="QQ")
+    denominator, cleared = p.clear_denoms(convert=convert)
+    assert denominator == 70
+    assert type(cleared) is cls
+    assert cleared.gens == p.gens
+    assert str(cleared.domain) == ("ZZ" if convert else "QQ")
+    assert cleared.as_dict() == {(0, 0, 3): -12, (1, 0, 1): 45, (0, 0, 0): -42}
+    content, primitive = p.primitive()
+    assert content == sp.Rational(3, 70)
+    assert primitive.as_dict() == {(0, 0, 3): -4, (1, 0, 1): 15, (0, 0, 0): -14}
+    assert str(primitive.domain) == "QQ"
+
+
+@pytest.mark.parametrize("cls", CLASSES)
+def test_zero_keeps_qq_and_both_unused_axes_under_normalization(cls):
+    x, y = sp.symbols("x y")
+    zero = cls(0, x, y, domain="QQ")
+    content, primitive = zero.primitive()
+    denominator, cleared = zero.clear_denoms()
+    assert (content, denominator) == (0, 1)
+    for result in (primitive, cleared):
+        assert type(result) is cls
+        assert result.gens == (x, y)
+        assert str(result.domain) == "QQ"
+        assert result.as_dict() == {}
+
+
+@native_only
+def test_normalization_refuses_a_noninteger_in_declared_zz_before_scaling():
+    x = sp.Symbol("x")
+    invalid = sp.Poly(x / 2, x, domain="ZZ")
+    for operation in (invalid.content, invalid.primitive, invalid.clear_denoms):
+        with pytest.raises(CoercionFailed):
+            operation()
+
+
+
+def test_clear_denoms_in_integer_ring_preserves_the_input():
+    x = sp.Symbol("x")
+    for polynomial in (sp.Poly(x+1, x), sp.Poly(x+1, x, domain="ZZ")):
+        denominator, result = polynomial.clear_denoms(convert=True)
+        assert denominator == 1
+        assert result is polynomial
