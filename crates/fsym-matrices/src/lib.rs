@@ -187,6 +187,20 @@ fn determinant_meter_error(error: fsym_budget::MeterError) -> MatrixError {
     }
 }
 
+fn determinant_rational_error(error: fsym_core::arith::RationalArithmeticError) -> MatrixError {
+    use fsym_core::arith::RationalArithmeticError;
+    match error {
+        RationalArithmeticError::Meter(error) => determinant_meter_error(error),
+        RationalArithmeticError::InvariantViolation(message) => {
+            MatrixError::ArithmeticInvariantViolation(message)
+        }
+        RationalArithmeticError::DivisionByZero => {
+            MatrixError::ArithmeticInvariantViolation("zero determinant denominator")
+        }
+        error => MatrixError::ResourceLimit(error.to_string()),
+    }
+}
+
 fn determinant_check_bits(bits: u64) -> Result<(), MatrixError> {
     if bits > MAX_EXACT_DETERMINANT_COEFFICIENT_BITS {
         return Err(MatrixError::ResourceLimit(format!(
@@ -983,6 +997,9 @@ impl Matrix {
 
     /// Exact-rational determinant with caller-owned budgets and cancellation.
     ///
+    /// Exact zero rectangles split the source into contiguous block triangular
+    /// factors. Each diagonal block uses the same Bareiss kernel, with the
+    /// operation bound applied to the sum of the block costs.
     /// Row least-common denominators produce an integer matrix; every Bareiss
     /// quotient must divide exactly, and the final determinant is divided by
     /// the product of the row scales. Arithmetic uses the metered integer
@@ -997,7 +1014,6 @@ impl Matrix {
         meter: &mut M,
     ) -> Result<Expr, MatrixError> {
         use fsym_budget::Dimension;
-        use fsym_core::arith::{metered_gcd, metered_subtract};
 
         meter.checkpoint().map_err(determinant_meter_error)?;
         self.validate_shape()?;
@@ -1005,17 +1021,6 @@ impl Matrix {
             return Err(MatrixError::NotSquare(self.rows, self.cols));
         }
         let n = self.rows;
-        let operations = (n as u128)
-            .checked_pow(3)
-            .and_then(|value| value.checked_mul(4))
-            .ok_or_else(|| {
-                MatrixError::ResourceLimit("determinant operation bound overflowed".to_string())
-            })?;
-        if operations > MAX_EXACT_DETERMINANT_OPS {
-            return Err(MatrixError::ResourceLimit(format!(
-                "exact determinant exceeds the operation limit of {MAX_EXACT_DETERMINANT_OPS}"
-            )));
-        }
         if n == 0 {
             let result = Expr::from_i64(1);
             meter.checkpoint().map_err(determinant_meter_error)?;
@@ -1024,7 +1029,17 @@ impl Matrix {
 
         let one = BigInt::one();
         let mut input_bits = 0u64;
-        for entry in &self.data {
+        // An entry (r,c) crosses every cut k in [min(r,c), max(r,c)).
+        // Prefix maxima therefore recognize an all-zero upper-right or
+        // lower-left rectangle at every cut during a single scan of the source.
+        meter
+            .charge_batch(&[
+                (Dimension::MemoryBytes, (n * 3 * size_of::<usize>()) as u64),
+                (Dimension::AllocationCount, 2),
+            ])
+            .map_err(determinant_meter_error)?;
+        let mut reach = vec![(0usize, 0usize); n];
+        for (index, entry) in self.data.iter().enumerate() {
             meter.checkpoint().map_err(determinant_meter_error)?;
             meter
                 .charge(Dimension::ComputeSteps, 1)
@@ -1037,9 +1052,84 @@ impl Matrix {
                 0,
                 numerator.bits().saturating_add(denominator.bits()),
             )?;
+            if !numerator.is_zero() {
+                let (row, col) = (index / n, index % n);
+                if row < col {
+                    reach[row].0 = reach[row].0.max(col);
+                } else if col < row {
+                    reach[col].1 = reach[col].1.max(row);
+                }
+            }
         }
 
-        let entries = self.data.len();
+        let mut ends = Vec::with_capacity(n);
+        let (mut above, mut below, mut start, mut operations) = (0, 0, 0, 0u128);
+        for (i, (right, down)) in reach.into_iter().enumerate() {
+            meter.checkpoint().map_err(determinant_meter_error)?;
+            meter
+                .charge(Dimension::ComputeSteps, 1)
+                .map_err(determinant_meter_error)?;
+            above = above.max(right);
+            below = below.max(down);
+            if above <= i || below <= i {
+                let end = i + 1;
+                operations += 4 * ((end - start) as u128).pow(3);
+                ends.push(end);
+                start = end;
+            }
+        }
+        if operations > MAX_EXACT_DETERMINANT_OPS {
+            return Err(MatrixError::ResourceLimit(format!(
+                "exact determinant exceeds the operation limit of {MAX_EXACT_DETERMINANT_OPS}"
+            )));
+        }
+        let mut product = BigRational::one();
+        let mut start = 0;
+        for end in ends {
+            meter.checkpoint().map_err(determinant_meter_error)?;
+            let factor = self.bareiss_block_det(start, end, meter)?;
+            if product.is_one() || factor.is_zero() {
+                product = factor;
+            } else if !factor.is_one() {
+                determinant_check_bits(product.numer().bits() + factor.numer().bits())?;
+                determinant_check_bits(product.denom().bits() + factor.denom().bits())?;
+                product = product
+                    .metered_mul(&factor, meter)
+                    .map_err(determinant_rational_error)?;
+            }
+            if product.is_zero() {
+                break;
+            }
+            start = end;
+        }
+        let result = if product.is_integer() {
+            Expr::Integer(determinant_clone(product.numer(), meter)?)
+        } else {
+            Expr::Rational(product)
+        };
+        meter.checkpoint().map_err(determinant_meter_error)?;
+        Ok(result)
+    }
+
+    fn bareiss_block_det<M: fsym_budget::BudgetMeter>(
+        &self,
+        start: usize,
+        end: usize,
+        meter: &mut M,
+    ) -> Result<BigRational, MatrixError> {
+        use fsym_budget::Dimension;
+        use fsym_core::arith::{metered_gcd, metered_subtract};
+
+        let n = end - start;
+        let one = BigInt::one();
+        if n == 1 {
+            let (p, q) = determinant_entry_parts(&self.data[start * self.cols + start], &one)?;
+            if q.is_one() {
+                return Ok(BigRational::from_integer(determinant_clone(p, meter)?));
+            }
+            return BigRational::metered_new(p, q, meter).map_err(determinant_rational_error);
+        }
+        let entries = n * n;
         let storage_bytes = entries
             .checked_mul(std::mem::size_of::<BigInt>())
             .and_then(|value| u64::try_from(value).ok())
@@ -1058,7 +1148,8 @@ impl Matrix {
         })?;
         let mut work_bits = 0u64;
         let mut scale_product = BigInt::one();
-        for row in self.data.chunks(n) {
+        for row in self.data.chunks_exact(self.cols).skip(start).take(n) {
+            let row = &row[start..end];
             let mut scale = BigInt::one();
             for entry in row {
                 meter.checkpoint().map_err(determinant_meter_error)?;
@@ -1100,9 +1191,7 @@ impl Matrix {
                 }
             }
             let Some(pivot_row) = pivot_row else {
-                let result = Expr::from_i64(0);
-                meter.checkpoint().map_err(determinant_meter_error)?;
-                return Ok(result);
+                return Ok(BigRational::zero());
             };
             if pivot_row != col {
                 for j in 0..n {
@@ -1143,33 +1232,12 @@ impl Matrix {
             "a nonempty determinant work matrix became empty",
         ))?;
         let determinant = if negate { -determinant } else { determinant };
-        let result = if scale_product.is_one() {
-            Expr::Integer(determinant)
+        if scale_product.is_one() {
+            Ok(BigRational::from_integer(determinant))
         } else {
-            let value =
-                BigRational::metered_new(&determinant, &scale_product, meter).map_err(|error| {
-                    match error {
-                        fsym_core::arith::RationalArithmeticError::Meter(error) => {
-                            determinant_meter_error(error)
-                        }
-                        fsym_core::arith::RationalArithmeticError::InvariantViolation(message) => {
-                            MatrixError::ArithmeticInvariantViolation(message)
-                        }
-                        fsym_core::arith::RationalArithmeticError::DivisionByZero => {
-                            MatrixError::ArithmeticInvariantViolation("zero determinant row scale")
-                        }
-                        error => MatrixError::ResourceLimit(error.to_string()),
-                    }
-                })?;
-            if value.is_integer() {
-                Expr::Integer(determinant_clone(value.numer(), meter)?)
-            } else {
-                Expr::Rational(value)
-            }
-        };
-        // No partially reduced determinant can escape a cancelled request.
-        meter.checkpoint().map_err(determinant_meter_error)?;
-        Ok(result)
+            BigRational::metered_new(&determinant, &scale_product, meter)
+                .map_err(determinant_rational_error)
+        }
     }
 
     /// Extract submatrix by removing given row and col.
@@ -3653,16 +3721,18 @@ mod tests {
 
     #[test]
     fn determinant_budget_and_cancellation_never_publish_a_partial_value() {
-        let matrix = Matrix::new(2, 2, vec![num(0), num(2), num(3), num(4)]).unwrap();
+        // A pivoted leading block and a coupled scalar block exercise both
+        // elimination and final multiplication at every cancellation point.
+        let matrix = Matrix::new(3, 3, [0, 2, 7, 3, 4, 5, 0, 0, 2].map(num).to_vec()).unwrap();
         let original = matrix.clone();
         let mut counted = DeterminantMeter::default();
-        assert_eq!(matrix.metered_det(&mut counted).unwrap(), num(-6));
+        assert_eq!(matrix.metered_det(&mut counted).unwrap(), num(-12));
         let limits = fsym_budget::BudgetLimits {
             dimensions: counted.charges,
             verifier_pool: 7,
         };
         let mut exact = fsym_budget::Budget::new(limits);
-        assert_eq!(matrix.metered_det(&mut exact).unwrap(), num(-6));
+        assert_eq!(matrix.metered_det(&mut exact).unwrap(), num(-12));
         for dimension in fsym_budget::Dimension::ALL {
             if counted.charges[dimension.index()] == 0 {
                 continue;
@@ -3691,7 +3761,12 @@ mod tests {
 
     #[test]
     fn determinant_preflights_resource_bounds_and_preserves_symbolic_lane() {
-        let too_large = Matrix::eye(136).unwrap();
+        // A cycle through all 136 axes prevents every block triangular cut.
+        let mut too_large = Matrix::eye(136).unwrap();
+        for row in 0..135 {
+            too_large.data[row * 136 + row + 1] = num(1);
+        }
+        too_large.data[135 * 136] = num(1);
         assert!(matches!(
             too_large.det(),
             Err(MatrixError::ResourceLimit(_))
@@ -3716,6 +3791,44 @@ mod tests {
             symbolic_large.det(),
             Err(MatrixError::ResourceLimit(_))
         ));
+    }
+
+    #[test]
+    fn determinant_large_block_triangular_rational_sources() {
+        let n = 140;
+        let mut source = Matrix::eye(n).unwrap();
+        // The leading block needs a row swap and has determinant -3/2.
+        source.data[0] = num(0);
+        source.data[1] = Expr::Rational(BigRational::new(3.into(), 4.into()));
+        source.data[n] = num(2);
+        // The trailing block has determinant -5. A nonzero entry couples the
+        // two blocks across the upper triangle without changing their product.
+        source.data[(n - 2) * n + n - 1] = num(2);
+        source.data[(n - 1) * n + n - 2] = num(3);
+        source.data[n - 1] = num(11);
+        let expected = Expr::Rational(BigRational::new(15.into(), 2.into()));
+        assert_eq!(source.det().unwrap(), expected);
+        assert_eq!(source.transpose().det().unwrap(), expected);
+        source.data[n] = num(0);
+        assert_eq!(source.det().unwrap(), num(0));
+        // A singular leading block cannot bypass admission of a later entry.
+        source.data[n - 1] = Expr::symbol("not_rational");
+        assert_eq!(
+            source.metered_det(&mut fsym_budget::Unbounded),
+            Err(MatrixError::UnsupportedDeterminantDomain)
+        );
+    }
+
+    #[test]
+    fn determinant_block_cuts_match_all_binary_three_by_three_sources() {
+        for mask in 0_i64..512 {
+            let a: [i64; 9] = std::array::from_fn(|i| (mask >> i) & 1);
+            // Full Leibniz expansion is independent of block detection and pivots.
+            let expected = a[0] * (a[4] * a[8] - a[5] * a[7]) - a[1] * (a[3] * a[8] - a[5] * a[6])
+                + a[2] * (a[3] * a[7] - a[4] * a[6]);
+            let matrix = Matrix::new(3, 3, a.into_iter().map(num).collect()).unwrap();
+            assert_eq!(matrix.det().unwrap(), num(expected), "mask {mask}");
+        }
     }
 
     #[test]
