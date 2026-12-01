@@ -8,8 +8,8 @@ Supported, exactly, with upstream's parametrizations:
   complete integer-lattice coverage checked by the native Smith solver;
 * shifted bilinear equations: every congruence-admitted divisor pair
   within the work bounds, or complete affine integer families;
-* finite integer point sets of affine binary quadratics with positive square
-  discriminant, including oblique and non-unimodular coordinate changes;
+* affine binary quadratics with positive square discriminant: finite integral
+  points in oblique coordinates or complete checked integer line families;
 * homogeneous binary quadratics that factor over QQ into lines;
 * definite binary quadratics within explicit integer-work bounds: every
   lattice point, including arbitrarily large translations within the
@@ -645,8 +645,8 @@ def _bilinear_integer_solutions(
     return points, None, None
 
 
-def _split_binary_integer_points(a, b, c, d, e, f):
-    """Pull all finite integral points back from two primitive linear forms.
+def _split_binary_integer_solutions(a, b, c, d, e, f):
+    """Pull integral points and affine lines back from two primitive forms.
 
     The coordinate map (x, y) -> (L, M) is invertible over Q. Its image
     over Z may be a proper sublattice, so both inverse coordinates must
@@ -682,8 +682,12 @@ def _split_binary_integer_points(a, b, c, d, e, f):
     pairs, fixed_l, fixed_m = _bilinear_integer_solutions(
         determinant*h, d*my-e*mx, e*lx-d*ly, determinant*f,
     )
-    if fixed_l is not None or fixed_m is not None:
-        raise NotImplementedError("diophantine: split conic has an affine line family")
+    # A fixed form is the complete line u*x+v*y=value. Its primitive
+    # coefficients make every integer value attainable. Undo an axis swap
+    # before passing any line to the checked affine lattice solver.
+    lines = [(v, u, value) if swapped else (u, v, value)
+             for u, v, value in ((lx, ly, fixed_l), (mx, my, fixed_m))
+             if value is not None]
     aa, bb, cc, dd, ee, ff = original
     points = set()
     for left, right in pairs:
@@ -696,7 +700,31 @@ def _split_binary_integer_points(a, b, c, d, e, f):
         if x*(aa*x + bb*y + dd) + y*(cc*y + ee) + ff:
             raise ArithmeticError("diophantine: original split conic residual check failed")
         points.add((x, y))
-    return points
+    return points, lines
+
+
+def _complete_split_quadratic(coeffs, variables, original_axes, param, work, source_snapshot):
+    """Present the complete union after the split-conic classification."""
+    from ..core import Integer
+
+    a, b, c, d, e, f = (coeffs.get(key, 0) for key in ("xx", "xy", "yy", "x", "y", "1"))
+    # The existing xy and homogeneous lanes retain their parameter conventions.
+    if not (a or c) or not (d or e or f):
+        return None
+    disc = b*b - 4*a*c
+    if disc <= 0 or isqrt(disc)**2 != disc:
+        return None
+    points, lines = _split_binary_integer_solutions(a, b, c, d, e, f)
+    solutions = {(Integer(x), Integer(y)) for x, y in points}
+    snapshots = []
+    x, y = variables
+    for u, v, value in lines:
+        family, snapshot = _complete_linear_family(
+            {x: u, y: v}, variables, -value, original_axes, work, param, source_snapshot,
+        )
+        solutions.update(family)
+        snapshots.extend(snapshot)
+    return solutions, snapshots
 
 
 def _diop_quadratic(coeffs: dict, x: Any, y: Any) -> set:
@@ -745,9 +773,6 @@ def _diop_quadratic(coeffs: dict, x: Any, y: Any) -> set:
     if disc < 0:
         return {(Integer(xv), Integer(yv))
                 for xv, yv in _definite_binary_integer_points(a, b, c, d, e, f)}
-    if disc > 0 and isqrt(disc)**2 == disc:
-        return {(Integer(xv), Integer(yv))
-                for xv, yv in _split_binary_integer_points(a, b, c, d, e, f)}
     raise NotImplementedError("diophantine: this binary quadratic class (Pell-type) is not supported")
 
 
@@ -939,9 +964,13 @@ def diophantine(eq: Any, param: Any = None, syms: Any = None, permute: bool = Fa
         from ._pell import quadratic_family
 
         try:
-            pell = quadratic_family(coeffs, var, original_axes, param, work, source_snapshot)
-            if pell is not None:
-                family, candidate_snapshot = pell
+            checked = quadratic_family(coeffs, var, original_axes, param, work, source_snapshot)
+            if checked is None:
+                checked = _complete_split_quadratic(
+                    coeffs, var, original_axes, param, work, source_snapshot,
+                )
+            if checked is not None:
+                family, candidate_snapshot = checked
                 result = admitted(family)
                 _linear_source_unchanged(source_snapshot, work)
                 _linear_source_unchanged(candidate_snapshot, work)
@@ -949,7 +978,7 @@ def diophantine(eq: Any, param: Any = None, syms: Any = None, permute: bool = Fa
         except _Unsupported:
             if work.failure is not None:
                 raise work.failure
-            raise NotImplementedError("diophantine: exact Pell work limit exceeded") from None
+            raise NotImplementedError("diophantine: exact quadratic work limit exceeded") from None
         return admitted(_diop_quadratic(coeffs, x, y))
     if deg == 2 and len(var) == 3:
         sq = {tuple(m): int(c) for m, c in terms}

@@ -4,9 +4,9 @@ from itertools import product
 
 import pytest
 
-from sympy import Eq, Integer, diophantine, symbols
+from sympy import Add, Eq, Integer, Pow, diophantine, symbols
 from sympy.solvers.diophantine import (
-    _bilinear_integer_solutions, _definite_binary_integer_points, _split_binary_integer_points,
+    _bilinear_integer_solutions, _definite_binary_integer_points, _split_binary_integer_solutions,
 )
 
 
@@ -322,7 +322,7 @@ def test_oblique_split_conics_match_independent_complete_lattice_enumeration():
         for j, k in [(-2, 1), (0, 0), (1, -1)]:
             for n in [-6, -1, 3, 4, 6]:
                 coeffs = (u*w, u*z+v*w, v*z, j*w+k*u, j*z+k*v, j*k-n)
-                assert _split_binary_integer_points(*coeffs) == _brute_force(coeffs, 32)
+                assert _split_binary_integer_solutions(*coeffs) == (_brute_force(coeffs, 32), [])
 
 
 def test_translated_split_conic_preserves_large_offsets_and_content():
@@ -331,12 +331,67 @@ def test_translated_split_conic_preserves_large_offsets_and_content():
     shifted = _translated(coefficients, x_offset, y_offset)
     expected = {(x + x_offset, y + y_offset) for x, y in _brute_force(coefficients, 16)}
     for scale in (1, -1, -(10**100)):
-        assert _split_binary_integer_points(*(scale*c for c in shifted)) == expected
+        assert _split_binary_integer_solutions(*(scale*c for c in shifted)) == (expected, [])
 
 
-def test_split_conic_refuses_infinite_families_and_exhausted_divisor_search():
-    # (x+y-3)*(2*x-y+1) = 0 contains two complete lines.
-    with pytest.raises(NotImplementedError, match="line family"):
-        _split_binary_integer_points(2, 1, -1, -5, 4, -3)
+def test_split_conic_refuses_exhausted_divisor_search():
     with pytest.raises(NotImplementedError, match="bounded work limit"):
-        _split_binary_integer_points(1, 0, -1, 0, 0, -(10**20+1))
+        _split_binary_integer_solutions(1, 0, -1, 0, 0, -(10**20+1))
+
+
+@pytest.mark.parametrize("swapped", [False, True])
+@pytest.mark.parametrize("custom", [False, True])
+def test_split_lines_preserve_complete_upstream_parameters_and_coordinate_order(swapped, custom):
+    x, y = symbols("split_x split_y", integer=True)
+    prefix = symbols("k", integer=True) if custom else None
+    t = symbols("k_0" if custom else "t_0", integer=True)
+    n = symbols("n1", integer=True)
+    cases = [
+        ((x+y-3)*(2*x-y+1), {(t, 3-t), (t, 2*t+1)}),
+        ((2*x+3*y-5)*(x-y+7), {(3*t-5, 5-2*t), (t, t+7)}),
+        ((x+y-2)*(x-3), {(3, n), (t, 2-t)}),
+        ((x+y-2)*(y-3), {(n, 3), (t, 2-t)}),
+        ((x+y-2)*(2*x-3), {(t, 2-t)}),
+        ((2*x+2*y-1)*(2*x-2*y-1), set()),
+    ]
+    for equation, expected in cases:
+        ordered = (y, x) if swapped else (x, y)
+        actual = diophantine(equation, param=prefix, syms=ordered)
+        assert actual == ({(b, a) for a, b in expected} if swapped else expected)
+
+
+def test_translated_split_lines_cover_the_original_integer_lattice():
+    x, y = symbols("split_x split_y", integer=True)
+    t = symbols("t_0", integer=True)
+    # (2*x+y-1)*(-x+2*y+3). Each primitive direction takes steps
+    # of two along one axis. Both complete progressions must survive.
+    coeffs = (-2, 3, 2, 7, 1, -3)
+    actual = diophantine(_expression(coeffs, x, y))
+    points = {(int(first.subs(t, k)), int(second.subs(t, k)))
+              for first, second in actual for k in range(-40, 41)}
+    assert all(_residual(coeffs, a, b) == 0 for a, b in points)
+    assert {(a, b) for a, b in points if max(abs(a), abs(b)) <= 16} == _brute_force(coeffs, 16)
+
+
+def test_split_line_parameters_stay_independent_of_original_axes():
+    x, y = symbols("t_0 y", integer=True)
+    points = diophantine((x+y-3)*(2*x-y+1))
+    assert len(points) == 2
+    for first, second in points:
+        parameters = first.free_symbols | second.free_symbols
+        assert len(parameters) == 1 and parameters.isdisjoint({x, y})
+        parameter, = parameters
+        for k in (-3, 0, 7):
+            a, b = int(first.subs(parameter, k)), int(second.subs(parameter, k))
+            assert (a+b-3)*(2*a-b+1) == 0
+
+
+def test_split_line_cannot_drop_an_original_parameter_dependent_pole():
+    x, y = symbols("split_x split_y", integer=True)
+    polynomial = (x+y-2)*(x-3)
+    reciprocal = Pow(x+y-2, -1, evaluate=False)
+    source = Eq(Add(polynomial, reciprocal, evaluate=False), reciprocal, evaluate=False)
+    # The x=3 line intersects the excluded line at one parameter. Removing
+    # that parameter needs a conditional family, outside this tuple API.
+    with pytest.raises(NotImplementedError, match="original domains"):
+        diophantine(source)
