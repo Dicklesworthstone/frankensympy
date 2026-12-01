@@ -6,7 +6,7 @@ import pytest
 
 from sympy import Eq, Integer, diophantine, symbols
 from sympy.solvers.diophantine import (
-    _bilinear_integer_solutions, _definite_binary_integer_points,
+    _bilinear_integer_solutions, _definite_binary_integer_points, _split_binary_integer_points,
 )
 
 
@@ -288,7 +288,55 @@ def test_bilinear_coefficient_and_shape_refusals_are_explicit():
         _bilinear_integer_solutions(0, 1, 1, -1)
 
 
-def test_bilinear_expansion_does_not_misclassify_pell_equations():
+def test_bilinear_expansion_does_not_misclassify_nonunit_pell_equations():
     x, y = symbols("diophantine_x diophantine_y", integer=True)
     with pytest.raises(NotImplementedError, match="Pell-type"):
-        diophantine(x*x - 2*y*y - 1)
+        diophantine(x*x - 2*y*y - 2)
+
+
+@pytest.mark.parametrize("coefficients, expected", [
+    ((1, 0, -1, 0, 0, -15), {
+        (-8, -7), (-8, 7), (-4, -1), (-4, 1), (4, -1), (4, 1), (8, -7), (8, 7),
+    }),
+    ((1, 0, -1, 0, 0, -6), set()),
+    ((2, 1, -1, 3, -4, -5), {(-1, -3), (-1, -2), (1, -3), (1, 0)}),
+    ((4, 0, -9, 0, 0, -7), {(-2, -1), (-2, 1), (2, -1), (2, 1)}),
+    ((0, 2, 3, 4, -1, -4), {
+        (-9, 8), (-2, 3), (0, -1), (1, 0), (12, -4), (13, -3), (15, -7), (22, -12),
+    }),
+])
+def test_split_conic_returns_all_and_only_original_integer_points(coefficients, expected):
+    x, y = symbols("split_x split_y", integer=True)
+    equation = _expression(coefficients, x, y)
+    assert diophantine(equation) == expected
+    assert diophantine(Eq(equation, 0, evaluate=False), syms=(y, x)) == {
+        (b, a) for a, b in expected
+    }
+
+
+def test_oblique_split_conics_match_independent_complete_lattice_enumeration():
+    # Generate (u*x + v*y + j)*(w*x + z*y + k) = n for n nonzero.
+    # Each factor has magnitude <= 6. The untranslated forms thus have
+    # magnitude <= 8. Cramer's rule and |det| >= 1 give |x|, |y| <= 32.
+    for u, v, w, z in [(1, 1, 1, -1), (1, 2, 2, -1), (-2, 1, 2, 1), (0, 1, 1, 2)]:
+        for j, k in [(-2, 1), (0, 0), (1, -1)]:
+            for n in [-6, -1, 3, 4, 6]:
+                coeffs = (u*w, u*z+v*w, v*z, j*w+k*u, j*z+k*v, j*k-n)
+                assert _split_binary_integer_points(*coeffs) == _brute_force(coeffs, 32)
+
+
+def test_translated_split_conic_preserves_large_offsets_and_content():
+    coefficients = (2, 1, -1, 3, -4, -5)
+    x_offset, y_offset = 10**180 + 1, -10**210 + 7
+    shifted = _translated(coefficients, x_offset, y_offset)
+    expected = {(x + x_offset, y + y_offset) for x, y in _brute_force(coefficients, 16)}
+    for scale in (1, -1, -(10**100)):
+        assert _split_binary_integer_points(*(scale*c for c in shifted)) == expected
+
+
+def test_split_conic_refuses_infinite_families_and_exhausted_divisor_search():
+    # (x+y-3)*(2*x-y+1) = 0 contains two complete lines.
+    with pytest.raises(NotImplementedError, match="line family"):
+        _split_binary_integer_points(2, 1, -1, -5, 4, -3)
+    with pytest.raises(NotImplementedError, match="bounded work limit"):
+        _split_binary_integer_points(1, 0, -1, 0, 0, -(10**20+1))

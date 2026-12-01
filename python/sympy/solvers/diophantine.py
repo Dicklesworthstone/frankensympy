@@ -8,6 +8,8 @@ Supported, exactly, with upstream's parametrizations:
   complete integer-lattice coverage checked by the native Smith solver;
 * shifted bilinear equations: every congruence-admitted divisor pair
   within the work bounds, or complete affine integer families;
+* finite integer point sets of affine binary quadratics with positive square
+  discriminant, including oblique and non-unimodular coordinate changes;
 * homogeneous binary quadratics that factor over QQ into lines;
 * definite binary quadratics within explicit integer-work bounds: every
   lattice point, including arbitrarily large translations within the
@@ -643,6 +645,60 @@ def _bilinear_integer_solutions(
     return points, None, None
 
 
+def _split_binary_integer_points(a, b, c, d, e, f):
+    """Pull all finite integral points back from two primitive linear forms.
+
+    The coordinate map (x, y) -> (L, M) is invertible over Q. Its image
+    over Z may be a proper sublattice, so both inverse coordinates must
+    pass exact divisibility before a divisor pair gives a solution.
+    """
+    original = (a, b, c, d, e, f)
+    _check_quadratic_coefficients(original)
+    content = gcd(*original)
+    if not content:
+        raise NotImplementedError("diophantine: expected a split quadratic")
+    a, b, c, d, e, f = (value // content for value in original)
+    swapped = a == 0
+    if swapped:
+        a, c, d, e = c, a, e, d
+    discriminant = b*b - 4*a*c
+    if not a or discriminant <= 0:
+        raise NotImplementedError("diophantine: expected a positive square discriminant")
+    root = isqrt(discriminant)
+    if root*root != discriminant:
+        raise NotImplementedError("diophantine: expected a positive square discriminant")
+
+    # Primitive factors of the homogeneous part give h*L*M for integer h,
+    # including forms whose two factors both have nonunit leading terms.
+    g1, g2 = gcd(2*a, b+root), gcd(2*a, b-root)
+    lx, ly = 2*a//g1, (b+root)//g1
+    mx, my = 2*a//g2, (b-root)//g2
+    h, remainder = divmod(a, lx*mx)
+    if remainder or h*(lx*my + ly*mx) != b or h*ly*my != c:
+        raise ArithmeticError("diophantine: split quadratic factor reconstruction failed")
+    determinant = lx*my - ly*mx
+    # Multiplying the original equation by the nonzero determinant yields
+    # det*h*L*M + (d*my-e*mx)*L + (e*lx-d*ly)*M + det*f = 0.
+    pairs, fixed_l, fixed_m = _bilinear_integer_solutions(
+        determinant*h, d*my-e*mx, e*lx-d*ly, determinant*f,
+    )
+    if fixed_l is not None or fixed_m is not None:
+        raise NotImplementedError("diophantine: split conic has an affine line family")
+    aa, bb, cc, dd, ee, ff = original
+    points = set()
+    for left, right in pairs:
+        x, rx = divmod(my*left - ly*right, determinant)
+        y, ry = divmod(lx*right - mx*left, determinant)
+        if rx or ry:
+            continue
+        if swapped:
+            x, y = y, x
+        if x*(aa*x + bb*y + dd) + y*(cc*y + ee) + ff:
+            raise ArithmeticError("diophantine: original split conic residual check failed")
+        points.add((x, y))
+    return points
+
+
 def _diop_quadratic(coeffs: dict, x: Any, y: Any) -> set:
     """a*x**2 + b*x*y + c*y**2 + d*x + e*y + f = 0."""
     from ..core import Integer, Symbol
@@ -689,6 +745,9 @@ def _diop_quadratic(coeffs: dict, x: Any, y: Any) -> set:
     if disc < 0:
         return {(Integer(xv), Integer(yv))
                 for xv, yv in _definite_binary_integer_points(a, b, c, d, e, f)}
+    if disc > 0 and isqrt(disc)**2 == disc:
+        return {(Integer(xv), Integer(yv))
+                for xv, yv in _split_binary_integer_points(a, b, c, d, e, f)}
     raise NotImplementedError("diophantine: this binary quadratic class (Pell-type) is not supported")
 
 
