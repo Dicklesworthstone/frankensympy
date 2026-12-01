@@ -28,6 +28,7 @@ from typing import Any
 from ..core import Add, Dummy, I, Integer, Mul, Pow, Rational, Symbol, expand, pi, sympify
 
 _TRIG = ("sin", "cos", "tan", "cot", "sec", "csc")
+_IMAGINARY_PERIOD = ("exp", "sinh", "cosh", "tanh")
 
 
 def _name(e: Any) -> str:
@@ -42,6 +43,19 @@ def _nodes(e: Any):
 
 def is_periodic_in(e: Any, x: Any) -> bool:
     return any(_name(a) in _TRIG and x in a.free_symbols for a in _nodes(e))
+
+
+def requires_periodic_solving(e: Any, x: Any, real: bool) -> bool:
+    """Keep principal-root enumeration out of complex periodic equations."""
+    for node in _nodes(e):
+        if _name(node) in _TRIG or (not real and _name(node) in _IMAGINARY_PERIOD):
+            if x in node.free_symbols:
+                return True
+        elif not real and type(node) is Pow:
+            base, exponent = node.args
+            if x not in base.free_symbols and x in exponent.free_symbols:
+                return True
+    return False
 
 
 def _pi_fraction(v: Any) -> Fraction | None:
@@ -231,7 +245,7 @@ def _linear_parts(u: Any, x: Any) -> tuple | None:
 
 def _invert(f: Any, x: Any, real: bool) -> Any:
     """Single-function inversion; None when the shape does not apply."""
-    from ..functions import acos, asin, atan, log
+    from ..functions import acos, acosh, asin, asinh, atan, atanh, log
 
     f = expand(f)
     terms = list(f.args) if isinstance(f, Add) else [f]
@@ -247,9 +261,12 @@ def _invert(f: Any, x: Any, real: bool) -> Any:
     coeff = Mul(*[g for g in factors if x not in g.free_symbols])
     g = inner[0]
     name = _name(g)
-    if name not in ("sin", "cos", "tan", "exp"):
+    power = not real and type(g) is Pow and x not in g.args[0].free_symbols
+    if not power and name not in ("sin", "cos", "tan", *_IMAGINARY_PERIOD):
         return None
-    lin = _linear_parts(g.args[0], x)
+    if real and name in _IMAGINARY_PERIOD:
+        return None
+    lin = _linear_parts(g.args[1] if power else g.args[0], x)
     if lin is None:
         return None
     a, b = lin
@@ -265,16 +282,50 @@ def _invert(f: Any, x: Any, real: bool) -> Any:
 
     if real and c.is_real is not True:
         return _EMPTY_SET if c.is_real is False else _conditional(f, x, real)
-    if name == "exp":
-        if real:
-            return None
+    if (power or name in ("sinh", "cosh", "tanh")) and _has_approximate_atoms(f):
+        return _conditional(f, x, real)
+    if power or name == "exp":
+        # For nonzero principal base B, B**z = exp(z*log(B)).
+        # The affine inverse needs log(B) != 0, equivalently B != 1.
+        frequency = Integer(1)
+        if power:
+            base = g.args[0]
+            if (base.is_finite is not True or _zero_status(base) is not False
+                    or _zero_status(base - 1) is not False):
+                return _conditional(f, x, real)
+            frequency = log(base)
         zero = _zero_status(c)
         if zero is True:
             return _EMPTY_SET
-        if zero is None:
+        if zero is None or c.is_finite is not True:
             return _conditional(f, x, real)
-        reps = [log(c)]
-        period = 2 * pi * I
+        reps = [log(c) / frequency]
+        period = 2 * pi * I / frequency
+    elif name in ("sinh", "cosh", "tanh"):
+        if c.is_finite is not True:
+            return _conditional(f, x, real)
+        if name == "tanh":
+            # exp(2*z) = (1+c)/(1-c) must be finite and nonzero.
+            exceptional = _zero_status(1 - c * c)
+            if exceptional is True:
+                return _EMPTY_SET
+            if exceptional is None:
+                return _conditional(f, x, real)
+            reps, period = [atanh(c)], pi * I
+        elif c == 0:
+            reps = [Integer(0) if name == "sinh" else pi * I / 2]
+            period = pi * I
+        elif name == "sinh" and c in (I, -I):
+            reps, period = [c * pi / 2], 2 * pi * I
+        elif name == "cosh" and c in (Integer(1), Integer(-1)):
+            reps, period = [Integer(0) if c == 1 else pi * I], 2 * pi * I
+        elif name == "sinh":
+            principal = asinh(c)
+            reps = [principal, pi * I - principal]
+            period = 2 * pi * I
+        else:
+            principal = acosh(c)
+            reps, period = [principal, -principal], 2 * pi * I
     elif name == "tan":
         # tan(z) omits +I and -I. Its exponential inversion degenerates
         # at these values; atan(+-I) is not a finite representative.
@@ -303,7 +354,7 @@ def _invert(f: Any, x: Any, real: bool) -> Any:
     # x = (rep - b)/a with period/a.
     xp = expand(period / a)
     out = []
-    if name == "exp":
+    if power or name in _IMAGINARY_PERIOD:
         return _image_sets([expand((r - b) / a) for r in reps], xp)
     per = _pi_fraction(xp)
     for r in reps:

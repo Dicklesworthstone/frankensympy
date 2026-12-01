@@ -403,5 +403,91 @@ class PeriodicSolveSetSourceDomainTests(unittest.TestCase):
                 s.solveset(source, self.x, s.S.Complexes)
 
 
+class ComplexPeriodicSolutionSetTests(unittest.TestCase):
+    def setUp(self):
+        self.x = s.Symbol("complex_periodic_x")
+
+    def test_complex_hyperbolic_zeros_have_every_imaginary_translate(self):
+        x = self.x
+        for expression, offset in ((s.sinh(2*x - 1), s.Rational(1, 2)),
+                                   (s.cosh(2*x - 1), s.Rational(1, 2) + s.I*s.pi/4)):
+            with self.subTest(expression=expression):
+                result = s.solveset(expression, x)
+                self.assertIsInstance(result, s.ImageSet)
+                for k in (-3, 0, 2):
+                    self.assertEqual(s.expand(result.lamda(k) - offset - k*s.I*s.pi/2), 0)
+
+    def test_nonzero_complex_hyperbolic_targets_keep_both_branches(self):
+        x = self.x
+        for function, seeds in ((s.sinh, (s.asinh(2), s.pi*s.I - s.asinh(2))),
+                                (s.cosh, (s.acosh(2), -s.acosh(2)))):
+            with self.subTest(function=function):
+                result = s.solveset(function(x) - 2, x, s.S.Complexes)
+                self.assertIsInstance(result, s.Union)
+                branches = result.args
+                self.assertEqual(len(branches), 2)
+                self.assertEqual({branch.lamda(0) for branch in branches}, set(seeds))
+                for branch in branches:
+                    self.assertEqual(s.expand(branch.lamda(2) - branch.lamda(0)), 4*s.pi*s.I)
+
+    def test_coalesced_complex_inverse_branches_are_one_family(self):
+        for expression, seed in ((s.sinh(self.x) + s.I, -s.pi*s.I/2),
+                                 (s.sinh(self.x) - s.I, s.pi*s.I/2),
+                                 (s.cosh(self.x) + 1, s.pi*s.I),
+                                 (s.cosh(self.x) - 1, 0)):
+            with self.subTest(expression=expression):
+                branch = s.solveset(expression, self.x)
+                self.assertIsInstance(branch, s.ImageSet)
+                self.assertEqual(s.expand(branch.lamda(1) - seed), 2*s.pi*s.I)
+
+    def test_complex_tanh_excludes_both_asymptotic_values(self):
+        for target in (-1, 1):
+            with self.subTest(target=target):
+                self.assertEqual(s.solveset(s.tanh(self.x) - target, self.x), s.S.EmptySet)
+        result = s.solveset(s.tanh(self.x), self.x)
+        # The original meromorphic source may retain a definedness guard.
+        family = result.base_set if isinstance(result, s.ConditionSet) else result
+        self.assertIsInstance(family, s.ImageSet)
+        self.assertEqual(s.expand(family.lamda(3) - 3*s.pi*s.I), 0)
+
+    def test_constant_base_powers_include_nonprincipal_complex_logarithms(self):
+        x = self.x
+        for base in (s.Integer(2), s.Rational(1, 3), s.Integer(-2)):
+            with self.subTest(base=base):
+                result = s.solveset(base**(2*x) - 1, x)
+                self.assertIsInstance(result, s.ImageSet)
+                for k in (-2, 0, 3):
+                    self.assertEqual(s.simplify(result.lamda(k)*s.log(base) - k*s.pi*s.I), 0)
+                self.assertEqual(s.solveset(base**x, x), s.S.EmptySet)
+
+    def test_uncertain_base_or_affine_scale_cannot_drop_parameter_fibers(self):
+        x, a = self.x, s.Symbol("periodic_complex_parameter")
+        for source in (a**x - 1, s.sinh(a*x), a*s.cosh(x)):
+            with self.subTest(source=source):
+                result = s.solveset(source, x)
+                self.assertIsInstance(result, s.ConditionSet)
+                self.assertEqual(result.condition, s.Eq(source, 0, evaluate=False))
+                # An independent unresolved source-domain obligation, e.g.
+                # the definedness of a**x at a=0, can add a second guard.
+                base = result.base_set
+                while isinstance(base, s.ConditionSet):
+                    base = base.base_set
+                self.assertEqual(base, s.S.Complexes)
+
+    def test_nested_complex_hyperbolic_equations_cannot_use_principal_roots(self):
+        with self.assertRaises(NotImplementedError):
+            s.solveset(s.sinh(self.x**2), self.x)
+
+    def test_complex_hyperbolic_family_keeps_held_equation_holes(self):
+        x = self.x
+        pole = s.Pow(x, -1, evaluate=False)
+        equation = s.Eq(pole + s.sinh(x), pole, evaluate=False)
+        result = s.solveset(equation, x)
+        self.assertIsInstance(result, s.ConditionSet)
+        self.assertIs(result.condition, equation)
+        self.assertIs(result.contains(0), False)
+        self.assertIsInstance(result.base_set, s.ImageSet)
+
+
 if __name__ == "__main__":
     unittest.main()

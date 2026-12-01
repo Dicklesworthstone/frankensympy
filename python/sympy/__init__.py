@@ -957,17 +957,11 @@ def solveset(expression, variable=None, domain=None):
     # Periodic equations have infinite solution sets (upstream ImageSet
     # unions); the native solver lists principal solutions only, which is
     # solve()'s contract but not solveset's. Refuse rather than truncate.
-    periodic = ("sin", "cos", "tan", "cot", "sec", "csc")
-    complex_exp = not over_reals and any(
-        type(a).__name__ == "exp" and symbol in a.free_symbols for a in _preorder_nodes(expr)
-    )
-    if complex_exp or any(
-        type(a).__name__ in periodic and symbol in a.free_symbols for a in _preorder_nodes(expr)
-    ):
+    from .solvers.solveset import requires_periodic_solving, solve_periodic
+
+    if requires_periodic_solving(expr, symbol, over_reals):
         # Complete (infinite) solution sets as ImageSet unions; shapes
         # outside the exact periodic solver raise instead of truncating.
-        from .solvers.solveset import solve_periodic
-
         sol = solve_periodic(expr, symbol, domain)
         if domain is not None and not over_reals and type(domain).__name__ != "Complexes":
             from .sets import Intersection as _IntersectionP
