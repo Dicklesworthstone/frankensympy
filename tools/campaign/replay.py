@@ -12,10 +12,12 @@ from pathlib import Path
 import sys
 
 if __package__:
+    from . import factor_case
     from . import constitutive_case as mixed
     from . import numeric_case as numeric
     from .local_root import replay_local_root
 else:
+    import factor_case
     import constitutive_case as mixed
     import numeric_case as numeric
     from local_root import replay_local_root
@@ -89,7 +91,20 @@ def replay_document(document, sp):
     by_id = {case["case_id"]: case for case in cases}
     if len(by_id) != len(cases):
         raise ValueError("duplicate campaign case")
+    factor = by_id.get(factor_case.CASE_ID)
     axes = campaign_axes(sp)
+    if factor is not None:
+        if any(k in factor for k in ("source", "shell_candidate", "native_candidates")):
+            factor_case.validate_case(factor)
+        else:
+            # Earlier bundles retained only printed forms, with no native strategy witnesses.
+            x = axes[0]
+            source = sp.expand((x**2 + x + 1) * (x**2 - x + 1) * (x**2 + 2))
+            factored = sp.factor(source)
+            _compare(factor, {"case_id": factor_case.CASE_ID, "status": "completed",
+                              "expanded": str(source), "factored": str(factored),
+                              "roundtrip_zero": sp.expand(factored - source) == 0},
+                     "legacy polynomial observation")
     replay_constitutive(sp, by_id[mixed.CASE_ID], axes)
     has_local_root = replay_numeric(sp, by_id[numeric.CASE_ID], axes[:2])
     if from_manifest:
@@ -127,10 +142,15 @@ def read_document(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("document", type=Path, help="run_manifest.json or hero_corpus_execution.json")
+    parser.add_argument("document", type=Path, help="run manifest, hero corpus, or connected factorization property")
     args = parser.parse_args()
     try:
         document = read_document(args.document)
+        if document.get("property_id") == 4:
+            factor_case.replay_property(document)
+            print("Verified the shell factorization and both native products against the original "
+                  "sextic, including multiplicities and irreducibility over ZZ.")
+            return 0
         import sympy as sp
         has_local_root = replay_document(document, sp)
     except (OSError, ImportError, ValueError, RuntimeError, AttributeError, KeyError,

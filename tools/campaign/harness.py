@@ -36,9 +36,11 @@ import time
 
 if __package__:
     from .constitutive_case import CASE_ID as MIXED_CASE_ID, validate_constitutive_case
+    from . import factor_case
     from .numeric_case import CASE_ID as NUMERIC_CASE_ID, validate_numeric_case
 else:
     from constitutive_case import CASE_ID as MIXED_CASE_ID, validate_constitutive_case
+    import factor_case
     from numeric_case import CASE_ID as NUMERIC_CASE_ID, validate_numeric_case
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -111,15 +113,8 @@ from tools.campaign.numeric_case import run_numeric_case
 results.append(run_numeric_case(sp, x0, x1))
 
 # Case 3: Univariate ZZ polynomial factorization without rational roots
-poly_expanded = sp.expand((x0**2 + x0 + 1) * (x0**2 - x0 + 1) * (x0**2 + 2))
-poly_factored = sp.factor(poly_expanded)
-results.append({
-    "case_id": "hero_factor_univariate_zz_cyclotomic",
-    "status": "completed",
-    "expanded": str(poly_expanded),
-    "factored": str(poly_factored),
-    "roundtrip_zero": str(sp.expand(poly_factored - poly_expanded)) == "0",
-})
+from tools.campaign.factor_case import shell_observation
+results.append(shell_observation(sp, x0))
 
 # Case 4: Intentional refusal case (cross-thread callback session ownership guard)
 import threading
@@ -160,6 +155,11 @@ def execute_connected_hero_corpus():
             extra_env={"PYTHONPATH": python_dir, "PYTHONHASHSEED": seed},
         )
         payload = json.loads(res.stdout.strip())
+        factor = next(case for case in payload["cases"] if case["case_id"] == factor_case.CASE_ID)
+        native = run_cmd(["cargo", "run", "-q", "-p", "fsym-polys", "--example",
+                          "campaign_factors", "--", json.dumps(factor["source"])])
+        factor["native_candidates"] = json.loads(native.stdout)
+        factor_case.validate_case(factor)
         canonical_bytes = json.dumps(payload, sort_keys=True).encode("utf-8")
         digest = compute_sha256(canonical_bytes)
         runs[seed] = {
@@ -272,7 +272,7 @@ def run_property_3_sparse_jacobian(hero_corpus):
     }
 
 
-def run_property_4_factorization_portfolio():
+def run_property_4_factorization_portfolio(factor):
     """Property 4: Two-strategy factorization portfolio with independent verification."""
     run_cmd([
         "cargo", "run", "-p", "xtask", "--bin", "xtask", "--",
@@ -286,11 +286,15 @@ def run_property_4_factorization_portfolio():
         "factor_race_two_real_strategies_verify_same_product_claim"
     ])
 
+    factor_case.validate_case(factor)
     return {
         "property_id": 4,
         "name": "factorization_portfolio_verification",
         "status": "passed",
-        "strategies": ["berlekamp_hensel_zassenhaus", "kronecker_divisor_search"],
+        "strategies": list(factor_case.STRATEGIES),
+        "measured_from_case": factor["case_id"],
+        "factor_case": factor,
+        "test_output_digest": factor_case.digest(factor),
         "checks": receipt_data.get("checks", []),
         "checks_digest": receipt_data.get("checks_digest"),
         "evidence_receipt": str(receipt_path.relative_to(ROOT)),
@@ -582,6 +586,19 @@ def validate_campaign_bundle(run_manifest: dict) -> tuple[bool, str]:
     if p3.get("callback_jacobian_evidence") != custom_evidence:
         return False, "constitutive derivative hook was relabelled"
 
+    p4 = props[3]
+    factors = [case for case in cases if case.get("case_id") == factor_case.CASE_ID]
+    if (run_manifest.get("schema_version") == 4 or "measured_from_case" in p4
+            or any("native_candidates" in factor for factor in factors)):
+        if len(factors) != 1 or p4.get("measured_from_case") != factor_case.CASE_ID:
+            return False, "missing connected factor case"
+        try:
+            factor_case.replay_property(p4)
+        except (ValueError, TypeError, KeyError) as exc:
+            return False, f"invalid connected factorization: {exc}"
+        if p4["test_output_digest"] != factor_case.digest(factors[0]):
+            return False, "factorization property differs from its source or candidates"
+
     # Check Property 5 real numeric consumers
     p5 = props[4]
     interfaces = p5.get("target_interfaces", [])
@@ -604,7 +621,7 @@ def validate_campaign_bundle(run_manifest: dict) -> tuple[bool, str]:
         return False, "numerical properties refer to a different case or program"
     if p5.get("consumer_results") != case["consumers"] or p6.get("box_enclosure") != case["box_enclosure"]:
         return False, "numerical property evidence differs from the executed case"
-    if run_manifest.get("schema_version") == 3 or "local_root" in case or "local_root" in p6:
+    if run_manifest.get("schema_version") in (3, 4) or "local_root" in case or "local_root" in p6:
         if not case.get("local_root") or p6.get("local_root") != case["local_root"]:
             return False, "certified local-root witnesses missing or detached from their case"
 
@@ -778,7 +795,8 @@ def main():
     properties.append(p3)
 
     print("[4/12] Verifying Property 4: Factorization Portfolio & Independent Verifier...")
-    p4 = run_property_4_factorization_portfolio()
+    factor = next(case for case in hero_corpus["cases"] if case["case_id"] == factor_case.CASE_ID)
+    p4 = run_property_4_factorization_portfolio(factor)
     (BUNDLE_DIR / "property_04_factorization_portfolio.json").write_text(json.dumps(p4, indent=2), encoding="utf-8")
     properties.append(p4)
 
@@ -843,7 +861,7 @@ def main():
 
     end_time = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     run_manifest = {
-        "schema_version": 3,
+        "schema_version": 4,
         "campaign_name": "Certified Jacobian Pipeline",
         "status": "passed",
         "start_time": start_time,

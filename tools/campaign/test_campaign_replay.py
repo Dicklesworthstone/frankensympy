@@ -12,10 +12,12 @@ import tempfile
 import unittest
 
 if __package__:
+    from . import factor_case
     from . import constitutive_case as mixed
     from . import numeric_case as numeric
     from . import replay
 else:
+    import factor_case
     import constitutive_case as mixed
     import numeric_case as numeric
     import replay
@@ -31,6 +33,79 @@ class ReplayInput(unittest.TestCase):
             path.write_text('{"cases":[{"case_id":"a","case_id":"b"}]}')
             with self.assertRaisesRegex(ValueError, "duplicate JSON"):
                 replay.read_document(path)
+
+
+class FactorWitnessReplay(unittest.TestCase):
+    def setUp(self):
+        candidates = {"unit": 1, "factors": [
+            {"coefficients": coeffs, "multiplicity": 1}
+            for coeffs in [[2, 0, 1], [1, 1, 1], [1, -1, 1]]
+        ]}
+        self.case = {
+            "case_id": factor_case.CASE_ID, "status": "completed",
+            "source": [2, 0, 3, 0, 3, 0, 1],
+            "shell_candidate": candidates,
+            "native_candidates": {name: copy.deepcopy(candidates) for name in factor_case.STRATEGIES},
+        }
+
+    def test_exact_products_accept_different_factor_orders(self):
+        self.case["native_candidates"]["kronecker_divisor_search"]["factors"].reverse()
+        factor_case.validate_case(self.case)
+
+    def test_standalone_factor_property_needs_no_native_extension(self):
+        prop = {"property_id": 4, "name": "factorization_portfolio_verification",
+                "status": "passed", "measured_from_case": factor_case.CASE_ID,
+                "strategies": list(factor_case.STRATEGIES), "factor_case": self.case,
+                "test_output_digest": factor_case.digest(self.case)}
+        with tempfile.TemporaryDirectory() as folder:
+            artifact = Path(folder) / "property_04_factorization_portfolio.json"
+            for tamper in (False, True):
+                if tamper:
+                    prop["factor_case"]["shell_candidate"]["factors"][0]["coefficients"][0] += 2
+                    prop["test_output_digest"] = factor_case.digest(self.case)
+                artifact.write_text(json.dumps(prop))
+                run = subprocess.run([sys.executable, "-S", str(ROOT / "tools/campaign/replay.py"),
+                                      str(artifact)], cwd=folder, capture_output=True, text=True)
+                self.assertEqual(run.returncode, int(tamper), run.stderr)
+                if tamper:
+                    self.assertIn("factor product differs", run.stderr)
+                else:
+                    self.assertIn("irreducibility over ZZ", run.stdout)
+
+    def test_both_strategy_witnesses_required(self):
+        for strategy in factor_case.STRATEGIES:
+            with self.subTest(strategy=strategy):
+                case = copy.deepcopy(self.case)
+                del case["native_candidates"][strategy]
+                with self.assertRaisesRegex(ValueError, "missing native"):
+                    factor_case.validate_case(case)
+
+    def test_factorization_rejects_unfactored_input_and_wrong_exact_products(self):
+        for producer in ["shell", *factor_case.STRATEGIES]:
+            for mutation in ("unchanged", "multiplicity", "reducible", "wrong_product", "inexact_type"):
+                with self.subTest(producer=producer, mutation=mutation):
+                    case = copy.deepcopy(self.case)
+                    candidate = (case["shell_candidate"] if producer == "shell"
+                                 else case["native_candidates"][producer])
+                    first = candidate["factors"][0]
+                    if mutation == "unchanged":
+                        candidate["factors"] = [{"coefficients": case["source"], "multiplicity": 1}]
+                    elif mutation == "multiplicity":
+                        first["multiplicity"] = 2
+                    elif mutation == "reducible":
+                        first["coefficients"] = [-1, 0, 1]
+                    elif mutation == "wrong_product":
+                        first["coefficients"] = [3, 0, 1]
+                    else:
+                        first["coefficients"] = [2, False, 1]
+                    with self.assertRaises(ValueError):
+                        factor_case.validate_case(case)
+
+    def test_exact_source_binding(self):
+        for replacement in ([False, 0, 3, 0, 3, 0, 1], [2, False, 3, 0, 3, 0, 1]):
+            case = dict(self.case, source=replacement)
+            with self.assertRaisesRegex(ValueError, "source differs"):
+                factor_case.validate_case(case)
 
 
 class CampaignWitnessReplay(unittest.TestCase):

@@ -14,7 +14,7 @@ case "$MODE" in
     ;;
   replay)
     if [[ $# -ne 2 ]]; then
-      echo "usage: $0 replay <run_manifest.json|hero_corpus_execution.json>" >&2
+      echo "usage: $0 replay <run_manifest.json|hero_corpus_execution.json|property_04_factorization_portfolio.json>" >&2
       exit 2
     fi
     PYTHONPATH="$ROOT/python${PYTHONPATH:+:$PYTHONPATH}" exec "$PYTHON_BIN" "$SCRIPT_DIR/replay.py" "$2"
