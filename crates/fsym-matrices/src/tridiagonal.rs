@@ -305,8 +305,8 @@ impl<'a> PolynomialMatrix<'a> {
         steps(meter, 6 * n)?;
         storage(meter, n * std::mem::size_of::<usize>())?;
         let mut savings = vec![0; n];
-        let degree_bound = degree_cover(&rows, &columns, &mut savings)
-            .min(degree_cover(&columns, &rows, &mut savings));
+        let row_cover = degree_cover(&rows, &columns, &mut savings);
+        let degree_bound = row_cover.min(degree_cover(&columns, &rows, &mut savings));
         if degree_bound > MAX_DEGREE || n * (degree_bound + 1) > MAX_SAMPLE_ROWS {
             return Err(limit());
         }
@@ -694,8 +694,8 @@ mod degree_tests {
                 }
             }
             let mut savings = [0; 3];
-            let bound = degree_cover(&rows, &columns, &mut savings)
-                .min(degree_cover(&columns, &rows, &mut savings));
+            let row_cover = degree_cover(&rows, &columns, &mut savings);
+            let bound = row_cover.min(degree_cover(&columns, &rows, &mut savings));
             for [i, j, k] in permutations {
                 assert!(bound >= degrees[0][i] + degrees[1][j] + degrees[2][k]);
             }

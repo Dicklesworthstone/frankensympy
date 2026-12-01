@@ -134,6 +134,7 @@ jobs:
           cargo test --locked -p fsym-calculus --test mellin_integrals --test certified_quadrature -j1
           cargo test --locked -p fsym-matrices --test tridiagonal_polynomial -j1
           cargo test --locked -p fsym-matrices --lib determinant_blocks -j1
+          cargo test --locked -p fsym-matrices --lib degree_tests -j1
       - name: Principal complex enclosures and component decimal rounding
         run: |
           cargo test --locked -p fsym-core --test evalf_exact_domains --test evalf_scaled_magnitudes --test complex_elementary --test complex_reciprocal_functions --test complex_expression --test complex_decimal --test complex_decimal_metered --test inverse_circular_certificates --test transcendental_rounding_enclosures -j1
