@@ -408,6 +408,20 @@ impl<'a, M: BudgetMeter> IntegralEnclosureWorkspace<'a, M> {
         Ok(actual <= allowed)
     }
 
+    /// Debit a cell's full width from a partition's remaining tolerance.
+    /// A negative radius change refunds the parent when bisecting a cell.
+    /// Negative balances indicate that more refinement is needed.
+    pub fn adjust_remaining_tolerance(
+        &mut self,
+        remaining: &BigRational,
+        radius_change: &BigRational,
+    ) -> Result<BigRational> {
+        self.work.arithmetic(&[], &[remaining, radius_change])?;
+        let updated = remaining - radius_change - radius_change;
+        check_rational(&updated)?;
+        Ok(updated)
+    }
+
     fn round_outward(&mut self, ball: RealBall) -> Result<RealBall> {
         if ball.radius().is_zero() {
             return Ok(ball);

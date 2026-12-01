@@ -67,6 +67,55 @@ fn adaptive_corner_integrals_use_complete_source_bounds_and_exact_areas() {
 }
 
 #[test]
+fn a_narrow_corner_can_use_the_global_tolerance_under_a_tight_cell_cap() {
+    let x = Symbol::new("localized_corner");
+    let source = abs(Expr::Sym(x.clone()) - Expr::Rational(q(1, 3)));
+    let tolerance = q(1, 65_536);
+    let opts = QuadratureOptions {
+        max_intervals: 9,
+        ..options()
+    };
+    // Exactly one leaf contains the non-dyadic corner. The other leaves
+    // have zero width. After eight bisections that leaf's full contribution
+    // has width at most (1/256)^2 / 2, below the global tolerance.
+    let receipt = certified_integral(&source, &x, &q(0, 1), &q(1, 1), &tolerance, opts).unwrap();
+    assert!(receipt.enclosure().contains(&q(5, 18)));
+    assert!(receipt.enclosure().width() <= tolerance);
+    assert!(receipt.interval_count() <= 9);
+    // Seven splits cannot meet this tolerance. No partial result may escape.
+    assert!(matches!(
+        certified_integral(
+            &source,
+            &x,
+            &q(0, 1),
+            &q(1, 1),
+            &tolerance,
+            QuadratureOptions {
+                max_intervals: 8,
+                ..opts
+            },
+        ),
+        Err(QuadratureError::AccuracyNotReached)
+    ));
+}
+
+#[test]
+fn disjoint_corner_uncertainties_are_added_and_both_are_refined() {
+    let x = Symbol::new("two_corners");
+    let sx = Expr::Sym(x.clone());
+    let source = abs(sx.clone() - Expr::Rational(q(1, 3))) + abs(sx - Expr::Rational(q(2, 3)));
+    let tolerance = q(1, 65_536);
+    let opts = QuadratureOptions {
+        max_intervals: 20,
+        ..options()
+    };
+    let result = certified_integral(&source, &x, &q(1, 1), &q(0, 1), &tolerance, opts).unwrap();
+    assert!(result.enclosure().contains(&q(-5, 9)));
+    assert!(result.enclosure().width() <= tolerance);
+    assert!(result.witness().partition.windows(2).all(|p| p[0] < p[1]));
+}
+
+#[test]
 fn corner_accuracy_and_original_poles_refuse_without_partial_receipts() {
     let x = Symbol::new("refused_corner_x");
     let sx = Expr::Sym(x.clone());

@@ -13,6 +13,9 @@ use fsym_core::{
     MAX_QUADRATURE_INTERVALS, QuadratureError, QuadratureWitness, RootBoxError, Symbol,
     validate_integral_request, verify_integral_enclosure,
 };
+use num_traits::{Signed, Zero};
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 
 /// Accuracy is the width of the final exact rational enclosure, not a
 /// heuristic estimate or decimal display precision. Raising the interval
@@ -70,12 +73,10 @@ fn subdivision_can_resolve(error: &QuadratureError) -> bool {
 }
 
 /// Deterministic adaptive partitioning with independently intersected bounds.
-/// A cell receives tolerance proportional to its length; all accepted cells
-/// therefore fit within the total tolerance. Exact quadratic curvature can
-/// meet any admitted tolerance in one cell. Continuous Abs corners retain
-/// a centered absolutely-continuous bound without curvature. Domain overestimation can trigger
-/// subdivision, but unsupported syntax, cancellation and resource failures
-/// never restart with a fresh or unbounded meter.
+/// Refine the largest contributors until the sum of the checked cell widths
+/// fits the requested tolerance. Resolve possible domain failures before
+/// admitting a partition. Unsupported syntax, cancellation and resource errors
+/// propagate immediately with the original cumulative accounting.
 #[allow(clippy::too_many_arguments)]
 pub fn metered_certified_integral(
     expression: &Expr,
@@ -139,7 +140,6 @@ pub fn propose_integral_enclosure(
             options.precision_digits,
             generator_meter,
         )?;
-        let total_width = enclosure.interval_width(lower, upper)?;
         let (start, end) = if lower <= upper {
             (lower, upper)
         } else {
@@ -151,43 +151,17 @@ pub fn propose_integral_enclosure(
         if start != end {
             enclosure.enclose_cell(end, end)?;
         }
-        let mut partition = Vec::with_capacity(options.max_intervals + 1);
-        partition.push(start.clone());
-        if start != end {
-            let mut pending = Vec::with_capacity(options.max_intervals);
-            pending.push((start.clone(), end.clone(), 0usize));
-            let mut leaf_count = 1usize;
-            while let Some((left, right, depth)) = pending.pop() {
-                let mut domain_failure = None;
-                let accepted = match enclosure.enclose_cell(&left, &right) {
-                    Ok(value) => enclosure.within_local_tolerance(
-                        &value,
-                        &left,
-                        &right,
-                        &total_width,
-                        absolute_tolerance,
-                    )?,
-                    Err(error) if subdivision_can_resolve(&error) => {
-                        domain_failure = Some(error);
-                        false
-                    }
-                    Err(error) => return Err(error),
-                };
-                if accepted {
-                    partition.push(right);
-                    continue;
-                }
-                if leaf_count >= options.max_intervals || depth >= 64 {
-                    return Err(domain_failure.unwrap_or(QuadratureError::AccuracyNotReached));
-                }
-                let midpoint = enclosure.midpoint(&left, &right)?;
-                leaf_count += 1;
-                // The left cell is visited first, so accepted endpoints are
-                // already in strict order without a comparison sort.
-                pending.push((midpoint.clone(), right, depth + 1));
-                pending.push((left, midpoint, depth + 1));
-            }
-        }
+        let partition = if start == end {
+            vec![start.clone()]
+        } else {
+            adaptive_partition(
+                &mut enclosure,
+                start,
+                end,
+                absolute_tolerance,
+                options.max_intervals,
+            )?
+        };
         QuadratureWitness {
             partition,
             precision_digits: options.precision_digits,
@@ -195,4 +169,72 @@ pub fn propose_integral_enclosure(
     };
     generator_meter.checkpoint().map_err(RootBoxError::from)?;
     Ok(witness)
+}
+
+fn adaptive_partition(
+    workspace: &mut IntegralEnclosureWorkspace<'_, impl BudgetMeter>,
+    start: &BigRational,
+    end: &BigRational,
+    tolerance: &BigRational,
+    max_intervals: usize,
+) -> Result<Vec<BigRational>, QuadratureError> {
+    const MAX_DEPTH: u32 = 64;
+    // A bisection's location in the dyadic tree orders the final endpoints
+    // without comparing large rational numbers. Keep each endpoint just once.
+    let mut points = Vec::with_capacity(max_intervals + 1);
+    points.push((0u128, start.clone()));
+    points.push((1u128 << MAX_DEPTH, end.clone()));
+    let mut pending = vec![(0usize, 1usize, 0u32)];
+    let mut refinable = BinaryHeap::new();
+    let mut remaining = tolerance.clone();
+
+    loop {
+        let (left, right, depth) = if let Some((left, right, depth)) = pending.pop() {
+            match workspace.enclose_cell(&points[left].1, &points[right].1) {
+                Ok(value) => {
+                    let radius = value.radius();
+                    if !radius.is_zero() {
+                        remaining = workspace.adjust_remaining_tolerance(&remaining, radius)?;
+                        if depth < MAX_DEPTH {
+                            // Rank by binary order of magnitude. Left indices
+                            // uniquely break ties without rational comparisons.
+                            // Only the exact balance can terminate refinement.
+                            let priority =
+                                radius.numer().bits() as i64 - radius.denom().bits() as i64;
+                            refinable.push((priority, Reverse(left), right, depth, radius.clone()));
+                        }
+                    }
+                    continue;
+                }
+                Err(error) if subdivision_can_resolve(&error) => {
+                    if depth == MAX_DEPTH || points.len() > max_intervals {
+                        return Err(error);
+                    }
+                    (left, right, depth)
+                }
+                Err(error) => return Err(error),
+            }
+        } else {
+            // Every current cell now has a source-bound enclosure.
+            if !remaining.is_negative() {
+                break;
+            }
+            if points.len() > max_intervals {
+                return Err(QuadratureError::AccuracyNotReached);
+            }
+            let Some((_, Reverse(left), right, depth, radius)) = refinable.pop() else {
+                return Err(QuadratureError::AccuracyNotReached);
+            };
+            remaining = workspace.adjust_remaining_tolerance(&remaining, &-radius)?;
+            (left, right, depth)
+        };
+        let midpoint = workspace.midpoint(&points[left].1, &points[right].1)?;
+        let midpoint_key = points[left].0.midpoint(points[right].0);
+        let middle = points.len();
+        points.push((midpoint_key, midpoint));
+        pending.push((middle, right, depth + 1));
+        pending.push((left, middle, depth + 1));
+    }
+    points.sort_unstable_by_key(|(position, _)| *position);
+    Ok(points.into_iter().map(|(_, value)| value).collect())
 }
