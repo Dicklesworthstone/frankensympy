@@ -2,9 +2,9 @@
 
 The native solver checks a complete minimal continued-fraction period before
 publishing either fundamental unit or absence of a negative unit. The shell
-keeps the existing Diophantine source/domain checks and constructs the pinned
-conjugate-power presentation. General right-hand sides and translated conics
-are outside this lane; a resource refusal never becomes an empty solution set.
+keeps the existing Diophantine source/domain checks and constructs the
+conjugate-power presentation, including integral translations of the axes.
+General right-hand sides and nonintegral centers are outside this lane.
 """
 
 from math import gcd, isqrt
@@ -151,7 +151,19 @@ def quadratic_family(coefficients, axes, original_axes, parameter, work, source_
     values = tuple(coefficients.get(key, 0) for key in ("xx", "xy", "yy", "x", "y", "1"))
     _check_quadratic_coefficients(values)
     a, b, c, linear_x, linear_y, constant = values
-    if b or linear_x or linear_y or a*c >= 0 or not constant:
+    if b or a*c >= 0:
+        return None
+    # Completing each square preserves the entire integer lattice exactly
+    # when its center is integral. A half-integral center would need extra
+    # congruence conditions on the Pell orbit.
+    shift_x, rx = divmod(-linear_x, 2*a)
+    shift_y, ry = divmod(-linear_y, 2*c)
+    if rx or ry:
+        return None
+    if shift_x or shift_y:
+        work.charge(1 + sum(abs(v).bit_length() for v in values))
+        constant -= a*shift_x**2 + c*shift_y**2
+    if not constant:
         return None
     content = gcd(gcd(abs(a), abs(c)), abs(constant))
     a, c, constant = a//content, c//content, constant//content
@@ -163,6 +175,16 @@ def quadratic_family(coefficients, axes, original_axes, parameter, work, source_
     d, norm = -c//a, -constant//a
     if norm not in (-1, 1):
         return None
+
+    def publish(points):
+        # Input-order offsets apply after the unit-axis/orbit permutation.
+        # Charge construction and capture the lifted coordinates themselves.
+        if (shift_x or shift_y) and points:
+            work.charge(len(points)*(abs(shift_x).bit_length() + abs(shift_y).bit_length() + 2))
+            points = {(x + shift_x, y + shift_y) for x, y in points}
+        snapshot = _linear_source_snapshot(_source_nodes(tuple(v for p in points for v in p), work), work)
+        return points, snapshot
+
     _interfaces()
     _linear_source_unchanged(source_snapshot, work)
     work.charge(d.bit_length()**2 + 1)
@@ -176,8 +198,7 @@ def quadratic_family(coefficients, axes, original_axes, parameter, work, source_
             points = set()
         if swapped:
             points = {(y, x) for x, y in points}
-        snapshot = _linear_source_snapshot(_source_nodes(tuple(v for p in points for v in p), work), work)
-        return points, snapshot
+        return publish(points)
 
     if parameter is None:
         parameter = core.Symbol("t", integer=True)
@@ -209,9 +230,9 @@ def quadratic_family(coefficients, axes, original_axes, parameter, work, source_
         result = _second_axis_families(d, norm, positive, negative, parameter, work)
         if axes[0] != canonical_axes[0]:
             result = {(y, x) for x, y in result}
-        snapshot = _linear_source_snapshot(_source_nodes(tuple(v for p in result for v in p), work), work)
+        lifted = publish(result)
         _linear_source_unchanged(parameter_snapshot, work)
-        return result, snapshot
+        return lifted
     u, v = positive
     p, q = positive if norm == 1 else negative
     work.charge(64 + sum(abs(value).bit_length() for value in (d, u, v, p, q)))
@@ -233,6 +254,6 @@ def quadratic_family(coefficients, axes, original_axes, parameter, work, source_
             core.Rational(-y_sign*p, 2*d)*radical*backward,
         )
         result.add((y, x) if swapped else (x, y))
-    snapshot = _linear_source_snapshot(_source_nodes(tuple(v for p in result for v in p), work), work)
+    lifted = publish(result)
     _linear_source_unchanged(parameter_snapshot, work)
-    return result, snapshot
+    return lifted

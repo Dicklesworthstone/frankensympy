@@ -45,6 +45,28 @@ class PellDiophantineTests(unittest.TestCase):
             self.assertEqual(result, trace)
         self.assertFalse(s.simplify(a**-2).is_Integer)
 
+    def test_translated_pell_orbits_cover_the_integer_points_around_the_center(self):
+        x, y, t = self.x, self.y, self.t
+        for norm in (-1, 1):
+            source = (x-3)**2 - 2*(y+2)**2 - norm
+            points = s.diophantine(-5*source, param=t, syms=(y, x))
+            found = set()
+            for index in range(-4, 5):
+                for second, first in self.evaluate(points, t, index):
+                    self.assertEqual((first-3)**2 - 2*(second+2)**2, norm)
+                    if max(abs(first-3), abs(second+2)) <= 18:
+                        found.add((first, second))
+            expected = {(3+u, -2+v) for u in range(-18, 19) for v in range(-18, 19)
+                        if u*u - 2*v*v == norm}
+            self.assertEqual(found, expected)
+
+    def test_translated_square_parameter_finite_and_impossible_negative_norm(self):
+        x, y = self.x, self.y
+        offset = 10**40+1
+        self.assertEqual(s.diophantine((x-offset)**2 - 9*(y+2)**2-1),
+                         {(offset-1, -2), (offset+1, -2)})
+        self.assertEqual(s.diophantine((y+2)**2 - 3*(x-offset)**2+1), set())
+
     def test_known_fundamental_units_are_exact_python_integers(self):
         for d, norm, expected in (
             (2, 1, (3, 2)), (2, -1, (1, 1)), (3, 1, (2, 1)),
@@ -157,6 +179,27 @@ class PellDiophantineTests(unittest.TestCase):
 
 @unittest.skipUnless(NATIVE, "native Pell admission and source contract")
 class PellAdmissionTests(unittest.TestCase):
+    def test_translation_does_not_drop_odd_numerators_or_original_poles(self):
+        x, y = s.symbols("x y", integer=True)
+        with self.assertRaises(NotImplementedError):
+            s.diophantine(x*x+x-2*y*y-1)
+        with self.assertRaises(NotImplementedError):
+            s.diophantine((x-1)**2-2*(y+3)**2-2)
+        pole = s.Pow(y+3, -1, evaluate=False)
+        residual = (x-1)**2 - 2*(y+3)**2 - 1
+        guarded = s.Eq(pole, s.Add(pole, residual, evaluate=False), evaluate=False)
+        with self.assertRaises(NotImplementedError):
+            s.diophantine(guarded)
+
+    def test_translated_pell_parameter_cannot_capture_an_input_axis(self):
+        t, y = s.symbols("t y", integer=True)
+        family = s.diophantine((t-2)**2 - 2*(y+1)**2 - 1)
+        parameters = set().union(*(v.free_symbols for pair in family for v in pair))
+        self.assertEqual(len(parameters), 1)
+        self.assertTrue(parameters.isdisjoint({t, y}))
+        with self.assertRaises(NotImplementedError):
+            s.diophantine((t-2)**2 - 2*(y+1)**2 - 1, param=t)
+
     def test_unsupported_norm_is_not_an_empty_result(self):
         x, y = s.symbols("x y", integer=True)
         with self.assertRaises(NotImplementedError):
