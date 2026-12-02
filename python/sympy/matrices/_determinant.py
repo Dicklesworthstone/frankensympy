@@ -7,6 +7,11 @@ from ._row_reduction import _selected
 
 def determinant_if_needed(matrix):
     """Select the bounded exact route from the retained original source."""
+    from ._triangular_spectrum import multivariate_triangular_determinant
+
+    polynomial = multivariate_triangular_determinant(matrix)
+    if polynomial is not None:
+        return polynomial
     original = matrix
     matrix, owner_unchanged = _exact._legacy_rational_view(matrix, 16, "exact determinant")
     if not _selected(matrix):

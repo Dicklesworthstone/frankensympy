@@ -100,3 +100,49 @@ def test_permuted_polynomial_spectrum_rejects_invalid_partition(monkeypatch):
     monkeypatch.setattr(_structure_graph, "components", lambda n, edges: [[i] for i in range(n)])
     with pytest.raises(RuntimeError, match="invalid triangular"):
         SparseMatrix(37, 37, cells).eigenvals()
+
+
+@pytest.mark.parametrize("cls", [Matrix, ImmutableMatrix, SparseMatrix, ImmutableSparseMatrix])
+@pytest.mark.parametrize("singular", [False, True])
+def test_multivariate_permutation_triangular_determinant(cls, singular):
+    x, y = Symbol("x", positive=True), Dummy("x")
+    n = 13
+    order = [(5*i) % n for i in range(n)]
+    entries = {(i, i): 1 for i in range(n)}
+    entries.update({(0, 0): x + y, (2, 2): y, (7, 7): Rational(-2, 3),
+                    (10, 10): int(not singular)})
+    for i, j in zip(order, order[1:]):
+        entries[i, j] = x*y
+    expected = 0 if singular else Rational(-2, 3)*(x+y)*y
+    assert (_matrix(cls, n, entries).det() - expected).expand() == 0
+
+
+def test_multivariate_determinant_does_not_discard_pole_with_zero_diagonal():
+    if not hasattr(SparseMatrix, "_native_storage"):
+        pytest.skip("candidate polynomial admission")
+    x, y = Symbol("x"), Symbol("y")
+    pole = Mul(0, Pow(x, -1, evaluate=False), evaluate=False)
+    source = SparseMatrix(15, 15, {(0, 0): x+y, (0, 4): y, (4, 2): pole})
+    with pytest.raises((ValueError, NotImplementedError), match="polynomial|power"):
+        source.det()
+
+
+def test_multivariate_determinant_rechecks_source_after_scalar_publication(monkeypatch):
+    if not hasattr(SparseMatrix, "_native_storage"):
+        pytest.skip("candidate source binding")
+    from sympy.matrices import _triangular_spectrum as lane
+
+    x, y = Symbol("x"), Symbol("y")
+    cells = {(i, i): 1 for i in range(12)}
+    cells[0, 0], cells[1, 1] = x, y
+    matrix = SparseMatrix(12, 12, cells)
+    original = lane.Mul
+
+    def mutate(*factors):
+        result = original(*factors)
+        matrix[1, 1] = 0
+        return result
+
+    monkeypatch.setattr(lane, "Mul", mutate)
+    with pytest.raises(RuntimeError, match="mutated"):
+        matrix.det()
