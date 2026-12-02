@@ -1,9 +1,11 @@
 //! Exact finite real integrals of P(x) |Q(x)| for rational polynomials,
-//! with deg Q <= 2. Products of moduli combine on the real interval.
+//! using verified polynomial factors and exact sign changes on the real interval.
 
-use super::{MAX_WEIGHT_BITS, MAX_WEIGHT_DEGREE, number, polynomial_shape, pow, q, rq};
+use super::{
+    MAX_WEIGHT_BITS, MAX_WEIGHT_DEGREE, number, open_root_count, polynomial_shape, pow, q, rq,
+};
 use fsym_core::{BigRational, Expr, Symbol};
-use fsym_polys::UnivariatePoly;
+use fsym_polys::{UnivariatePoly, bounded_rational_root_decomposition};
 use num_traits::{Signed, Zero};
 use std::cmp::Ordering;
 
@@ -73,18 +75,15 @@ fn integral_term(
     let mut bits = 0;
     let mut degree = 0;
     for factor in factors(f) {
-        let (source, product, limit) = if let Some(argument) = modulus_argument(factor) {
-            (argument, &mut modulus, 2)
+        let (source, product) = if let Some(argument) = modulus_argument(factor) {
+            (argument, &mut modulus)
         } else {
-            (factor, &mut weight, MAX_WEIGHT_DEGREE)
+            (factor, &mut weight)
         };
-        let (d, h) = polynomial_shape(source, x, limit, nodes, 0)?;
+        let (d, h) = polynomial_shape(source, x, MAX_WEIGHT_DEGREE, nodes, 0)?;
         degree += d;
         bits += h;
-        if degree > MAX_WEIGHT_DEGREE
-            || bits > MAX_WEIGHT_BITS
-            || product.degree().unwrap_or(0) + d > limit
-        {
+        if degree > MAX_WEIGHT_DEGREE || bits > MAX_WEIGHT_BITS {
             return None;
         }
         *product = product
@@ -97,6 +96,78 @@ fn integral_term(
     if primitive.derivative() != signed {
         return None;
     }
+    if modulus.degree().unwrap_or(0) <= 2 {
+        return integrate_sign(&primitive, &modulus, lo, hi);
+    }
+    if lo == hi {
+        return Some(Expr::from_i64(0));
+    }
+    let decomposition = bounded_rational_root_decomposition(&modulus).ok()?;
+    let mut cuts = vec![lo.clone(), hi.clone()];
+    let mut sign_factors = Vec::new();
+    let mut quadratic = None;
+    for term in &decomposition.factors {
+        // Even powers only vanish at isolated points, so they never flip
+        // the sign. Their full contribution is already in the primitive.
+        if term.multiplicity.is_multiple_of(2) {
+            continue;
+        }
+        let factor = &term.poly;
+        if let [constant, slope] = factor.coeffs.as_slice() {
+            let root = -constant / slope;
+            if lo < &root && &root < hi {
+                cuts.push(root);
+            }
+        } else {
+            // This verified square-free factor can still be composite.
+            // Certify that it has no interior root before using a sample
+            // to determine its sign throughout the interval.
+            let seq = fsym_core::algebraic::sturm_sequence(&factor.coeffs);
+            if open_root_count(factor, &seq, lo, hi) != 0 {
+                if factor.degree() != Some(2) || quadratic.is_some() {
+                    return None;
+                }
+                quadratic = Some(factor);
+                continue;
+            }
+        }
+        sign_factors.push(factor);
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    let mut total = Expr::from_i64(0);
+    for pair in cuts.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        let mid = (a + b) / BigRational::from(2);
+        let mut negative = decomposition.scale.is_negative();
+        for factor in &sign_factors {
+            let sample = factor.eval(&mid);
+            if sample.is_zero() {
+                return None;
+            }
+            negative ^= sample.is_negative();
+        }
+        let value = if let Some(q) = quadratic {
+            integrate_sign(&primitive, q, a, b)?
+        } else {
+            rq(primitive.eval(b) - primitive.eval(a))
+        };
+        total = if negative {
+            total - value
+        } else {
+            total + value
+        };
+    }
+    Some(total)
+}
+
+/// Integrate F'(x) sign(Q(x)) for a degree-at-most-two sign factor.
+fn integrate_sign(
+    primitive: &UnivariatePoly,
+    modulus: &UnivariatePoly,
+    lo: &BigRational,
+    hi: &BigRational,
+) -> Option<Expr> {
     let left = primitive.eval(lo);
     let right = primitive.eval(hi);
     let full = &right - &left;
@@ -117,7 +188,7 @@ fn integral_term(
                 // Only the interval between the two roots inverts the outer
                 // sign. F mod Q is linear and agrees with F at either root,
                 // so even high-degree weights give a single quadratic radical.
-                let (_, remainder) = primitive.div_rem(&modulus).ok()?;
+                let (_, remainder) = primitive.div_rem(modulus).ok()?;
                 let center_value = remainder.eval(&center);
                 let slope = remainder.coeffs.get(1).cloned().unwrap_or_default();
                 let radial = rq(slope) * pow(rq(radius_sq.clone()), q(1, 2));

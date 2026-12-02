@@ -71,3 +71,25 @@ fn held_zero_modulus_requires_an_everywhere_defined_weight() {
     let singular = Expr::Mul(vec![zero, e("(x-1)^(-2)")]);
     assert!(integrate_definite(&singular, &x, &lo, &hi).is_err());
 }
+
+#[test]
+fn higher_degree_moduli_split_at_exact_rational_and_quadratic_roots() {
+    check("Abs(x^3-x)", "-2", "2", "5");
+    check("Abs(x-1)*Abs(x)*Abs(x+1)", "-2", "2", "5");
+    check("Abs((x-1)*(x^2-2))", "0", "2", "31/6-8*sqrt(2)/3");
+    check("Abs(x^4+x+2)", "-1", "1", "22/5");
+    check("Abs(x^3-2)", "2", "3", "57/4");
+}
+
+#[test]
+fn even_multiplicity_irrational_roots_do_not_change_sign() {
+    check("Abs(x*(x^2-2)^2)", "-2", "2", "16/3");
+    check("Abs((x-1)^3)", "1", "3", "4");
+    check("Abs(-x^4-1)", "-1", "1", "12/5");
+}
+
+#[test]
+fn interior_unresolved_cubic_root_cannot_be_treated_as_constant_sign() {
+    let x = Symbol::new("x");
+    assert!(integrate_definite(&e("Abs(x^3-2)"), &x, &e("0"), &e("2")).is_err());
+}

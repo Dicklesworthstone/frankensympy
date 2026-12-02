@@ -71,7 +71,7 @@ class PellDiophantineTests(unittest.TestCase):
         x, y, t = self.x, self.y, self.t
         # The second basis has neither original pure-square coefficient a unit.
         for u, v, norm in ((x + 3*y - 2, y + 1, -1),
-                           (2*x + 3*y - 1, x + 2*y + 2, 1)):
+                           (3*x + 5*y - 1, x + 2*y + 2, 1)):
             source = -3*(u**2 - 2*v**2 - norm)
             family = s.diophantine(source, param=t)
             self.assertEqual(s.diophantine(source, param=t, syms=(y, x)),
@@ -202,6 +202,15 @@ class PellDiophantineTests(unittest.TestCase):
 
 @unittest.skipUnless(NATIVE, "native Pell admission and source contract")
 class PellAdmissionTests(unittest.TestCase):
+    def test_oblique_search_limit_cannot_prove_a_conic_empty(self):
+        x, y = s.symbols("x y", integer=True)
+        source = (x+y)**2 - 3*(33*x+34*y)**2 - 1
+        # The trivial Pell unit (1,0) maps to (34,-33). Every unit vector
+        # has both coordinates outside the bounded discovery window.
+        self.assertEqual(source.subs({x: 34, y: -33}), 0)
+        with self.assertRaises(NotImplementedError):
+            s.diophantine(source)
+
     def test_oblique_pell_admission_requires_a_full_lattice_and_original_domains(self):
         x, y = s.symbols("x y", integer=True)
         # Mixed odd coefficient, nonintegral center, or unsupported norm.
