@@ -4,8 +4,9 @@ mod gaussian;
 pub use gaussian::{
     GaussianAffineCandidate, GaussianCholeskyCandidate, GaussianLdlCandidate,
     GaussianLeastSquaresCandidate, GaussianLinearSystemCandidate, GaussianLuCandidate,
-    GaussianQrCandidate, GaussianRrefCandidate, PolynomialLinearSystemCandidate,
-    VerifiedGaussianAffineSolution, VerifiedGaussianLeastSquaresFamily,
+    GaussianQrCandidate, GaussianRrefCandidate, PolynomialAffineCandidate,
+    PolynomialLinearSystemCandidate, VerifiedGaussianAffineSolution,
+    VerifiedGaussianLeastSquaresFamily, VerifiedPolynomialAffineSolution,
 };
 
 use super::{MAX_MATRIX_MULTIPLICATION_OPS, Matrix, MatrixError, numeric_value};

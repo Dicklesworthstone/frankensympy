@@ -28,8 +28,9 @@ mod pseudoinverse;
 pub use pseudoinverse::{
     GaussianAffineCandidate, GaussianCholeskyCandidate, GaussianLdlCandidate,
     GaussianLeastSquaresCandidate, GaussianLinearSystemCandidate, GaussianLuCandidate,
-    GaussianQrCandidate, GaussianRrefCandidate, PolynomialLinearSystemCandidate,
-    PseudoinverseCertificate, VerifiedGaussianAffineSolution, VerifiedGaussianLeastSquaresFamily,
+    GaussianQrCandidate, GaussianRrefCandidate, PolynomialAffineCandidate,
+    PolynomialLinearSystemCandidate, PseudoinverseCertificate, VerifiedGaussianAffineSolution,
+    VerifiedGaussianLeastSquaresFamily, VerifiedPolynomialAffineSolution,
     verify_pseudoinverse_certificate,
 };
 mod least_squares;

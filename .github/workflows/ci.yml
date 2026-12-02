@@ -129,6 +129,8 @@ jobs:
         with:
           cache-on-failure: true
       - run: python -m pip install --disable-pip-version-check pytest==8.4.2
+      - name: Complete affine systems with polynomial right-hand sides
+        run: cargo test --locked -p fsym-matrices --test polynomial_affine --test polynomial_rhs_solve --test gaussian_rref -j1
       - name: Checked improper integrals and structured determinants
         run: |
           cargo test --locked -p fsym-calculus --test mellin_integrals --test certified_quadrature -j1

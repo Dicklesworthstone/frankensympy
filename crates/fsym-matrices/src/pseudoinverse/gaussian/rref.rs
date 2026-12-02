@@ -78,11 +78,11 @@ impl VerifiedGaussianAffineSolution {
     }
 }
 
-struct CheckedReduction {
-    original: GaussianMatrix,
-    reduced: GaussianMatrix,
-    transform: GaussianMatrix,
-    pivots: Vec<usize>,
+pub(super) struct CheckedReduction {
+    pub(super) original: GaussianMatrix,
+    pub(super) reduced: GaussianMatrix,
+    pub(super) transform: GaussianMatrix,
+    pub(super) pivots: Vec<usize>,
 }
 
 fn invalid(message: &str) -> MatrixError {
@@ -216,7 +216,7 @@ fn eliminate_row(
     Ok(())
 }
 
-fn generate_reduction(
+pub(super) fn generate_reduction(
     mut reduced: GaussianMatrix,
     work: &mut Work<'_, impl BudgetMeter>,
 ) -> Result<GaussianRrefCandidate> {
@@ -290,7 +290,7 @@ fn generate_reduction(
     Ok(candidate)
 }
 
-fn check_reduction(
+pub(super) fn check_reduction(
     matrix: &Matrix,
     candidate: &GaussianRrefCandidate,
     work: &mut Work<'_, impl BudgetMeter>,
@@ -365,7 +365,7 @@ fn check_reduction(
     })
 }
 
-fn free_columns(
+pub(super) fn free_columns(
     columns: usize,
     pivots: &[usize],
     work: &mut Work<'_, impl BudgetMeter>,
@@ -383,7 +383,7 @@ fn free_columns(
     Ok(free)
 }
 
-fn kernel_from_reduction(
+pub(super) fn kernel_from_reduction(
     reduced: &GaussianMatrix,
     pivots: &[usize],
     free: &[usize],
@@ -402,7 +402,7 @@ fn kernel_from_reduction(
     Ok(kernel)
 }
 
-fn check_kernel(
+pub(super) fn check_kernel(
     original: &GaussianMatrix,
     kernel: &GaussianMatrix,
     free: &[usize],

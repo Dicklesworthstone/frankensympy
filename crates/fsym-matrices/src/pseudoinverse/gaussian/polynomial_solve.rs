@@ -9,7 +9,9 @@
 //! not a portable proof-kernel certificate. Symbols are formal commuting
 //! coordinates, keyed by their complete typed identity.
 
+mod affine;
 mod triangular;
+pub use affine::{PolynomialAffineCandidate, VerifiedPolynomialAffineSolution};
 
 use super::{
     BudgetMeter, Constant, Expr, Gaussian, GaussianMatrix, Matrix, MatrixError, Operation, Result,

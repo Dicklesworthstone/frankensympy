@@ -20,7 +20,9 @@ pub use least_squares::{GaussianLeastSquaresCandidate, VerifiedGaussianLeastSqua
 mod exact_solve;
 pub use exact_solve::GaussianLinearSystemCandidate;
 mod polynomial_solve;
-pub use polynomial_solve::PolynomialLinearSystemCandidate;
+pub use polynomial_solve::{
+    PolynomialAffineCandidate, PolynomialLinearSystemCandidate, VerifiedPolynomialAffineSolution,
+};
 mod qr;
 pub use qr::GaussianQrCandidate;
 mod lu;
