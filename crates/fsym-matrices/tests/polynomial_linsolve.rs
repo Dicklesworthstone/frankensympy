@@ -469,3 +469,174 @@ fn coordinate_admission_sources_verification_and_rendering_share_one_budget() {
         );
     }
 }
+
+#[test]
+fn row_rhs_is_checked_against_its_original_order_without_a_transpose_copy() {
+    let coordinates = [typed("row_pivot", 1), typed("row_free", 2)];
+    let polynomial = add(vec![pow(x("p"), 2), mul(vec![i(), x("q")])]);
+    let a = matrix(
+        3,
+        2,
+        vec![z(1), i(), z(2), mul(vec![z(2), i()]), z(0), z(0)],
+    );
+    let row = matrix(
+        1,
+        3,
+        vec![
+            polynomial.clone(),
+            mul(vec![z(2), polynomial.clone()]),
+            z(0),
+        ],
+    );
+    let original_row = row.clone();
+    let (solution, free) = a
+        .metered_polynomial_linsolve_row_with_coordinates(&row, &coordinates, &mut Unbounded)
+        .unwrap()
+        .unwrap();
+    assert_eq!(free, vec![1]);
+    assert_eq!(solution.get(1, 0).unwrap(), &coordinates[1]);
+    equal(
+        solution.get(0, 0).unwrap(),
+        &add(vec![
+            polynomial,
+            mul(vec![z(-1), i(), coordinates[1].clone()]),
+        ]),
+    );
+    residuals(&a, &matrix(3, 1, original_row.data().to_vec()), &solution);
+    assert_eq!(row, original_row);
+    for columns in [0, 1, 3] {
+        let coordinates: Vec<_> = (0..columns)
+            .map(|column| typed(&format!("empty{column}"), column as u8))
+            .collect();
+        let (solution, free) = zeros(0, columns)
+            .metered_polynomial_linsolve_row_with_coordinates(
+                &zeros(1, 0),
+                &coordinates,
+                &mut Unbounded,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(solution, matrix(columns, 1, coordinates));
+        assert_eq!(free, (0..columns).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn row_rhs_keeps_shape_original_domain_overlap_and_consistency_guards() {
+    let coordinates = [x("u"), x("v")];
+    let a = zeros(2, 2);
+    for rhs in [zeros(0, 2), zeros(2, 1), zeros(2, 2)] {
+        assert!(matches!(
+            a.metered_polynomial_linsolve_row_with_coordinates(
+                &rhs,
+                &coordinates,
+                &mut Unbounded,
+            ),
+            Err(MatrixError::InvalidAffineParameters(_))
+        ));
+    }
+    assert!(matches!(
+        a.metered_polynomial_linsolve_row_with_coordinates(
+            &zeros(1, 3),
+            &coordinates,
+            &mut Unbounded,
+        ),
+        Err(MatrixError::ShapeMismatch(2, 2, 3, 1))
+    ));
+    assert!(matches!(
+        a.metered_polynomial_linsolve_with_coordinates(
+            &zeros(1, 2),
+            &coordinates,
+            &mut Unbounded,
+        ),
+        Err(MatrixError::InvalidAffineParameters(_))
+    ));
+    assert_eq!(
+        a.metered_polynomial_linsolve_row_with_coordinates(
+            &matrix(1, 2, vec![x("p"), z(1)]),
+            &coordinates,
+            &mut Unbounded,
+        ),
+        Ok(None)
+    );
+    assert_eq!(
+        a.metered_polynomial_linsolve_row_with_coordinates(
+            &matrix(1, 2, vec![x("p"), z(0)]),
+            &coordinates,
+            &mut Unbounded,
+        ),
+        Err(MatrixError::UnsupportedCertificateDomain)
+    );
+    assert!(matches!(
+        a.metered_polynomial_linsolve_row_with_coordinates(
+            &matrix(1, 2, vec![z(1), mul(vec![z(0), coordinates[0].clone()])]),
+            &coordinates,
+            &mut Unbounded,
+        ),
+        Err(MatrixError::InvalidAffineParameters(_))
+    ));
+    assert_eq!(
+        a.metered_polynomial_linsolve_row_with_coordinates(
+            &matrix(1, 2, vec![z(1), mul(vec![z(0), x("p"), pow(z(0), -1)])]),
+            &coordinates,
+            &mut Unbounded,
+        ),
+        Err(MatrixError::DivisionByZero)
+    );
+}
+
+#[test]
+fn row_normalization_and_independent_rereading_remain_cumulative_and_cancellable() {
+    let a = matrix(2, 2, vec![i(), z(1), mul(vec![z(2), i()]), z(2)]);
+    let row = matrix(
+        1,
+        2,
+        vec![pow(x("p"), 2), mul(vec![z(2), pow(x("p"), 2)])],
+    );
+    let coordinates = [x("u"), typed("v", 3)];
+    let mut recorded = Recording::default();
+    a.metered_polynomial_linsolve_row_with_coordinates(&row, &coordinates, &mut recorded)
+        .unwrap()
+        .unwrap();
+    let limits = BudgetLimits {
+        dimensions: recorded.charges,
+        verifier_pool: 0,
+    };
+    a.metered_polynomial_linsolve_row_with_coordinates(
+        &row,
+        &coordinates,
+        &mut Budget::new(limits),
+    )
+    .unwrap()
+    .unwrap();
+    for dimension in Dimension::ALL {
+        if recorded.charges[dimension.index()] == 0 {
+            continue;
+        }
+        let mut short = limits;
+        short.dimensions[dimension.index()] -= 1;
+        assert!(matches!(
+            a.metered_polynomial_linsolve_row_with_coordinates(
+                &row,
+                &coordinates,
+                &mut Budget::new(short),
+            ),
+            Err(MatrixError::ResourceLimit(_))
+        ));
+    }
+    for checkpoint in [
+        1,
+        recorded.checkpoints / 3,
+        recorded.checkpoints * 2 / 3,
+        recorded.checkpoints,
+    ] {
+        let mut meter = Recording {
+            cancel_at: Some(checkpoint),
+            ..Recording::default()
+        };
+        assert_eq!(
+            a.metered_polynomial_linsolve_row_with_coordinates(&row, &coordinates, &mut meter),
+            Err(MatrixError::Cancelled)
+        );
+    }
+}

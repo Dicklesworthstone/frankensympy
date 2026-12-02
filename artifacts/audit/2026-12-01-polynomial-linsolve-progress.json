@@ -1,0 +1,182 @@
+{
+  "schema_version": 1,
+  "work_date": "2026-12-01",
+  "title": "Checked polynomial linsolve in caller-owned coordinates",
+  "repository": "Dicklesworthstone/frankensympy",
+  "bead": "fra-kfo",
+  "baseline_commit": "8137db3091f4b89677f94b934674edfc462c5def",
+  "implementation_commits": [
+    {
+      "sha": "e6239aae4d774d5edc9eec712453d9375820fe7c",
+      "scope": "Native complete affine family in the caller's ordered typed coordinates"
+    },
+    {
+      "sha": "containing_commit",
+      "scope": "Original row-RHS interpretation, bounded native bridge and public matrix-pair linsolve composition"
+    }
+  ],
+  "contract": {
+    "entry": "linsolve((A,b), x, y, ...) or an explicit exact list/tuple of ordered Symbol/Dummy variables",
+    "coefficient_domain": "Constant exact Gaussian rationals Q(i)",
+    "rhs_domain": "One bounded polynomial or Q(i) vector, originally a column or row",
+    "result": "FiniteSet containing the complete particular-plus-kernel tuple in caller coordinates; EmptySet only for an independently checked nonzero constant contradiction",
+    "checks": [
+      "Independent canonical RREF and invertible row transform establish full coefficient rank",
+      "Independent coefficient-dot loops verify the transformed original RHS and A*P=B",
+      "A*K=0 and identity on free coordinates establish every free direction",
+      "The checker separately admits the original row RHS with its explicit orientation"
+    ],
+    "ownership": [
+      "All caller coordinates are admitted before consistency, including unused and pivot-only coordinates",
+      "Exact Symbol/Dummy identities distinguish same-spelling coordinates",
+      "Unknown identities must be disjoint from all original RHS symbols, including held/cancelled occurrences",
+      "Free output variables retain actual caller owners; RHS parameters retain actual source owners",
+      "Original matrix classes, mutable containers, scalar declarations, source snapshots and active request are checked through final publication"
+    ],
+    "conditional_case": "Nonconstant consistency obstructions raise NotImplementedError because parameter specialization may make them vanish",
+    "assumptions": "Declarations remain part of identity; no additional inequality restriction on the formal free-coordinate domain is solved",
+    "bounds": {
+      "matrix_axes": 32,
+      "source_generators": 8,
+      "polynomial_total_degree": 64,
+      "terms_per_cell": 256,
+      "terms_per_matrix": 16384,
+      "literal_coefficient_bits": 4096,
+      "native_coordinate_name_utf8_bytes": 4096,
+      "public_scalar_nodes": 4096,
+      "public_scalar_depth": 64
+    },
+    "preserved_routes": [
+      "No supplied coordinates, including an empty exact coordinate sequence, keep automatic-parameter dispatch",
+      "Standalone literal-rational inputs keep the existing scalable sparse route",
+      "Other grammar is selected away before entering the checked algorithm; checked failures are terminal"
+    ],
+    "resources": "Native admission, generation, independent checking and rendering retain one Work ledger. The bridge bounds borrowed output graphs and conservatively prepays native expression-copy ComputeSteps on the same active request before Python copies; it does not introduce a new bridge memory ledger."
+  },
+  "validation": {
+    "toolchain": "nightly-2026-08-20 / rustc 1.100.0-nightly (f7d782a3b 2026-08-19)",
+    "native_focused": {
+      "commit": "e6239aae4d774d5edc9eec712453d9375820fe7c",
+      "command": "cargo test --locked -p fsym-matrices --test polynomial_linsolve --test polynomial_affine --test polynomial_rhs_solve -j1",
+      "exit_code": 0,
+      "passed": 43,
+      "failed": 0,
+      "suites": {
+        "polynomial_linsolve": 11,
+        "polynomial_affine": 14,
+        "polynomial_rhs_solve": 18
+      },
+      "tested_blobs": {
+        "crates/fsym-matrices/src/pseudoinverse/gaussian/polynomial_solve/affine.rs": "8ed6322c1ca6b7eb0841a6c9085c31db5e152df7",
+        "crates/fsym-matrices/tests/polynomial_linsolve.rs": "7e616bc64fb75f776a0dccc72e695471de347e19"
+      },
+      "scope": "The committed column-vector core. Subsequent row-oriented changes are not included in this passing result."
+    },
+    "new_row_tests": {
+      "authored_groups": 3,
+      "intended_focused_total": 46,
+      "execution": "Not run; executor unavailable before final validation"
+    },
+    "public_tests": {
+      "authored_expected_cases": 122,
+      "ordinary_cases": 65,
+      "candidate_only_cases": 57,
+      "latest_source_review_regressions": 6,
+      "candidate_execution": "Not run"
+    },
+    "upstream_fixture_comparison": {
+      "interpreter": "CPython 3.12.16",
+      "upstream": "SymPy 1.14.0",
+      "pytest": "8.4.2",
+      "source_blob": "7abd47cd686bd72aaa8093d4bc4d9a172557f68f",
+      "passed": 65,
+      "skipped": 51,
+      "failed": 0,
+      "interpretation": "Isolated upstream fixture expectations only. Candidate-only cases were skipped; six later regressions have not executed."
+    },
+    "scoped_clippy": {
+      "command": "cargo clippy --locked -p fsym-matrices --all-targets -- -D warnings",
+      "exit_code": 101,
+      "preexisting_library_findings": [
+        "useless_conversion at polynomial_solve.rs:599",
+        "useless_conversion at polynomial_solve.rs:612",
+        "needless_range_loop at normal_forms/modular_system.rs:227"
+      ],
+      "scope": "No named-coordinate library diagnostic; test-target analysis was not reached"
+    },
+    "native_all_targets": {
+      "status": "Blocked",
+      "blocker": "SIGKILL while compiling the library-test target, before execution",
+      "interpretation": "No new total is inferred from the earlier 554-pass/one-failure affine matrix sweep"
+    },
+    "production_dependency_check": {
+      "status": "Blocked",
+      "blocker": "Exact production asupersync metadata compilation received SIGKILL before the bridge",
+      "elapsed_seconds": 24.64,
+      "observed_peak_compiler_rss_mib": 393,
+      "minimum_observed_available_host_ram_gib": 1.29,
+      "resource_guard_fired": false,
+      "interpretation": "The precise host kill mechanism is unknown; no source compilation error or confirmed out-of-memory diagnosis is claimed"
+    },
+    "production_bridge_typecheck": "Not completed",
+    "final_python_syntax": "Not executed on final reconstructed sources because the execution host is unavailable",
+    "final_rust_formatting": "Final reconstructed additions manually formatted; no final rustfmt pass is claimed",
+    "whole_workspace_gates": "Not completed; no gate or comparator weakened",
+    "python_profile": "Frozen profile requires CPython 3.14; available validation interpreter was 3.12.16",
+    "hosted_ci": {
+      "inspected_commit": "e6239aae4d774d5edc9eec712453d9375820fe7c",
+      "ci_run_id": 46792274909,
+      "ci_status": "queued",
+      "readback_run_id": 46792274888,
+      "readback_status": "pending",
+      "conclusion": null,
+      "checked_at_utc": "2026-12-02T02:31:38Z"
+    }
+  },
+  "review": {
+    "independent_source_reviews": "Separate native row/source review and public adapter/source-owner review; root reviewed the composition and exact remote blobs",
+    "corrected_findings": [
+      "Invoke exact_numerator's native method for polynomial exponents",
+      "Bound coordinate count before copying the original list",
+      "Preserve empty-coordinate automatic dispatch",
+      "Check original A/B instance classes at each ingress guard",
+      "Bound and charge borrowed output copies before publication"
+    ],
+    "notes": [
+      "Original row-test source was independently reviewed; the final row-test blob differs only in whitespace and trailing commas.",
+      "The expression-size helper is an exact extraction of the existing error mapping; removing it and restoring the old method body reproduces the base file exactly.",
+      "BigInt::limb_count returns u64 in the pinned source; the output-copy arithmetic is bounded by the preflight's 4096 nodes and depth 64 per cell.",
+      "The borrowed source probe may allocate its existing bounded vector of references; no expression graph is cloned by the preflight."
+    ]
+  },
+  "remaining_scope": [
+    "Full production bridge compilation and actual-extension public runtime execution",
+    "Python 3.14 frozen-profile validation and complete workspace gates",
+    "Symbolic coefficient matrices and parameter-dependent consistency families",
+    "Portable proof-kernel certificates and protected verifier reservations",
+    "Broad WS10 and compatibility-profile closure"
+  ],
+  "claim_effects": {
+    "claims_registry_changed": false,
+    "bead_status_changed": false,
+    "bead_priority_changed": false,
+    "dependencies_changed": false,
+    "workstream_or_profile_closed": false,
+    "performance_claim": false,
+    "new_dependencies": false,
+    "upstream_production_fallback": false
+  },
+  "source_git_blobs": {
+    "crates/fsym-matrices/src/pseudoinverse/gaussian/polynomial_solve/affine.rs": "a7da9bfcde7d85f6e7a9476e60da0842a885c6ef",
+    "crates/fsym-matrices/tests/polynomial_linsolve.rs": "e9678a70607e1ee1fe13e6840f2ae4b01dfa27a2",
+    "crates/fsym-python/src/matrix.rs": "de1ba59df73147ffa7b2d66101802e96d9eedc38",
+    "python/sympy/solvers/_polynomial_linear.py": "c78bfc164472aff169c52b8ea19ba8b376389547",
+    "python/sympy/matrices/_pseudoinverse.py": "c920273466ee8f2d521d49e8f0f413d30062d401",
+    "python/sympy/solvers/solvers.py": "d5ea48946d87651adb732cc3db93d8e4482e057f",
+    "python/tests/test_linsolve_polynomial_affine.py": "897705d1510a4bcd9b848f92a37719a56f44911c",
+    "README.md": "df3f4145c792e305305010d5026d92c098a57c58",
+    ".github/workflows/ci.yml": "10a58cf5fcc96228bf0580862d0b5d91e098e3d4",
+    "crates/fsym-python/src/expr.rs": "9c0165ecbf2aabd1495d0fb22cf1c1870c736646"
+  },
+  "recorded_at_utc": "2026-12-02T02:45:18Z"
+}

@@ -203,8 +203,41 @@ fn check(
     candidate: &PolynomialAffineCandidate,
     work: &mut Work<'_, impl BudgetMeter>,
 ) -> Result<Option<VerifiedPolynomialAffineSolution>> {
+    check_oriented(source, rhs, candidate, false, work)
+}
+
+fn read_oriented_rhs(
+    rhs: &Matrix,
+    transpose_rhs: bool,
+    work: &mut Work<'_, impl BudgetMeter>,
+) -> Result<PolynomialMatrix> {
+    let mut b = PolynomialMatrix::read(rhs, work)?;
+    if transpose_rhs {
+        if b.rows != 1 {
+            return Err(MatrixError::InvalidAffineParameters(
+                "a row right-hand side must have exactly one row",
+            ));
+        }
+        // A one-row vector already stores coefficients in column-vector
+        // order. Preserve every original expression and typed coordinate;
+        // only the interpreted vector axes change, with no transpose copy.
+        work.tick(1)?;
+        std::mem::swap(&mut b.rows, &mut b.cols);
+    }
+    Ok(b)
+}
+
+fn check_oriented(
+    source: &Matrix,
+    rhs: &Matrix,
+    candidate: &PolynomialAffineCandidate,
+    transpose_rhs: bool,
+    work: &mut Work<'_, impl BudgetMeter>,
+) -> Result<Option<VerifiedPolynomialAffineSolution>> {
     let reduction = check_reduction(source, &candidate.reduction, work)?;
-    let b = PolynomialMatrix::read(rhs, work)?;
+    // Reinterpret the original RHS independently of the generator, including
+    // the explicit row-vector orientation when that public entry was used.
+    let b = read_oriented_rhs(rhs, transpose_rhs, work)?;
     if reduction.original.rows != b.rows {
         return Err(invalid("original coefficient and RHS row counts differ"));
     }
@@ -463,6 +496,37 @@ fn render(
     Ok((solution, parameters, family.free_columns))
 }
 
+fn named_linsolve(
+    source: &Matrix,
+    rhs: &Matrix,
+    coordinates: &[Expr],
+    transpose_rhs: bool,
+    work: &mut Work<'_, impl BudgetMeter>,
+) -> Result<Option<(Matrix, Vec<usize>)>> {
+    let coordinates = admit_coordinates(source.cols, coordinates, work)?;
+    if transpose_rhs {
+        if rhs.rows != 1 {
+            return Err(MatrixError::InvalidAffineParameters(
+                "a row right-hand side must have exactly one row",
+            ));
+        }
+    } else if rhs.cols != 1 {
+        return Err(MatrixError::InvalidAffineParameters(
+            "a named linear system requires exactly one right-hand-side column",
+        ));
+    }
+    let original = GaussianMatrix::read(source, work)?;
+    let b = read_oriented_rhs(rhs, transpose_rhs, work)?;
+    require_disjoint_coordinates(&coordinates, &b.generators, work)?;
+    let candidate = generate_sources(original, b, work)?;
+    let Some(family) = check_oriented(source, rhs, &candidate, transpose_rhs, work)? else {
+        return Ok(None);
+    };
+    let (solution, _, free_columns) = render(family, Some(&coordinates), work)?;
+    work.tick(1)?;
+    Ok(Some((solution, free_columns)))
+}
+
 impl Matrix {
     /// Generate an untrusted polynomial family without granting acceptance.
     pub fn polynomial_affine_candidate_with_meter(
@@ -533,21 +597,23 @@ impl Matrix {
         meter: &mut impl BudgetMeter,
     ) -> Result<Option<(Matrix, Vec<usize>)>> {
         let mut work = Work::new(meter);
-        let coordinates = admit_coordinates(self.cols, coordinates, &mut work)?;
-        if rhs.cols != 1 {
-            return Err(MatrixError::InvalidAffineParameters(
-                "a named linear system requires exactly one right-hand-side column",
-            ));
-        }
-        let original = GaussianMatrix::read(self, &mut work)?;
-        let b = PolynomialMatrix::read(rhs, &mut work)?;
-        require_disjoint_coordinates(&coordinates, &b.generators, &mut work)?;
-        let candidate = generate_sources(original, b, &mut work)?;
-        let Some(family) = check(self, rhs, &candidate, &mut work)? else {
-            return Ok(None);
-        };
-        let (solution, _, free_columns) = render(family, Some(&coordinates), &mut work)?;
-        work.tick(1)?;
-        Ok(Some((solution, free_columns)))
+        named_linsolve(self, rhs, coordinates, false, &mut work)
+    }
+
+    /// The same checked named family with an original 1-by-m RHS row vector.
+    ///
+    /// Its m cells correspond, in order, to the coefficient matrix's m rows.
+    /// A 1-by-0 RHS therefore describes an unconstrained zero-row system.
+    /// Admission, axis normalization, independent rereading of the original
+    /// row source, verification and publication all use the same work ledger.
+    /// The column-vector entry's single-column contract remains unchanged.
+    pub fn metered_polynomial_linsolve_row_with_coordinates(
+        &self,
+        rhs: &Self,
+        coordinates: &[Expr],
+        meter: &mut impl BudgetMeter,
+    ) -> Result<Option<(Matrix, Vec<usize>)>> {
+        let mut work = Work::new(meter);
+        named_linsolve(self, rhs, coordinates, true, &mut work)
     }
 }

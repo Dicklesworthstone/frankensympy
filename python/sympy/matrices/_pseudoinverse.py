@@ -19,7 +19,7 @@ _NAMES = ("shape", "is_exact_rational", "validate_gaussian_pseudoinverse_source"
           "gaussian_rref", "gaussian_nullspace", "gaussian_gauss_jordan_solve",
           "gaussian_lu", "lu", "gaussian_det", "gaussian_ldl", "gaussian_cholesky", "ldl",
           "gaussian_power", "has_polynomial_rhs_syntax", "validate_polynomial_rhs_source",
-          "gaussian_triangular_solve", "polynomial_triangular_solve")
+          "gaussian_triangular_solve", "polynomial_triangular_solve", "polynomial_linsolve")
 _METHODS = tuple(_source._DICT.__get__(_NATIVE)[name] for name in _NAMES)
 _CLASSES = (_source.Matrix, _source.ImmutableDenseMatrix)
 _SPARSE_CLASSES = (_source.SparseMatrix, _source.ImmutableSparseMatrix)
@@ -33,11 +33,11 @@ _SPARSE_METHODS = tuple(_source._DICT.__get__(_SPARSE_NATIVE)[name] for name in 
 def _interfaces(operation, context, base):
     _source._interfaces()
     namespace = _source._DICT.__get__(_NATIVE)
-    required = ((0, 1, 2, operation, 6) if operation in (3, 4, 5, 7, 8, 10, 11, 12, 13, 14, 15, 17, 18, 19, 20, 23, 24)
+    required = ((0, 1, 2, operation, 6) if operation in (3, 4, 5, 7, 8, 10, 11, 12, 13, 14, 15, 17, 18, 19, 20, 23, 24, 25)
                 else (0, 1, 2, operation))
     if operation in (8, 11, 12, 13, 16, 17, 18, 20, 23):
         required += (9,)
-    if operation in (7, 13, 24):
+    if operation in (7, 13, 24, 25):
         required += (9, 21, 22)
     if any(namespace.get(_NAMES[index]) is not _METHODS[index]
            for index in required):
@@ -155,6 +155,20 @@ def _polynomial_rhs(matrix, session, *, ingress=None):
 def _capture(matrix, session, operation, context, *, allow_sparse=False,
              force_gaussian=False, polynomial_rhs=False, ingress=None):
     """Bind one original source and retain its publication-time check."""
+    native, shape, unchanged, _ = _capture_with_symbols(
+        matrix, session, operation, context, allow_sparse=allow_sparse,
+        force_gaussian=force_gaussian, polynomial_rhs=polynomial_rhs, ingress=ingress)
+    return native, shape, unchanged
+
+
+def _capture_with_symbols(matrix, session, operation, context, *, allow_sparse=False,
+                          force_gaussian=False, polynomial_rhs=False, ingress=None):
+    """Also expose the retained typed symbol records for a closed result lift.
+
+    Records come from the same original forest and owner checks as the matrix
+    snapshot. Consumers can keep original RHS owners without another traversal
+    or a registry-only reconstruction of equal, but distinct, Dummy objects.
+    """
     ingress = _ingress_snapshot(matrix, context) if ingress is None else ingress
     if ingress is not None and ingress[0] is not matrix:
         raise RuntimeError("%s received a different ingress owner" % context)
@@ -286,8 +300,8 @@ def _capture(matrix, session, operation, context, *, allow_sparse=False,
         if (type(converted) is not _NATIVE
                 or _METHODS[0].__get__(converted, _NATIVE) != shape):
             raise RuntimeError("%s returned an invalid dense RHS snapshot" % context)
-        return converted, shape, unchanged
-    return native, shape, unchanged
+        return converted, shape, unchanged, symbol_records
+    return native, shape, unchanged, symbol_records
 
 
 def _publish(native, shape, cls, unchanged, context):

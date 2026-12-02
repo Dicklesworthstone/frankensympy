@@ -152,6 +152,19 @@ fn bounded_exact_source_size(
     Ok(visited)
 }
 
+/// Borrow the public polynomial expression envelope without cloning its graph.
+/// Matrix publication uses the same bounds and errors as the PyExpr probe.
+pub(crate) fn bounded_polynomial_source_size(source: &Expr) -> PyResult<usize> {
+    bounded_exact_source_size(source, true, false).map_err(|error| match error {
+        MultiquadraticSourceError::Unsupported => PyNotImplementedError::new_err(
+            "polynomial RHS requires exact rational/I arithmetic and symbols",
+        ),
+        MultiquadraticSourceError::ResourceLimit(message) => {
+            PyValueError::new_err(message.replace("minimal_polynomial", "polynomial RHS"))
+        }
+    })
+}
+
 /// Effective depth bound for bridge arithmetic, overridable via
 /// `FSYM_MAX_EXPR_DEPTH` for callers who genuinely need deeper trees.
 fn max_expr_depth() -> usize {
@@ -332,14 +345,7 @@ impl PyExpr {
     /// Bound borrowed exact arithmetic and typed symbols before the matrix
     /// shell reads retained children. This grants no polynomial/domain proof.
     pub fn polynomial_source_size(&self) -> PyResult<usize> {
-        bounded_exact_source_size(&self.inner, true, false).map_err(|error| match error {
-            MultiquadraticSourceError::Unsupported => PyNotImplementedError::new_err(
-                "polynomial RHS requires exact rational/I arithmetic and symbols",
-            ),
-            MultiquadraticSourceError::ResourceLimit(message) => {
-                PyValueError::new_err(message.replace("minimal_polynomial", "polynomial RHS"))
-            }
-        })
+        bounded_polynomial_source_size(&self.inner)
     }
 
     /// Bound a borrowed indexed-root source before cloning children. Symbols

@@ -2458,6 +2458,43 @@ inconsistency. A nonconstant obstruction raises `NotImplementedError`: for
 example, `0 = t` can become consistent at `t = 0`, so a symbolic nonidentity
 does not establish that every specialization has an empty solution set.
 
+`linsolve((A, b), x, y, ...)` connects the same checked family to explicitly
+supplied variables. It supports built-in dense/sparse mutable/immutable matrix
+pairs, and one RHS supplied as either a column or row vector:
+
+```python
+from sympy import I, Matrix, linsolve, symbols
+
+x, y, t = symbols("x y t")
+A = Matrix([[I, 1], [2*I, 2]])
+b = Matrix([[t**2, 2*t**2]])       # original row-vector RHS
+family = linsolve((A, b), x, y)
+# FiniteSet((-I*t**2 + I*y, y)); y is the actual supplied free Symbol.
+```
+
+The native renderer inserts the checked free-column coordinates directly into
+the particular-plus-kernel family. It does not generate temporary parameters
+and substitute Python expressions afterward. Original matrix owners, coordinate
+containers, Symbol/Dummy declarations and RHS owners remain bound through
+construction of the final `FiniteSet`. Row-vector interpretation occurs inside
+the native generator and independent checker without invoking public transpose
+methods. Same-spelling symbols with different typed identities remain distinct.
+
+The supplied unknown identities must be disjoint from every original RHS
+coordinate, including a coordinate hidden in a held term that later cancels.
+Overlapping identities raise `NotImplementedError`; this bounded adapter does
+not reinterpret an input parameter as an unknown. A checked constant
+contradiction returns `EmptySet`, while parameter-dependent consistency
+conditions raise `NotImplementedError`. Symbol assumptions remain part of
+identity; this linear family does not impose additional inequality constraints
+on its free coordinates.
+
+This adapter requires a matrix pair and explicit ordered Symbol/Dummy variables.
+It admits at most 32 unknowns with 4096 UTF-8 bytes per native coordinate name.
+Its closed Python result lift retains the existing limit of 4096 nodes and
+depth 64 per polynomial scalar. Both this lift and the native solve debit an
+active cumulative request through final source and owner checks.
+
 Both dense and sparse built-in matrix classes are supported. `LUsolve()` keeps
 the RHS class. Dense `solve()` keeps the coefficient class; mutable sparse
 `solve()` uses the RHS class, and immutable sparse `solve()` keeps its own class.

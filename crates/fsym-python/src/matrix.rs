@@ -19,13 +19,14 @@ use fsym_proof_kernel::sparse_rref::RationalSparseMatrix;
 use fsym_runtime::{Budget, BudgetLimits, Dimension};
 use pyo3::basic::CompareOp;
 use pyo3::exceptions::{
-    PyIndexError, PyNotImplementedError, PyTypeError, PyValueError, PyZeroDivisionError,
+    PyIndexError, PyNotImplementedError, PyRuntimeError, PyTypeError, PyValueError,
+    PyZeroDivisionError,
 };
 use pyo3::prelude::*;
 use pyo3::types::{PyInt, PyList, PyTuple};
 
 use crate::callbacks::PySupervisedCallbackSession;
-use crate::expr::{PyExpr, exact_python_integer};
+use crate::expr::{PyExpr, bounded_polynomial_source_size, exact_python_integer};
 use crate::rational_laplace::validate_held_transform_domains;
 use crate::to_value_error;
 
@@ -38,6 +39,9 @@ type SparseAffineSolutionParts = (PySparseMatrix, PySparseMatrix, Vec<usize>);
 
 /// Complete dense Gaussian-rational family and its ordered free coordinates.
 type GaussianAffineSolutionParts = (PyMatrix, PyMatrix, Vec<usize>);
+
+/// Complete single-RHS family in the caller's typed coordinate order.
+type NamedAffineSolutionParts = (PyMatrix, Vec<usize>);
 
 /// Checked permutation, triangular factors, row swaps, and pivot columns.
 type GaussianLuParts = (
@@ -427,6 +431,232 @@ fn affine_coordinates(
         coordinates.push(value.inner.clone());
     }
     Ok(Some(coordinates))
+}
+
+/// Keep the original bounded coordinate owners across reentrant request
+/// charges. The fixed stack array needs no heap snapshot or expression clone.
+struct BorrowedPolynomialCoordinates<'py> {
+    container: Bound<'py, PyAny>,
+    owners: [Option<PyRef<'py, PyExpr>>; 32],
+    count: usize,
+}
+
+impl<'py> BorrowedPolynomialCoordinates<'py> {
+    fn capture(
+        variables: &Bound<'py, PyAny>,
+        unknowns: usize,
+        meter: &mut impl BudgetMeter,
+    ) -> PyResult<Self> {
+        let mut inspected = 1u64;
+        let captured = (|| {
+            if !variables.is_exact_instance_of::<PyList>()
+                && !variables.is_exact_instance_of::<PyTuple>()
+            {
+                return Err(PyTypeError::new_err(
+                    "polynomial linsolve coordinates require an exact list or tuple",
+                ));
+            }
+            let count = variables.len()?;
+            if count != unknowns || count > 32 {
+                return Err(PyValueError::new_err(
+                    "polynomial linsolve coordinate count must match at most 32 matrix columns",
+                ));
+            }
+            let mut owners = std::array::from_fn(|_| None);
+            for (index, owner) in owners.iter_mut().enumerate().take(count) {
+                inspected += 3;
+                // Exact built-in indexing and exact native PyRef borrowing
+                // cannot dispatch user container or scalar accessors.
+                let value = variables.get_item(index)?;
+                if !value.is_exact_instance_of::<PyExpr>() {
+                    return Err(PyTypeError::new_err(
+                        "polynomial linsolve coordinates require exact native expressions",
+                    ));
+                }
+                let value = value.extract::<PyRef<'py, PyExpr>>()?;
+                let Expr::Sym(symbol) = &value.inner else {
+                    return Err(PyValueError::new_err(
+                        "polynomial linsolve coordinates must be symbol atoms",
+                    ));
+                };
+                if symbol.name.len() > 4096 {
+                    return Err(PyValueError::new_err(
+                        "polynomial linsolve coordinate name exceeds 4096 UTF-8 bytes",
+                    ));
+                }
+                *owner = Some(value);
+            }
+            Ok(Self {
+                container: variables.clone(),
+                owners,
+                count,
+            })
+        })();
+        // Capture the at-most-32 borrowed owners before the first callback
+        // can rebase a mutable list. Account even a refused inspection before
+        // cloning any native name or allocating the coordinate vector.
+        meter
+            .charge_batch(&[
+                (Dimension::ComputeSteps, inspected),
+                (Dimension::MemoryBytes, std::mem::size_of::<Self>() as u64),
+            ])
+            .map_err(to_value_error)?;
+        let captured = captured?;
+        captured.check_unchanged(meter)?;
+        Ok(captured)
+    }
+
+    fn check_unchanged(&self, meter: &mut impl BudgetMeter) -> PyResult<()> {
+        meter
+            .charge(Dimension::ComputeSteps, (3 * self.count + 1) as u64)
+            .map_err(to_value_error)?;
+        if self.container.len()? != self.count {
+            return Err(PyRuntimeError::new_err(
+                "polynomial linsolve coordinates mutated during evaluation",
+            ));
+        }
+        for (index, owner) in self.owners.iter().take(self.count).enumerate() {
+            let owner = owner.as_ref().ok_or_else(|| {
+                PyRuntimeError::new_err("polynomial linsolve lost an original coordinate owner")
+            })?;
+            let current = self.container.get_item(index)?;
+            if !current.is_exact_instance_of::<PyExpr>() || current.as_ptr() != owner.as_ptr() {
+                return Err(PyRuntimeError::new_err(
+                    "polynomial linsolve coordinates mutated during evaluation",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn copy(&self, meter: &mut impl BudgetMeter) -> PyResult<Vec<Expr>> {
+        let mut names = 0usize;
+        for owner in self.owners.iter().take(self.count) {
+            let owner = owner.as_ref().ok_or_else(|| {
+                PyRuntimeError::new_err("polynomial linsolve lost an original coordinate owner")
+            })?;
+            let Expr::Sym(symbol) = &owner.inner else {
+                return Err(PyRuntimeError::new_err("admitted coordinate is not a symbol"));
+            };
+            names += symbol.name.len();
+        }
+        // All atoms were admitted in the first pass and remain immutably
+        // borrowed. Bound and charge every name copy before any heap reserve.
+        meter
+            .charge_batch(&[
+                (Dimension::ComputeSteps, (names + 4 * self.count + 1) as u64),
+                (
+                    Dimension::MemoryBytes,
+                    (names + self.count * std::mem::size_of::<Expr>()) as u64,
+                ),
+                (Dimension::AllocationCount, (self.count + 1) as u64),
+            ])
+            .map_err(to_value_error)?;
+        self.check_unchanged(meter)?;
+        let mut coordinates = Vec::new();
+        coordinates.try_reserve_exact(self.count).map_err(|_| {
+            PyValueError::new_err("polynomial linsolve coordinate allocation refused")
+        })?;
+        for owner in self.owners.iter().take(self.count) {
+            let owner = owner.as_ref().ok_or_else(|| {
+                PyRuntimeError::new_err("polynomial linsolve lost an original coordinate owner")
+            })?;
+            let Expr::Sym(symbol) = &owner.inner else {
+                return Err(PyRuntimeError::new_err("admitted coordinate is not a symbol"));
+            };
+            let mut name = String::new();
+            name.try_reserve_exact(symbol.name.len()).map_err(|_| {
+                PyValueError::new_err("polynomial linsolve coordinate name allocation refused")
+            })?;
+            name.push_str(&symbol.name);
+            coordinates.push(Expr::Sym(fsym_core::Symbol {
+                name,
+                identity: symbol.identity,
+            }));
+        }
+        self.check_unchanged(meter)?;
+        Ok(coordinates)
+    }
+}
+
+/// Admit borrowed output before flat() or recursive Python lifting can clone
+/// it. This uses the same scalar envelope as the public polynomial probe.
+fn preflight_polynomial_linsolve_output(
+    solution: &Matrix,
+    meter: &mut impl BudgetMeter,
+) -> PyResult<()> {
+    if solution.cols() != 1 || solution.rows() > 32 {
+        return Err(PyRuntimeError::new_err(
+            "polynomial linsolve returned an invalid output shape",
+        ));
+    }
+
+    // Called only after the existing probe establishes <=4096 nodes and
+    // depth<=64. Each ancestor's raw_args() can clone a descendant again.
+    // Eight additional passes conservatively cover flat(), native tuple/set
+    // publication, binding comparisons and the corresponding surface owners.
+    // Name bytes and exact integer limbs are paid as well as node metadata.
+    fn copy_cost(value: &Expr, depth: u64) -> (u64, u64, u64) {
+        let copies = depth + 8;
+        let metadata = std::mem::size_of::<Expr>() as u64 + 64;
+        let mut steps = copies * metadata;
+        let mut bytes = copies * metadata;
+        let mut allocations = 3 * copies;
+        match value {
+            Expr::Integer(value) => {
+                steps += copies * value.limb_count();
+                bytes += copies * 8 * value.limb_count();
+            }
+            Expr::Rational(value) => {
+                let limbs = value.numer().limb_count() + value.denom().limb_count();
+                steps += copies * limbs;
+                bytes += copies * 8 * limbs;
+            }
+            Expr::Sym(symbol) => {
+                steps += copies * symbol.name.len() as u64;
+                bytes += copies * symbol.name.len() as u64;
+            }
+            Expr::Add(values) | Expr::Mul(values) => {
+                for value in values {
+                    let (child_steps, child_bytes, child_allocations) =
+                        copy_cost(value, depth + 1);
+                    steps += child_steps;
+                    bytes += child_bytes;
+                    allocations += child_allocations;
+                }
+            }
+            Expr::Pow(base, exponent) => {
+                for value in [base.as_ref(), exponent.as_ref()] {
+                    let (child_steps, child_bytes, child_allocations) =
+                        copy_cost(value, depth + 1);
+                    steps += child_steps;
+                    bytes += child_bytes;
+                    allocations += child_allocations;
+                }
+            }
+            // The source probe admits only I; other constants and functions
+            // are rejected before this cost walk is entered.
+            Expr::Const(_) | Expr::Function(_, _) => {}
+        }
+        (steps, bytes, allocations)
+    }
+
+    for value in solution.data() {
+        meter.checkpoint().map_err(to_value_error)?;
+        let nodes = bounded_polynomial_source_size(value)?;
+        meter
+            .charge(Dimension::ComputeSteps, 2 * nodes as u64 + 1)
+            .map_err(to_value_error)?;
+        let (steps, bytes, allocations) = copy_cost(value, 0);
+        meter
+            .charge_batch(&[
+                (Dimension::ComputeSteps, steps),
+                (Dimension::MemoryBytes, bytes),
+                (Dimension::AllocationCount, allocations),
+            ])
+            .map_err(to_value_error)?;
+    }
+    Ok(())
 }
 
 fn rational_expr(value: &BigRational) -> PyExpr {
@@ -1537,6 +1767,61 @@ impl PyMatrix {
                 )
             });
             meter.checkpoint().map_err(to_value_error)?;
+            Ok(result)
+        })();
+        match meter.failure {
+            Some(error) => Err(error),
+            None => result,
+        }
+    }
+
+    /// Complete bounded polynomial-RHS family in explicit typed coordinates.
+    /// A row RHS is admitted and normalized inside the same native work ledger.
+    #[pyo3(signature = (rhs, variables, *, transpose_rhs=false, session=None))]
+    pub fn polynomial_linsolve(
+        &self,
+        rhs: &Self,
+        variables: &Bound<'_, PyAny>,
+        transpose_rhs: bool,
+        py: Python<'_>,
+        session: Option<PyRef<'_, PySupervisedCallbackSession>>,
+    ) -> PyResult<Option<NamedAffineSolutionParts>> {
+        let mut meter = InertiaRequestMeter::new(py, session.as_deref());
+        let result = (|| {
+            let borrowed =
+                BorrowedPolynomialCoordinates::capture(variables, self.inner.cols(), &mut meter)?;
+            let coordinates = borrowed.copy(&mut meter)?;
+            let family = if transpose_rhs {
+                self.inner.metered_polynomial_linsolve_row_with_coordinates(
+                    &rhs.inner,
+                    &coordinates,
+                    &mut meter,
+                )
+            } else {
+                self.inner.metered_polynomial_linsolve_with_coordinates(
+                    &rhs.inner,
+                    &coordinates,
+                    &mut meter,
+                )
+            }
+            .map_err(|error| match error {
+                MatrixError::UnsupportedCertificateDomain => PyNotImplementedError::new_err(
+                    "polynomial affine consistency conditions require parameter specialization",
+                ),
+                error => matrix_err(error),
+            })?;
+            if let Some((solution, _)) = &family {
+                preflight_polynomial_linsolve_output(solution, &mut meter)?;
+            }
+            borrowed.check_unchanged(&mut meter)?;
+            let output_steps = family.as_ref().map_or(2, |(_, free)| free.len() as u64 + 2);
+            meter
+                .charge(Dimension::ComputeSteps, output_steps)
+                .map_err(to_value_error)?;
+            let result =
+                family.map(|(solution, free_columns)| (Self { inner: solution }, free_columns));
+            meter.checkpoint().map_err(to_value_error)?;
+            borrowed.check_unchanged(&mut meter)?;
             Ok(result)
         })();
         match meter.failure {

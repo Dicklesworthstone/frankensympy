@@ -130,7 +130,7 @@ jobs:
           cache-on-failure: true
       - run: python -m pip install --disable-pip-version-check pytest==8.4.2
       - name: Complete affine systems with polynomial right-hand sides
-        run: cargo test --locked -p fsym-matrices --test polynomial_affine --test polynomial_rhs_solve --test gaussian_rref -j1
+        run: cargo test --locked -p fsym-matrices --test polynomial_linsolve --test polynomial_affine --test polynomial_rhs_solve --test gaussian_rref -j1
       - name: Checked improper integrals and structured determinants
         run: |
           cargo test --locked -p fsym-calculus --test mellin_integrals --test certified_quadrature -j1
@@ -182,6 +182,7 @@ jobs:
               "python/tests/test_forward_mellin.py",
               "python/tests/test_matrix_polynomial_rhs.py",
               "python/tests/test_matrix_polynomial_affine.py",
+              "python/tests/test_linsolve_polynomial_affine.py",
               "python/tests/test_matrix_complex_row_reduction.py",
               "python/tests/test_radical_rationalization.py",
               "python/tests/test_structural_coefficients.py",
@@ -507,6 +508,7 @@ jobs:
               "python/tests/test_matrix_complex_exact_solve.py",
               "python/tests/test_matrix_polynomial_rhs.py",
               "python/tests/test_matrix_polynomial_affine.py",
+              "python/tests/test_linsolve_polynomial_affine.py",
               "python/tests/test_matrix_complex_row_reduction.py",
               "python/tests/test_matrix_rank_decomposition.py",
               "python/tests/test_matrix_lu_exact.py",

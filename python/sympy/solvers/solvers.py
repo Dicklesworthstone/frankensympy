@@ -164,6 +164,14 @@ def linsolve(system: Any, *symbols: Any) -> Set:
     FiniteSet
         A FiniteSet containing a tuple of solutions, or EmptySet if inconsistent.
     """
+    if symbols:
+        # The closed matrix-pair path captures the supplied coordinate
+        # container and original matrices before any reentrant request charge.
+        from ._polynomial_linear import checked_linsolve
+
+        checked = checked_linsolve(system, symbols)
+        if checked is not _LINEAR_UNSUPPORTED:
+            return checked
     # Empty top-level inputs have a distinct public result from a present
     # zero equation or an (A, b) pair describing unconstrained variables.
     # Handle them before augmented-matrix shape validation and RREF.
