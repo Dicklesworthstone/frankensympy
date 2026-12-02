@@ -395,3 +395,70 @@ def test_split_line_cannot_drop_an_original_parameter_dependent_pole():
     # that parameter needs a conditional family, outside this tuple API.
     with pytest.raises(NotImplementedError, match="original domains"):
         diophantine(source)
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_parabolic_families_restore_axis_order_and_custom_parameter(swap):
+    x, y, t = symbols("parabolic_x parabolic_y k", integer=True)
+    axes = (y, x) if swap else (x, y)
+    cases = [
+        (x*x - y, {(t, t**2)}),
+        (x + y*y, {(-t**2, t)}),
+        ((x+y)**2 - x + 2*y - 5,
+         {(3*t**2-6*t+1, -3*t**2+3*t+1)}),
+        ((2*x+3*y)**2 + x,
+         {(-9*t**2, 6*t**2+t), (-9*t**2-6*t-1, 6*t**2+5*t+1)}),
+        ((x-y)**2 + 2*x - 2*y - 3,
+         {(symbols("k_0", integer=True), symbols("k_0", integer=True) + shift)
+          for shift in (-1, 3)}),
+        (x*x + 3*y + 1, set()),
+    ]
+    for equation, expected in cases:
+        actual = diophantine(Eq(equation, 0, evaluate=False), param=t, syms=axes)
+        assert actual == ({(b, a) for a, b in expected} if swap else expected)
+
+
+def test_parabolic_families_preserve_original_poles_and_parameter_independence():
+    x, y = symbols("t y", integer=True)
+    polynomial = x**2 - y
+    pole = Pow(x, -1, evaluate=False)
+    guarded = Eq(Add(polynomial, pole, evaluate=False), pole, evaluate=False)
+    with pytest.raises(NotImplementedError, match="original domains"):
+        diophantine(guarded)
+    (u, v), = diophantine(polynomial)
+    assert u != x and u.is_integer and v == u**2
+    with pytest.raises(NotImplementedError, match="range over all integers"):
+        diophantine(polynomial, param=symbols("positive", positive=True))
+
+
+def test_parabolic_residue_scan_refuses_before_returning_partial_families():
+    x, y = symbols("parabolic_x parabolic_y", integer=True)
+    with pytest.raises(NotImplementedError, match="work limit"):
+        diophantine(x**2 + 65537*y)
+
+
+def test_small_parabolic_families_cover_every_integral_fiber():
+    from sympy.solvers._checksol import _Work
+    from sympy.solvers._parabolic import parabolic_fibers
+
+    for (p, q), (d, e, f) in product(
+        ((1, 0), (0, 1), (1, -2), (2, 3)), product((-1, 0, 1), repeat=3),
+    ):
+        coefficients = (p*p, 2*p*q, q*q, d, e, f)
+        lines, families = parabolic_fibers(coefficients, _Work())
+        expected = _brute_force(coefficients, 4)
+        represented = {
+            (x, y) for x, y in product(range(-4, 5), repeat=2)
+            if any(u*x+v*y == k for u, v, k in lines)
+        }
+        # Inside the box |L| <= 4*(|p|+|q|); each congruence uses
+        # L=r-det*t with 0 <= r < |det|, so this parameter range suffices.
+        bound = 4*(abs(p)+abs(q)) + 1
+        for pair in families:
+            for index in range(-bound, bound+1):
+                x, y = (c+b*index+a*index**2 for c, b, a in pair)
+                assert _residual(coefficients, x, y) == 0
+                if max(abs(x), abs(y)) <= 4:
+                    assert (x, y) not in represented
+                    represented.add((x, y))
+        assert represented == expected, coefficients

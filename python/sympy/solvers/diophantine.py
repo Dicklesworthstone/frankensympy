@@ -10,6 +10,8 @@ Supported, exactly, with upstream's parametrizations:
   within the work bounds, or complete affine integer families;
 * affine binary quadratics with positive square discriminant: finite integral
   points in oblique coordinates or complete checked integer line families;
+* zero-discriminant binary quadratics: parallel integer lines or quadratic
+  families indexed by the integral residue classes of a primitive linear form;
 * homogeneous binary quadratics that factor over QQ into lines;
 * definite binary quadratics within explicit integer-work bounds: every
   lattice point, including arbitrarily large translations within the
@@ -727,6 +729,55 @@ def _complete_split_quadratic(coeffs, variables, original_axes, param, work, sou
     return solutions, snapshots
 
 
+def _complete_parabolic_quadratic(coeffs, variables, original_axes, param, work, source_snapshot):
+    from ._checksol import _source_nodes
+    from ._parabolic import parabolic_fibers
+
+    a, b, c, d, e, f = (coeffs.get(key, 0) for key in ("xx", "xy", "yy", "x", "y", "1"))
+    if not (a or c) or not (d or e or f):
+        return None
+    _check_quadratic_coefficients((a, b, c, d, e, f))
+    if b*b != 4*a*c:
+        return None
+    # A requested coordinate permutation should only reorder the output.
+    reverse = variables[1].name < variables[0].name
+    canonical = (c, b, a, e, d, f) if reverse else (a, b, c, d, e, f)
+    work.charge(1 + sum(abs(v).bit_length() for v in canonical))
+    lines, families = parabolic_fibers(canonical, work)
+    solutions, snapshots = set(), []
+    x, y = variables
+    for p, q, value in lines:
+        coeff = {x: q, y: p} if reverse else {x: p, y: q}
+        family, snapshot = _complete_linear_family(
+            coeff, variables, -value, original_axes, work, param, source_snapshot,
+        )
+        solutions.update(family)
+        snapshots.extend(snapshot)
+    if not families:
+        return solutions, snapshots
+    if param is None:
+        param = _core.Symbol("t", integer=True)
+        if param in original_axes:
+            param = _core.Dummy("t", integer=True)
+    elif type(param) not in (_core.Symbol, _core.Dummy) or param in original_axes:
+        raise NotImplementedError("diophantine: an independent symbol parameter is required")
+    snapshots.extend(_linear_source_snapshot(_source_nodes((param,), work), work))
+    unrestricted = _core.Symbol("_fsym_parabolic_integer", integer=True)
+    if any(getattr(unrestricted, "is_"+name, None) is not truth for name, truth in
+           _SOURCE_ASSUMPTIONS.__get__(param, _core.Symbol).items()):
+        raise NotImplementedError("diophantine: parabolic parameter must range over all integers")
+    square = param**2
+    for pair in families:
+        # Upstream presents a free coordinate -t as t. Reverse the whole
+        # parameter so the paired coordinate still solves the equation.
+        sign = -1 if (0, -1, 0) in pair and (0, 1, 0) not in pair else 1
+        point = tuple(_core.Integer(constant) + sign*linear*param + quadratic*square
+                      for constant, linear, quadratic in pair)
+        snapshots.extend(_linear_source_snapshot(_source_nodes(point, work), work))
+        solutions.add(point[::-1] if reverse else point)
+    return solutions, snapshots
+
+
 def _diop_quadratic(coeffs: dict, x: Any, y: Any) -> set:
     """a*x**2 + b*x*y + c*y**2 + d*x + e*y + f = 0."""
     from ..core import Integer, Symbol
@@ -967,6 +1018,10 @@ def diophantine(eq: Any, param: Any = None, syms: Any = None, permute: bool = Fa
             checked = quadratic_family(coeffs, var, original_axes, param, work, source_snapshot)
             if checked is None:
                 checked = _complete_split_quadratic(
+                    coeffs, var, original_axes, param, work, source_snapshot,
+                )
+            if checked is None:
+                checked = _complete_parabolic_quadratic(
                     coeffs, var, original_axes, param, work, source_snapshot,
                 )
             if checked is not None:
