@@ -133,7 +133,7 @@ jobs:
         run: cargo test --locked -p fsym-matrices --test polynomial_linsolve --test polynomial_affine --test polynomial_rhs_solve --test gaussian_rref -j1
       - name: Checked improper integrals and structured determinants
         run: |
-          cargo test --locked -p fsym-calculus --test mellin_integrals --test certified_quadrature -j1
+          cargo test --locked -p fsym-calculus --test mellin_integrals --test certified_quadrature --test absolute_integral -j1
           cargo test --locked -p fsym-matrices --test tridiagonal_polynomial -j1
           cargo test --locked -p fsym-matrices --lib determinant_blocks -j1
           cargo test --locked -p fsym-matrices --lib degree_tests -j1
@@ -180,6 +180,7 @@ jobs:
           raise SystemExit(pytest.main([
               "-q", "-p", "no:cacheprovider",
               "python/tests/test_forward_mellin.py",
+              "python/tests/test_exact_absolute_integrals.py",
               "python/tests/test_matrix_polynomial_rhs.py",
               "python/tests/test_matrix_polynomial_affine.py",
               "python/tests/test_linsolve_polynomial_affine.py",
@@ -193,6 +194,8 @@ jobs:
               "python/tests/test_matrix_polynomial_tridiagonal.py",
               "python/tests/test_matrix_structured_charpoly.py",
               "python/tests/test_matrix_structured_spectra.py",
+              "python/tests/test_matrix_symbolic_triangular_spectra.py",
+              "python/tests/test_hybrid_parameter_tangent.py",
               "python/tests/test_algebraic_matrix_spectra.py",
               "python/tests/test_groebner_hilbert.py",
               "python/tests/test_solveset_source_domains.py",

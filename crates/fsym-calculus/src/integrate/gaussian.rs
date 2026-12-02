@@ -1,68 +1,11 @@
 //! Exact reduction of P(x) exp(q(x)) for rational P and a real quadratic q.
 
-use super::{func, number, pow, q, recip, rq};
+use super::{
+    MAX_WEIGHT_BITS, MAX_WEIGHT_DEGREE, func, number, polynomial_shape, pow, q, recip, rq,
+};
 use fsym_core::{BigRational, Constant, Expr, Symbol};
 use fsym_polys::UnivariatePoly;
-use num_traits::{Signed, ToPrimitive, Zero};
-
-const MAX_DEGREE: usize = 32;
-const MAX_SOURCE_BITS: u64 = 512;
-
-/// Bound the degree and the bit size of a common denominator and of the sum
-/// of absolute numerators before dense arithmetic expands the source. A sum
-/// with unrelated denominators can require the product of those denominators.
-fn polynomial_shape(
-    expr: &Expr,
-    x: &Symbol,
-    degree_limit: usize,
-    nodes: &mut usize,
-    depth: usize,
-) -> Option<(usize, u64)> {
-    *nodes = nodes.checked_sub(1)?;
-    if depth > 32 {
-        return None;
-    }
-    let (degree, bits) = match expr {
-        Expr::Integer(n) => (0, n.bits().max(1)),
-        Expr::Rational(r) => (0, r.numer().bits().max(r.denom().bits())),
-        Expr::Sym(symbol) if symbol == x => (1, 1),
-        Expr::Add(children) | Expr::Mul(children) => {
-            let mut degree: usize = 0;
-            let mut bits: u64 = 1;
-            for child in children {
-                let (d, b) = polynomial_shape(child, x, degree_limit, nodes, depth + 1)?;
-                degree = if matches!(expr, Expr::Add(_)) {
-                    degree.max(d)
-                } else {
-                    degree.checked_add(d)?
-                };
-                bits = bits.checked_add(b)?.checked_add(1)?;
-                if degree > degree_limit || bits > MAX_SOURCE_BITS {
-                    return None;
-                }
-            }
-            (degree, bits)
-        }
-        Expr::Pow(base, exponent) => {
-            let Expr::Integer(power) = exponent.as_ref() else {
-                return None;
-            };
-            let power = power.to_u32()?;
-            if power > MAX_DEGREE as u32 {
-                return None;
-            }
-            // Visit the base even for a zero exponent: a held pole cannot
-            // become an entire polynomial simply because its exponent is zero.
-            let (d, b) = polynomial_shape(base, x, degree_limit, nodes, depth + 1)?;
-            (
-                d.checked_mul(power as usize)?,
-                b.checked_mul(u64::from(power).max(1))?,
-            )
-        }
-        _ => return None,
-    };
-    (degree <= degree_limit && bits <= MAX_SOURCE_BITS).then_some((degree, bits))
-}
+use num_traits::{Signed, Zero};
 
 pub(super) struct Primitive {
     exponent: UnivariatePoly,
@@ -103,10 +46,10 @@ impl Primitive {
             if i == exponential {
                 continue;
             }
-            let (d, b) = polynomial_shape(factor, x, MAX_DEGREE, &mut nodes, 0)?;
+            let (d, b) = polynomial_shape(factor, x, MAX_WEIGHT_DEGREE, &mut nodes, 0)?;
             degree += d;
             bits += b;
-            if degree > MAX_DEGREE || bits > MAX_SOURCE_BITS {
+            if degree > MAX_WEIGHT_DEGREE || bits > MAX_WEIGHT_BITS {
                 return None;
             }
             weight = weight
@@ -216,7 +159,7 @@ impl Primitive {
             });
         }
         let value = number(point)?;
-        if value.numer().bits().max(value.denom().bits()) > MAX_SOURCE_BITS {
+        if value.numer().bits().max(value.denom().bits()) > MAX_WEIGHT_BITS {
             return None;
         }
         let head = rq(self.polynomial.eval(&value)) * func("exp", rq(self.exponent.eval(&value)));
@@ -237,8 +180,8 @@ impl Primitive {
 
     pub(super) fn supports_endpoint(point: &Expr) -> bool {
         match point {
-            Expr::Integer(n) => n.bits() <= MAX_SOURCE_BITS,
-            Expr::Rational(r) => r.numer().bits().max(r.denom().bits()) <= MAX_SOURCE_BITS,
+            Expr::Integer(n) => n.bits() <= MAX_WEIGHT_BITS,
+            Expr::Rational(r) => r.numer().bits().max(r.denom().bits()) <= MAX_WEIGHT_BITS,
             Expr::Const(Constant::Infinity | Constant::NegativeInfinity) => true,
             _ => false,
         }

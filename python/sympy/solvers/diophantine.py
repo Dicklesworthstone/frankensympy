@@ -1,6 +1,6 @@
 """Integer solutions of Diophantine equations (upstream ``diophantine``).
 
-Supported, exactly, with upstream's parametrizations:
+Supported with exact integer arithmetic. Equivalent parameter signs may vary:
 
 * linear equations in a bounded number of variables (``base_solution_linear``
   and upstream's coefficient-gcd chain; parameters ``t_0, t_1, ...``);
@@ -17,7 +17,7 @@ Supported, exactly, with upstream's parametrizations:
   lattice point, including arbitrarily large translations within the
   coefficient-height limit;
 * unit-norm Pell equations ``x**2 - D*y**2 = +/-1`` for positive D,
-  including content-scaled and coordinate-swapped forms;
+  including content-scaled forms, integral translations and axis permutations;
 * the Pythagorean equation ``x**2 + y**2 = z**2``: ``(2*p*q, p**2 - q**2,
   p**2 + q**2)``.
 

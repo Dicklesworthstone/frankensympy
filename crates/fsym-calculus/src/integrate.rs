@@ -28,6 +28,7 @@
 
 #![forbid(unsafe_code)]
 
+mod absolute;
 mod gaussian;
 mod mellin;
 
@@ -46,6 +47,65 @@ const MAX_CONDITIONAL_SOURCE_NODES: usize = 4_096;
 const MAX_CONDITIONAL_SOURCE_DEPTH: usize = 32;
 const MAX_CONDITIONAL_SOURCE_POWER: u64 = 64;
 const MAX_CONDITIONAL_LITERAL_BITS: u64 = 4_096;
+
+const MAX_WEIGHT_DEGREE: usize = 32;
+const MAX_WEIGHT_BITS: u64 = 512;
+
+/// Bound the degree and the bit size of a common denominator and of the sum
+/// of absolute numerators before dense arithmetic expands the source. A sum
+/// with unrelated denominators can require the product of those denominators.
+fn polynomial_shape(
+    expr: &Expr,
+    x: &Symbol,
+    degree_limit: usize,
+    nodes: &mut usize,
+    depth: usize,
+) -> Option<(usize, u64)> {
+    *nodes = nodes.checked_sub(1)?;
+    if depth > 32 {
+        return None;
+    }
+    let (degree, bits) = match expr {
+        Expr::Integer(n) => (0, n.bits().max(1)),
+        Expr::Rational(r) => (0, r.numer().bits().max(r.denom().bits())),
+        Expr::Sym(symbol) if symbol == x => (1, 1),
+        Expr::Add(children) | Expr::Mul(children) => {
+            let mut degree: usize = 0;
+            let mut bits: u64 = 1;
+            for child in children {
+                let (d, b) = polynomial_shape(child, x, degree_limit, nodes, depth + 1)?;
+                degree = if matches!(expr, Expr::Add(_)) {
+                    degree.max(d)
+                } else {
+                    degree.checked_add(d)?
+                };
+                bits = bits.checked_add(b)?.checked_add(1)?;
+                if degree > degree_limit || bits > MAX_WEIGHT_BITS {
+                    return None;
+                }
+            }
+            (degree, bits)
+        }
+        Expr::Pow(base, exponent) => {
+            let Expr::Integer(power) = exponent.as_ref() else {
+                return None;
+            };
+            let power = power.to_u32()?;
+            if power > MAX_WEIGHT_DEGREE as u32 {
+                return None;
+            }
+            // Visit the base even for a zero exponent: a held pole cannot
+            // become an entire polynomial simply because its exponent is zero.
+            let (d, b) = polynomial_shape(base, x, degree_limit, nodes, depth + 1)?;
+            (
+                d.checked_mul(power as usize)?,
+                b.checked_mul(u64::from(power).max(1))?,
+            )
+        }
+        _ => return None,
+    };
+    (degree <= degree_limit && bits <= MAX_WEIGHT_BITS).then_some((degree, bits))
+}
 
 fn func(name: &str, arg: Expr) -> Expr {
     eval_function(name, std::slice::from_ref(&arg))
@@ -2223,6 +2283,9 @@ pub fn definite(f: &Expr, x: &Symbol, a: &Expr, b: &Expr) -> Option<Expr> {
     }
     if has_interior_singularity(f, x, a, b, 0)? {
         return None;
+    }
+    if let Some(value) = absolute::definite(f, x, a, b) {
+        return Some(value);
     }
     if gaussian::Primitive::supports_endpoint(a)
         && gaussian::Primitive::supports_endpoint(b)
