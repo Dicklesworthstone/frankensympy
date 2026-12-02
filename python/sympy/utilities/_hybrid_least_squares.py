@@ -136,7 +136,8 @@ def solve_least_squares(system, initial, gtol, maxiter, max_step_norm, linear_so
                 _system_work(budget, active, columns + len(slots) + 1)
                 sample = _HybridLinearization(tuple(point), sample.residuals, pattern,
                                               tuple(sample.jacobian_values[i] for i in slots),
-                                              sample.jacobian_row_evidence)
+                                              sample.jacobian_row_evidence,
+                                              tuple(system._variable_keys[i] for i in unknowns))
             cost, gradient = sample.least_squares_value_gradient(budget=budget, session=active)
             if box is None:
                 projected = gradient

@@ -356,6 +356,7 @@ class _HybridLinearization:
     jacobian_pattern: tuple
     jacobian_values: tuple
     jacobian_row_evidence: tuple
+    _variable_keys: tuple
 
     @property
     def evidence(self):
@@ -380,6 +381,39 @@ class _HybridLinearization:
     def jacobian_transpose_vector_product(self, weights, *, budget=None, session=None):
         """Apply its transpose to a new vector of residual weights."""
         return self._product(weights, True, budget, session)
+
+    def implicit_parameter_tangent(self, direction, *, budget=None, session=None):
+        """Solve J_unknown dx = -J_parameter dp from this one observation.
+
+        Supply an exact dict mapping each parameter axis to its finite direction
+        component, including zero for a parameter held fixed. The other axes
+        are unknowns. Return their tangent in captured variable order. This
+        requires a square, numerically full-rank unknown Jacobian. At a root
+        the result estimates a directional implicit derivative. Elsewhere it
+        is a tangent to the sampled residual level set.
+        """
+        from ..solvers._newton_qr import BlockQR
+        from ..solvers.numerical import _MAX_JACOBIAN_ENTRIES
+
+        rows, columns = len(self.residuals), len(self.point)
+        with _evaluation_session(session) as active, _evaluation_budget(budget) as budget:
+            if type(direction) is not dict or not direction:
+                raise TypeError("implicit parameter direction requires a nonempty exact dict")
+            unknowns, fixed = _parameter_coordinates(direction, self._variable_keys, budget, active)
+            if rows != len(unknowns):
+                raise ValueError("implicit parameter tangent requires a square unknown Jacobian")
+            _system_work(budget, active, 4 * (rows + columns + len(self.jacobian_pattern)))
+            solver = BlockQR(rows, unknowns, self.jacobian_pattern, _MAX_JACOBIAN_ENTRIES)
+            # Fold the minus sign into the direction. Unknown axes contribute
+            # zero on the right, even when their sampled derivatives are nonzero.
+            negative_direction = [0.0 if value is None else -value for value in fixed]
+            rhs = _reduce_product(rows, columns, self.jacobian_pattern, self.jacobian_values,
+                                  negative_direction, False, budget, active)
+            _system_work(budget, active, solver.work_units)
+            tangent, _ = solver.step(self.jacobian_values, rhs)
+            _session_ready(active)
+            _check_evaluation_budget(budget)
+            return tangent
 
     def least_squares_value_gradient(self, *, budget=None, session=None):
         """Return (half squared residual norm, J.T @ residuals) from this observation."""
@@ -524,7 +558,7 @@ class _HybridResidualSystem:
             return None
         residuals, entries = result
         sample = _HybridLinearization(tuple(inputs), tuple(residuals), self._jacobian_pattern,
-                                      tuple(entries), self.jacobian_row_evidence)
+                                      tuple(entries), self.jacobian_row_evidence, self._variable_keys)
         _session_ready(active)
         _check_evaluation_budget(budget)
         return sample
@@ -800,6 +834,9 @@ def compile_hybrid_residual_system(residuals, args, *, jacobian=None, callbacks)
     residual norm and the sparse transpose product with the residuals. Its
     ``gauss_newton_product(direction)`` applies the normal matrix to a vector.
     Both reuse this observation, including its exact callback occurrence values.
+    The observation's ``implicit_parameter_tangent({axis: direction, ...})``
+    estimates how the remaining variables change at constant residual. It
+    solves the square projected Jacobian system using the same sample.
 
     ``solve(initial, parameters={axis: value, ...})`` reuses this exact graph
     while fixing selected typed axes. Initial values and the returned Matrix
