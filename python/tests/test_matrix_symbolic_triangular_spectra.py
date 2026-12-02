@@ -76,3 +76,27 @@ def test_native_only_storage_restores_the_original_typed_diagonal_owners(cls):
     assert result == {a: 1, b: 1, 0: 34}
     assert any(key is a for key in result)
     assert any(key is b for key in result)
+
+
+@pytest.mark.parametrize("cls", [Matrix, ImmutableMatrix, SparseMatrix, ImmutableSparseMatrix])
+def test_permuted_polynomial_triangular_spectrum(cls):
+    x, y = Symbol("x"), Dummy("x")
+    n = 37
+    order = [(17*i) % n for i in range(n)]
+    cells = {(i, i): [x, y, x + y][i % 3] for i in range(n)}
+    # One directed chain whose edges cross both triangles in this ordering.
+    for left, right in zip(order, order[1:]):
+        cells[left, right] = x*y + 1
+    assert _matrix(cls, n, cells).eigenvals() == {x: 13, y: 12, x + y: 12}
+
+
+def test_permuted_polynomial_spectrum_rejects_invalid_partition(monkeypatch):
+    if not hasattr(SparseMatrix, "_native_storage"):
+        pytest.skip("candidate graph verifier")
+    from sympy.matrices import _structure_graph
+
+    x = Symbol("x")
+    cells = {(0, 0): x, (0, 2): x, (2, 1): x}
+    monkeypatch.setattr(_structure_graph, "components", lambda n, edges: [[i] for i in range(n)])
+    with pytest.raises(RuntimeError, match="invalid triangular"):
+        SparseMatrix(37, 37, cells).eigenvals()

@@ -6,6 +6,7 @@ from ..core import (
 )
 from ..polys.polytools import PurePoly
 from . import sparse
+from ._structure_graph import components as _components
 from .exceptions import NonSquareMatrixError
 
 _MAX_DIMENSION = 256
@@ -20,52 +21,6 @@ def generator_name(x):
     if type(x) in (Symbol, Dummy):
         return str(x)
     raise TypeError("characteristic polynomial generator must be a string, Symbol or Dummy")
-
-
-def _components(n, entries):
-    """Strongly connected components of the stored graph in topological order."""
-    forward = [[] for _ in range(n)]
-    reverse = [[] for _ in range(n)]
-    for row, col in entries:
-        if row != col:
-            forward[row].append(col)
-            reverse[col].append(row)
-
-    # Kosaraju's finish times use an explicit stack, even on long paths.
-    seen = set()
-    finished = []
-    for vertex in range(n):
-        if vertex in seen:
-            continue
-        seen.add(vertex)
-        frames = [(vertex, iter(forward[vertex]))]
-        while frames:
-            current, neighbours = frames[-1]
-            child = next(neighbours, None)
-            if child is None:
-                finished.append(current)
-                frames.pop()
-            elif child not in seen:
-                seen.add(child)
-                frames.append((child, iter(forward[child])))
-
-    seen.clear()
-    blocks = []
-    for vertex in reversed(finished):
-        if vertex in seen:
-            continue
-        block = []
-        stack = [vertex]
-        seen.add(vertex)
-        while stack:
-            current = stack.pop()
-            block.append(current)
-            for child in reverse[current]:
-                if child not in seen:
-                    seen.add(child)
-                    stack.append(child)
-        blocks.append(sorted(block))
-    return blocks
 
 
 def _shifted_determinant(n, entries, gen):

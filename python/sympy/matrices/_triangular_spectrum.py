@@ -1,4 +1,4 @@
-"""Formal spectra of upper and lower triangular matrices over QQ[parameters]."""
+"""Formal spectra of permutation-triangular matrices over QQ[parameters]."""
 
 from ..core import (
     Dummy, Pow, Rational, Symbol, _active_callback_session, _charge_nested_if_active,
@@ -9,6 +9,7 @@ from ..solvers import _sparse_linear as symbols
 from . import _definiteness as source
 from . import _pseudoinverse
 from .sparse import _ZERO
+from ._structure_graph import permutation_triangular
 
 
 def _polynomial_key(raw, session):
@@ -50,9 +51,9 @@ def symbolic_triangular_spectrum(matrix, dense):
                     {key: _wrap(value) for key, value in raw.items()})
     cells = ({divmod(i, n): v for i, v in enumerate(retained) if v is not _ZERO}
              if dense else retained)
-    above = any(i < j and v is not _ZERO for (i, j), v in cells.items())
-    below = any(i > j and v is not _ZERO for (i, j), v in cells.items())
-    if above and below:
+    _charge_nested_if_active(1 + 5*(n + len(cells)))
+    edges = [coord for coord, value in cells.items() if value is not _ZERO]
+    if not permutation_triangular(n, edges):
         return None
 
     # Bind every original coordinate and every distinct retained scalar owner.
