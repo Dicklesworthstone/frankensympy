@@ -521,3 +521,47 @@ def test_saturation_rechecks_the_entire_divisor_source_on_publication(monkeypatc
     monkeypatch.setattr(_native, native_name, change_divisor)
     with pytest.raises((ValueError, RuntimeError), match="chang|mutat"):
         left.saturate(right)
+
+
+@pytest.mark.parametrize("operation, mutation", [
+    ("intersection", "right_source"),
+    ("eliminate", "left_source"),
+    ("eliminate", "selector"),
+])
+def test_rational_elimination_and_intersection_hold_original_inputs(monkeypatch, operation, mutation):
+    x, y = s.symbols("checked_source_x checked_source_y")
+    left = GroebnerBasis([x*y], (x, y), "QQ", "lex")
+    right = GroebnerBasis([x], (y, x), "QQ", "lex")
+    selector = [x]
+    native_name = "ideal_eliminate_native" if operation == "eliminate" else "ideal_intersection_native"
+    original = getattr(_native, native_name)
+
+    def mutate_after_check(*args):
+        answer = original(*args)
+        if mutation == "left_source":
+            left.exprs[:] = [s.Integer(1)]
+        elif mutation == "right_source":
+            right.exprs.clear()
+        else:
+            selector.clear()
+        return answer
+
+    monkeypatch.setattr(_native, native_name, mutate_after_check)
+    with pytest.raises(RuntimeError, match="mutated"):
+        if operation == "eliminate":
+            left.eliminate(selector)
+        else:
+            left.intersection(right)
+
+
+@pytest.mark.parametrize("operation", ["eliminate", "intersection"])
+def test_held_input_children_must_match_the_stored_polynomial_for_both_projections(operation):
+    x, y = s.symbols("checked_held_x checked_held_y")
+    held = s.Add(x, y, evaluate=False)
+    ideal = GroebnerBasis([held], (x, y), "QQ", "lex")
+    held._args = (x, x)
+    with pytest.raises((RuntimeError, ValueError)):
+        if operation == "eliminate":
+            ideal.eliminate(y)
+        else:
+            ideal.intersection(GroebnerBasis([x], (x, y), "QQ", "lex"))

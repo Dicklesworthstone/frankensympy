@@ -2604,17 +2604,37 @@ class GroebnerBasis:
         if finite.has_field_marker(self):
             from . import _finitefield_ideals
             return _finitefield_ideals.eliminate(self, generators)
+        from ..core import _surface_binding_key
+
+        selected = generators
         if len(generators) == 1 and isinstance(generators[0], (list, tuple)):
-            generators = tuple(generators[0])
-        if len(generators) > 8:
+            selected = generators[0]
+            if type(selected) is not tuple and type(selected) is not list:
+                raise TypeError("elimination requires a built-in generator container")
+        if len(selected) > 8:
             raise ValueError("too many elimination generators")
-        eliminated = tuple(_require_symbol(g) for g in generators)
-        sources, gens, equations, bindings = self._ideal_inputs()
-        if len(set(eliminated)) != len(eliminated) or any(g not in gens for g in eliminated):
+        axes = tuple(_require_symbol(g) for g in selected)
+        axis_basis = GroebnerBasis([], axes, "QQ", "lex")
+        snapshot = _IdealQuotientSnapshot(self, axis_basis)
+
+        def unchanged():
+            snapshot.unchanged()
+            if len(selected) != len(axes) or any(a is not b for a, b in zip(selected, axes)):
+                raise RuntimeError("elimination generator list mutated during exact evaluation")
+
+        source, selected_source = snapshot.inputs()
+        sources, gens, equations, bindings = source
+        axis_bindings = selected_source[3]
+        removed = {_surface_binding_key(binding) for binding in axis_bindings}
+        ring = [_surface_binding_key(binding) for binding in bindings]
+        if len(removed) != len(axes) or not removed.issubset(ring):
             raise ValueError("elimination requires distinct generators from the original typed ring")
-        raw = _native.ideal_eliminate_native(equations, bindings, [_symbol_binding(g) for g in eliminated])
-        remaining = tuple(g for g in gens if g not in eliminated)
+        remaining = tuple(g for g, key in zip(gens, ring) if key not in removed)
+        unchanged()
+        raw = _native.ideal_eliminate_native(equations, bindings, axis_bindings)
+        unchanged()
         values = [_lift_native_result(value, *sources, *gens) for value in raw]
+        unchanged()
         return GroebnerBasis(values, remaining, "QQ", "lex")
 
     def intersection(self, other: GroebnerBasis) -> GroebnerBasis:
@@ -2632,19 +2652,9 @@ class GroebnerBasis:
         if finite.has_field_marker(self):
             from . import _finitefield_ideals
             return _finitefield_ideals.intersection(self, other)
-        if type(other) is not GroebnerBasis:
-            raise TypeError("ideal intersection requires a GroebnerBasis")
-        if finite.has_field_marker(other):
-            finite._BasisState(other)
-            from .polyerrors import UnificationFailed
-            raise UnificationFailed("ideal intersection requires the same coefficient field")
-        sources, gens, equations, bindings = self._ideal_inputs()
-        other_sources, other_gens, other_equations, _ = other._ideal_inputs()
-        if set(gens) != set(other_gens):
-            raise ValueError("ideal intersection requires the same typed polynomial ring")
-        raw = _native.ideal_intersection_native(equations, other_equations, bindings)
-        values = [_lift_native_result(value, *sources, *other_sources, *gens) for value in raw]
-        return GroebnerBasis(values, gens, "QQ", "lex")
+        if type(self) is not GroebnerBasis or type(other) is not GroebnerBasis:
+            raise TypeError("ideal intersection requires exact GroebnerBasis operands")
+        return self._rational_binary_ideal(other, "intersection", _native.ideal_intersection_native)
 
     def quotient(self, other: GroebnerBasis) -> GroebnerBasis:
         """Return the complete finite ideal quotient I:J in its coefficient field.
