@@ -17,7 +17,8 @@ Supported with exact integer arithmetic. Equivalent parameter signs may vary:
   lattice point, including arbitrarily large translations within the
   coefficient-height limit;
 * unit-norm Pell equations ``x**2 - D*y**2 = +/-1`` for positive D,
-  including content-scaled forms, integral translations and axis permutations;
+  including content-scaled forms, integral translations, axis permutations,
+  and oblique forms admitting a checked unimodular reduction;
 * the Pythagorean equation ``x**2 + y**2 = z**2``: ``(2*p*q, p**2 - q**2,
   p**2 + q**2)``.
 

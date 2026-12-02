@@ -67,6 +67,29 @@ class PellDiophantineTests(unittest.TestCase):
                          {(offset-1, -2), (offset+1, -2)})
         self.assertEqual(s.diophantine((y+2)**2 - 3*(x-offset)**2+1), set())
 
+    def test_oblique_pell_families_preserve_the_original_integer_lattice(self):
+        x, y, t = self.x, self.y, self.t
+        # The second basis has neither original pure-square coefficient a unit.
+        for u, v, norm in ((x + 3*y - 2, y + 1, -1),
+                           (2*x + 3*y - 1, x + 2*y + 2, 1)):
+            source = -3*(u**2 - 2*v**2 - norm)
+            family = s.diophantine(source, param=t)
+            self.assertEqual(s.diophantine(source, param=t, syms=(y, x)),
+                             {(b, a) for a, b in family})
+            # Work in the source's axes, so an index-two image or a mistaken
+            # inverse can neither lose a lattice coset nor pass by construction.
+            coefficients = s.Poly(source, x, y).terms()
+            def residual(a, b):
+                return sum(int(c)*a**i*b**j for (i, j), c in coefficients)
+            bounded = set()
+            for k in range(-4, 5):
+                for a, b in self.evaluate(family, t, k):
+                    self.assertEqual(residual(a, b), 0)
+                    if max(abs(a), abs(b)) <= 12:
+                        bounded.add((a, b))
+            self.assertEqual(bounded, {(a, b) for a in range(-12, 13)
+                                       for b in range(-12, 13) if residual(a, b) == 0})
+
     def test_known_fundamental_units_are_exact_python_integers(self):
         for d, norm, expected in (
             (2, 1, (3, 2)), (2, -1, (1, 1)), (3, 1, (2, 1)),
@@ -179,6 +202,20 @@ class PellDiophantineTests(unittest.TestCase):
 
 @unittest.skipUnless(NATIVE, "native Pell admission and source contract")
 class PellAdmissionTests(unittest.TestCase):
+    def test_oblique_pell_admission_requires_a_full_lattice_and_original_domains(self):
+        x, y = s.symbols("x y", integer=True)
+        # Mixed odd coefficient, nonintegral center, or unsupported norm.
+        for eq in (x*x+x*y-y*y-1, (x+2*y)**2+x-2*y*y-1,
+                   (x+2*y)**2-3*y*y-2):
+            with self.assertRaises(NotImplementedError):
+                s.diophantine(eq)
+        u = x + 3*y
+        self.assertEqual(s.diophantine(u**2-3*y*y+1), set())
+        pole = s.Pow(y, -1, evaluate=False)
+        guarded = s.Eq(pole, s.Add(pole, u**2-2*y*y-1, evaluate=False), evaluate=False)
+        with self.assertRaises(NotImplementedError):
+            s.diophantine(guarded)
+
     def test_translation_does_not_drop_odd_numerators_or_original_poles(self):
         x, y = s.symbols("x y", integer=True)
         with self.assertRaises(NotImplementedError):

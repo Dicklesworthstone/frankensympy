@@ -3,7 +3,7 @@
 The native solver checks a complete minimal continued-fraction period before
 publishing either fundamental unit or absence of a negative unit. The shell
 keeps the existing Diophantine source/domain checks and constructs the
-conjugate-power presentation, including integral translations of the axes.
+conjugate-power presentation, including checked oblique integer bases and integral translations.
 General right-hand sides and nonintegral centers are outside this lane.
 """
 
@@ -141,17 +141,9 @@ def _second_axis_families(d, norm, positive, negative, parameter, work):
     return points
 
 
-def quadratic_family(coefficients, axes, original_axes, parameter, work, source_snapshot):
-    """Return a complete admitted family and snapshot, or None for another form."""
-    from .diophantine import (
-        _SOURCE_ASSUMPTIONS, _check_quadratic_coefficients, _linear_source_snapshot,
-        _linear_source_unchanged,
-    )
-
-    values = tuple(coefficients.get(key, 0) for key in ("xx", "xy", "yy", "x", "y", "1"))
-    _check_quadratic_coefficients(values)
-    a, b, c, linear_x, linear_y, constant = values
-    if b or a*c >= 0:
+def _diagonal_pell_form(values, work):
+    a, _, c, linear_x, linear_y, constant = values
+    if a*c >= 0:
         return None
     # Completing each square preserves the entire integer lattice exactly
     # when its center is integral. A half-integral center would need extra
@@ -176,10 +168,47 @@ def quadratic_family(coefficients, axes, original_axes, parameter, work, source_
     if norm not in (-1, 1):
         return None
 
+    return d, norm, swapped, (shift_x, shift_y)
+
+
+def quadratic_family(coefficients, axes, original_axes, parameter, work, source_snapshot):
+    """Return a complete admitted family and snapshot, or None for another form."""
+    from .diophantine import (
+        _SOURCE_ASSUMPTIONS, _check_quadratic_coefficients, _linear_source_snapshot,
+        _linear_source_unchanged,
+    )
+
+    values = tuple(coefficients.get(key, 0) for key in ("xx", "xy", "yy", "x", "y", "1"))
+    _check_quadratic_coefficients(values)
+    basis = None
+    if values[1]:
+        from ._pell_coordinates import oblique_pell_form
+
+        # Reduce in canonical axis order so syms only permutes the output.
+        reverse = axes[1].name < axes[0].name
+        a, b, c, d, e, f = values
+        form = oblique_pell_form((c, b, a, e, d, f) if reverse else values, work)
+        if form is None:
+            return None
+        d, norm, center, basis = form
+        if reverse:
+            center, basis = center[::-1], basis[::-1]
+        swapped = False
+    else:
+        form = _diagonal_pell_form(values, work)
+        if form is None:
+            return None
+        d, norm, swapped, center = form
+    shift_x, shift_y = center
+
     def publish(points):
         # Input-order offsets apply after the unit-axis/orbit permutation.
         # Charge construction and capture the lifted coordinates themselves.
-        if (shift_x or shift_y) and points:
+        if basis is not None:
+            (p, r), (q, s) = basis
+            work.charge(len(points)*(8 + sum(abs(n).bit_length() for n in (p, q, r, s, *center))))
+            points = {(p*u + r*v + shift_x, q*u + s*v + shift_y) for u, v in points}
+        elif (shift_x or shift_y) and points:
             work.charge(len(points)*(abs(shift_x).bit_length() + abs(shift_y).bit_length() + 2))
             points = {(x + shift_x, y + shift_y) for x, y in points}
         snapshot = _linear_source_snapshot(_source_nodes(tuple(v for p in points for v in p), work), work)
@@ -226,7 +255,7 @@ def quadratic_family(coefficients, axes, original_axes, parameter, work, source_
         return set(), ()
     canonical_axes = sorted(axes, key=lambda symbol: symbol.name)
     unit_axis = axes[1] if swapped else axes[0]
-    if unit_axis == canonical_axes[1]:
+    if basis is None and unit_axis == canonical_axes[1]:
         result = _second_axis_families(d, norm, positive, negative, parameter, work)
         if axes[0] != canonical_axes[0]:
             result = {(y, x) for x, y in result}
