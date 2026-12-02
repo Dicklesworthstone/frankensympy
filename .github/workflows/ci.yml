@@ -180,6 +180,9 @@ jobs:
           raise SystemExit(pytest.main([
               "-q", "-p", "no:cacheprovider",
               "python/tests/test_forward_mellin.py",
+              "python/tests/test_matrix_polynomial_rhs.py",
+              "python/tests/test_matrix_polynomial_affine.py",
+              "python/tests/test_matrix_complex_row_reduction.py",
               "python/tests/test_radical_rationalization.py",
               "python/tests/test_structural_coefficients.py",
               "python/tests/test_diophantine_pell.py",
@@ -503,6 +506,7 @@ jobs:
               "python/tests/test_matrix_complex_least_squares_family.py",
               "python/tests/test_matrix_complex_exact_solve.py",
               "python/tests/test_matrix_polynomial_rhs.py",
+              "python/tests/test_matrix_polynomial_affine.py",
               "python/tests/test_matrix_complex_row_reduction.py",
               "python/tests/test_matrix_rank_decomposition.py",
               "python/tests/test_matrix_lu_exact.py",

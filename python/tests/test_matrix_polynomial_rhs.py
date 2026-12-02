@@ -166,10 +166,11 @@ def test_zero_unknowns_distinguish_identically_zero_from_symbolic_rhs(method):
 
 
 @native_only
-def test_polynomial_rhs_does_not_claim_a_new_gauss_jordan_family_contract():
-    x = Symbol("poly_rhs_affine_deferred")
-    with pytest.raises((ValueError, NotImplementedError)):
-        Matrix([[1, 2]]).gauss_jordan_solve(Matrix([[x]]))
+def test_polynomial_rhs_composes_with_the_complete_gauss_jordan_family():
+    x = Symbol("poly_rhs_affine")
+    solution, parameters, free = Matrix([[1, 2]]).gauss_jordan_solve(Matrix([[x]]), freevar=True)
+    assert free == [1] and parameters.shape == (1, 1)
+    assert_exact(solution, Matrix([[x-2*parameters[0, 0]], [parameters[0, 0]]]))
     solution, parameters, free = Matrix([[1, 2]]).gauss_jordan_solve(Matrix([[3]]), freevar=True)
     assert free == [1] and parameters.shape == (1, 1)
     assert_exact(solution, Matrix([[3-2*parameters[0, 0]], [parameters[0, 0]]]))

@@ -2427,8 +2427,36 @@ result = tall.LUsolve(rhs)
 The native solver operates on exact polynomial coefficient maps. A separate
 coefficient-by-coefficient checker rereads the original sources and checks
 `L*A == I`, `X == L*B` and `A*X == B`. A residual that vanishes at a few sampled
-points is insufficient. Inconsistent systems and systems without a unique
-solution refuse the request; the API does not assign arbitrary free parameters.
+points is insufficient. These two unique-solution APIs refuse inconsistent
+systems and systems without a unique solution.
+
+`gauss_jordan_solve()` also handles rank-deficient coefficient matrices with
+polynomial RHS data. It returns a complete affine family, with one independent
+parameter per free coordinate and RHS column:
+
+```python
+from sympy import I, Matrix, symbols
+
+t = symbols("t")
+A = Matrix([[1, I], [2, 2*I]])
+B = Matrix([t**2, 2*t**2])
+X, parameters, free_columns = A.gauss_jordan_solve(B, freevar=True)
+# free_columns == [1]; writing tau = parameters[0, 0],
+# X is Matrix([[t**2 - I*tau], [tau]]).
+```
+
+The checker establishes invertible row equivalence, the full original
+coefficient identities `A*P == B` and `A*K == 0`, and an identity block in the
+kernel's free coordinates. Thus `X = P + K*T` includes every solution for every
+assignment of the original source parameters. Generated `tau` names skip
+original coordinate names, including coordinates retained in held expressions
+whose coefficients cancel. All four built-in dense/sparse mutable/immutable
+matrix classes retain the coefficient matrix's class for both returned matrices.
+
+A nonzero constant consistency obstruction raises `ValueError` for a proved
+inconsistency. A nonconstant obstruction raises `NotImplementedError`: for
+example, `0 = t` can become consistent at `t = 0`, so a symbolic nonidentity
+does not establish that every specialization has an empty solution set.
 
 Both dense and sparse built-in matrix classes are supported. `LUsolve()` keeps
 the RHS class. Dense `solve()` keeps the coefficient class; mutable sparse
@@ -2449,8 +2477,8 @@ distinct coordinates. Original retained cells, symbol declarations, Dummy
 identities and storage owners are checked through publication. Held symbolic
 denominators, unresolved symbolic zeroth powers, undefined children, floating
 inputs and noncommuting or infinite declared symbols are explicitly refused.
-Symbolic coefficient matrices and polynomial affine-family generation are
-outside this slice. The result is checked by an in-process reference algorithm;
+General symbolic coefficient matrices remain outside this slice. The result
+is checked by an in-process reference algorithm;
 it does not establish a portable proof certificate or close the matrix profile.
 
 ## Exact sparse linear algebra (development API)

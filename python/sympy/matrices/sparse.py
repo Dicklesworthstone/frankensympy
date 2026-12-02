@@ -668,7 +668,7 @@ def _affine_symbol_interfaces():
         raise NotImplementedError("affine parameters require original Symbol interfaces")
 
 
-def _affine_parameter_symbols(parameters):
+def _affine_parameter_symbols(parameters, *, allow_fresh=False):
     """Bind native tau atoms to intact cached symbols without scalar callbacks."""
     rows, cols = _REDUCTION_NATIVE_MEMBERS["shape"].__get__(parameters, _NativeSparseMatrix)
     entries = _REDUCTION_NATIVE_MEMBERS["todok"](parameters)
@@ -680,10 +680,31 @@ def _affine_parameter_symbols(parameters):
     _affine_symbol_interfaces()
     if type(_SYMBOL_CACHE) is not dict or type(_surface_symbols) is not OrderedDict:
         raise NotImplementedError("affine parameters require original symbol registries")
+    if allow_fresh:
+        # Read typed symbol descriptors, never printed expressions. Polynomial
+        # RHS data can already own tau0, so the native generator skips every
+        # original coordinate name before publishing independent parameters.
+        from ..solvers import _sparse_linear as symbols
+
+        symbols._interfaces()
+    previous_suffix = -1
     bindings = []
     for index in range(count):
-        name = f"tau{index}"
         native = entries.get(divmod(index, cols))
+        name = f"tau{index}"
+        if allow_fresh:
+            if type(native) is not _REDUCTION_NATIVE_EXPR:
+                raise RuntimeError("native affine parameter identity is invalid")
+            name, identity = symbols._binding_key(native)
+            suffix = name[3:]
+            if (identity is not None or not name.startswith("tau")
+                    or not suffix or len(suffix) > 7
+                    or not suffix.isascii() or not suffix.isdecimal()):
+                raise RuntimeError("native affine parameter name is invalid")
+            number = int(suffix)
+            if (suffix != str(number) or not previous_suffix < number < count + 8):
+                raise RuntimeError("native affine parameter sequence is invalid")
+            previous_suffix = number
         expected = _AFFINE_NATIVE_SYMBOL(name)
         if (type(native) is not _REDUCTION_NATIVE_EXPR
                 or _REDUCTION_NATIVE_EQUAL(native, expected) is not True):

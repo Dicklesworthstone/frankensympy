@@ -37,7 +37,7 @@ def _interfaces(operation, context, base):
                 else (0, 1, 2, operation))
     if operation in (8, 11, 12, 13, 16, 17, 18, 20, 23):
         required += (9,)
-    if operation in (7, 24):
+    if operation in (7, 13, 24):
         required += (9, 21, 22)
     if any(namespace.get(_NAMES[index]) is not _METHODS[index]
            for index in required):

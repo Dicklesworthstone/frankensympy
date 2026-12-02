@@ -103,14 +103,34 @@ def reduction_if_needed(matrix, operation, *, iszerofunc=None, simplify=False):
 
 
 def affine_if_needed(matrix, rhs, freevar):
-    """Publish all exact solutions of the retained Q(i) source and RHS."""
-    if not _selected(matrix) and not _selected(rhs):
-        return None
+    """Publish complete Q(i) families, including polynomial RHS identities.
+
+    A nonconstant consistency obstruction remains an explicit refusal: it may
+    vanish after parameter specialization. Only a checked constant obstruction
+    establishes unconditional inconsistency.
+    """
+    context = "exact affine solve"
     session = _active_callback_session()
+    # Retain both original owners before grammar selection can charge a
+    # reentrant request. The RHS has its own declared polynomial coordinates.
+    left_ingress = _exact._ingress_snapshot(matrix, context)
+    right_ingress = _exact._ingress_snapshot(rhs, context)
+    if (session is None and not _exact._needs_gaussian(matrix)
+            and not _exact._needs_gaussian(rhs)):
+        return None
+    polynomial = _exact._polynomial_rhs(rhs, session, ingress=right_ingress)
+    _exact._check_ingress(left_ingress)
+    _exact._check_ingress(right_ingress)
+    if not polynomial and not _selected(matrix) and not _selected(rhs):
+        _exact._check_ingress(left_ingress)
+        _exact._check_ingress(right_ingress)
+        return None
     left, (rows, columns), left_unchanged = _exact._capture(
-        matrix, session, 13, "exact affine solve", allow_sparse=True, force_gaussian=True)
+        matrix, session, 13, context, allow_sparse=True, force_gaussian=True,
+        ingress=left_ingress)
     right, (rhs_rows, rhs_columns), right_unchanged = _exact._capture(
-        rhs, session, 13, "exact affine solve", allow_sparse=True, force_gaussian=True)
+        rhs, session, 13, context, allow_sparse=True, force_gaussian=True,
+        polynomial_rhs=polynomial, ingress=right_ingress)
     if rows != rhs_rows:
         raise ValueError("The matrices have incompatible number of rows")
     if rhs_columns == 0 and columns:
@@ -138,12 +158,13 @@ def affine_if_needed(matrix, rhs, freevar):
                 or _exact._METHODS[0].__get__(native, _exact._NATIVE) != shape):
             raise RuntimeError("exact affine solve returned invalid native output")
     _charge_nested_if_active(parameter_shape[0]*rhs_columns + 1)
-    bindings = _sparse._affine_parameter_symbols(_exact._METHODS[6](parameters))
+    bindings = _sparse._affine_parameter_symbols(
+        _exact._METHODS[6](parameters), allow_fresh=polynomial)
     solution = _publish(solution, solution_shape, type(matrix), unchanged, "exact affine solve")
     parameters = _publish(parameters, parameter_shape, type(matrix), unchanged, "exact affine solve")
+    _charge_nested_if_active()
     unchanged()
     _sparse._check_affine_parameters(bindings)
-    _charge_nested_if_active()
     return ((solution, parameters, list(free_columns)) if freevar else (solution, parameters))
 
 

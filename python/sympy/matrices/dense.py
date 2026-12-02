@@ -1827,6 +1827,10 @@ class Matrix(MatrixBase):
         the final dense representations are subject to the dense storage bound.
         Complex systems use independently checked bounded dense reduction
         through 32 rows, unknowns and right-hand sides.
+        Constant Q(i) coefficients also accept bounded polynomial right-hand
+        sides, with fresh free parameters and identities valid for every source
+        parameter value. Nonconstant consistency conditions require explicit
+        specialization and are refused rather than reported as no solution.
         """
         from .sparse import _checked_gauss_jordan_solve
 

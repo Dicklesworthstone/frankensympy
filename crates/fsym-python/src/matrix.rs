@@ -1491,8 +1491,9 @@ impl PyMatrix {
         }
     }
 
-    /// Complete Q(i) affine family, or an independently checked inconsistency.
+    /// Complete Q(i) affine family, including bounded polynomial RHS data.
     /// Parameters and all right-hand sides share the original request ledger.
+    /// A symbolic consistency condition is not an unconditional contradiction.
     #[pyo3(signature = (rhs, *, session=None))]
     pub fn gaussian_gauss_jordan_solve(
         &self,
@@ -1503,10 +1504,28 @@ impl PyMatrix {
         let mut meter = InertiaRequestMeter::new(py, session.as_deref());
         let result = (|| {
             meter.checkpoint().map_err(to_value_error)?;
-            let family = self
+            let polynomial = !rhs
                 .inner
-                .metered_gaussian_gauss_jordan_solve(&rhs.inner, &mut meter)
-                .map_err(matrix_err)?;
+                .has_gaussian_rational_syntax_with_meter(&mut meter)
+                .map_err(matrix_err)?
+                && rhs
+                    .inner
+                    .has_polynomial_rhs_syntax_with_meter(&mut meter)
+                    .map_err(matrix_err)?;
+            let family = if polynomial {
+                self.inner
+                    .metered_polynomial_gauss_jordan_solve(&rhs.inner, &mut meter)
+                    .map_err(|error| match error {
+                        MatrixError::UnsupportedCertificateDomain => PyNotImplementedError::new_err(
+                            "polynomial affine consistency conditions require parameter specialization",
+                        ),
+                        error => matrix_err(error),
+                    })?
+            } else {
+                self.inner
+                    .metered_gaussian_gauss_jordan_solve(&rhs.inner, &mut meter)
+                    .map_err(matrix_err)?
+            };
             meter
                 .charge(Dimension::ComputeSteps, 2)
                 .map_err(to_value_error)?;
