@@ -475,3 +475,49 @@ def test_native_ring_name_bounds_cover_all_symbol_forms_and_utf8_bytes():
     ]:
         with pytest.raises(ValueError, match="65536 bytes"):
             _native.ideal_eliminate_native([], variables, [])
+
+
+@pytest.mark.parametrize("options", [{"domain": "QQ"}, {"modulus": 2}, {"modulus": 7}])
+def test_saturating_by_a_base_ideal_removes_only_common_vanishing(options):
+    x, y, z = s.symbols("base_x base_y base_z")
+    base = s.groebner([y, x], y, z, x, **options)
+    plane = s.groebner([x*z**2, y*z**2], x, y, z, order="grlex", **options)
+    answer = plane.saturate(base)
+    assert answer.gens == (x, y, z)
+    assert answer.exprs == [z**2]
+    assert answer.order == "lex" and answer.domain == plane.domain
+    axes = s.groebner([x*y], x, y, z, **options)
+    assert axes.saturate(base).exprs == [x*y]
+    assert axes.saturate(x*y).exprs == [1]
+    zero = s.groebner([], x, y, z, **options)
+    assert axes.saturate(zero).exprs == [1]
+
+
+def test_base_ideal_saturation_rejects_ring_or_characteristic_substitution():
+    x, y = s.symbols("base_x base_y")
+    ideal = s.groebner([x*x], x, y, domain="QQ")
+    with pytest.raises(ValueError, match="same typed polynomial ring"):
+        ideal.saturate(s.groebner([x], x, s.Dummy("base_y"), domain="QQ"))
+    from sympy.polys.polyerrors import UnificationFailed
+    with pytest.raises(UnificationFailed):
+        ideal.saturate(s.groebner([x], x, y, modulus=3))
+
+
+@pytest.mark.parametrize("options, native_name", [
+    ({"domain": "QQ"}, "ideal_saturation_by_ideal_native"),
+    ({"modulus": 5}, "prime_field_ideal_saturation_by_ideal_native"),
+])
+def test_saturation_rechecks_the_entire_divisor_source_on_publication(monkeypatch, options, native_name):
+    x, y = s.symbols("retained_base_x retained_base_y")
+    left = s.groebner([x*y], x, y, **options)
+    right = s.groebner([x, y], x, y, **options)
+    original = getattr(_native, native_name)
+
+    def change_divisor(*args):
+        result = original(*args)
+        right.exprs.pop()
+        return result
+
+    monkeypatch.setattr(_native, native_name, change_divisor)
+    with pytest.raises((ValueError, RuntimeError), match="chang|mutat"):
+        left.saturate(right)

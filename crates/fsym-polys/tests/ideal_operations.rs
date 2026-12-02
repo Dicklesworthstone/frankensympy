@@ -675,3 +675,59 @@ fn exhausted_real_budgets_do_not_publish_partial_ideals_or_restart_accounting() 
     .unwrap();
     equal_basis(result.basis(), &polynomials(&["x*y"], &generators));
 }
+
+#[test]
+fn saturation_by_a_base_ideal_preserves_the_unrelated_nonreduced_component() {
+    use fsym_polys::{checked_ideal_saturation_by_ideal, verify_ideal_saturation_by_ideal};
+    let vars = ring(&["x", "y", "z"]);
+    let inputs = polynomials(&["x*z**2", "y*z**2"], &vars);
+    let factors = polynomials(&["x", "y"], &vars);
+    let result = checked_ideal_saturation_by_ideal(&inputs, &factors, &vars, &mut Unbounded, &mut Unbounded).unwrap();
+    equal_basis(result.basis(), &polynomials(&["z**2"], &vars));
+    assert_eq!(result.saturating_polynomials(), factors);
+    assert!(result.saturating_polynomial().is_none());
+    verify_ideal_saturation_by_ideal(&inputs, &factors, &vars, result.certificate(), &mut Unbounded).unwrap();
+    let altered = polynomials(&["x", "2*y"], &vars);
+    assert!(verify_ideal_saturation_by_ideal(&inputs, &altered, &vars, result.certificate(), &mut Unbounded).is_err());
+    // Oblique coordinates and rational coefficients define the same base locus.
+    let oblique = polynomials(&["x+y/2", "x-y/2"], &vars);
+    let oblique_inputs = polynomials(&["(x+y/2)*z**2", "(x-y/2)*z**2"], &vars);
+    let oblique_result = checked_ideal_saturation_by_ideal(&oblique_inputs, &oblique, &vars, &mut Unbounded, &mut Unbounded).unwrap();
+    equal_basis(oblique_result.basis(), &polynomials(&["z**2"], &vars));
+    let mut omitted = result.certificate().clone();
+    omitted.projected_basis.clear();
+    assert!(verify_ideal_saturation_by_ideal(&inputs, &factors, &vars, &omitted, &mut Unbounded).is_err());
+}
+
+#[test]
+fn simultaneous_base_locus_differs_from_saturation_by_a_product() {
+    use fsym_polys::checked_ideal_saturation_by_ideal;
+    let vars = ring(&["x", "_fsym_ideal_parameter_0"]);
+    let xy = "x*_fsym_ideal_parameter_0";
+    let inputs = polynomials(&[xy], &vars);
+    let factors = polynomials(&["x", "_fsym_ideal_parameter_0"], &vars);
+    for (factors, expected) in [
+        (factors.clone(), inputs.clone()),
+        (inputs.clone(), polynomials(&["1"], &vars)),
+        (vec![], polynomials(&["1"], &vars)),
+        (polynomials(&["0", "x", "x"], &vars), polynomials(&["_fsym_ideal_parameter_0"], &vars)),
+    ] {
+        let actual = checked_ideal_saturation_by_ideal(&inputs, &factors, &vars, &mut Unbounded, &mut Unbounded).unwrap();
+        equal_basis(actual.basis(), &expected);
+    }
+}
+
+#[test]
+fn multi_saturation_rejects_auxiliary_in_a_retained_equation() {
+    use fsym_polys::{checked_ideal_saturation_by_ideal, verify_ideal_saturation_by_ideal};
+    let vars = ring(&["x", "y"]);
+    let inputs = polynomials(&["x*y"], &vars);
+    let factors = polynomials(&["x", "y"], &vars);
+    let result = checked_ideal_saturation_by_ideal(&inputs, &factors, &vars, &mut Unbounded, &mut Unbounded).unwrap();
+    let mut wrong = result.certificate().clone();
+    let mut augmented = wrong.ambient_basis.input_basis().to_vec();
+    let ring = augmented[0].generators().to_vec();
+    augmented[0] = polynomial("_fsym_ideal_parameter_1*x*y", &ring);
+    wrong.ambient_basis = Arc::new(checked_groebner_basis(&augmented, TermOrder::Lex, &mut Unbounded, &mut Unbounded).unwrap());
+    assert!(verify_ideal_saturation_by_ideal(&inputs, &factors, &vars, &wrong, &mut Unbounded).is_err());
+}

@@ -716,3 +716,24 @@ fn both_composed_operations_account_for_all_work_and_final_publication() {
         }
     }
 }
+
+#[test]
+fn base_ideal_saturation_preserves_multiplicity_and_binds_each_factor() {
+    use fsym_polys::{checked_prime_field_ideal_saturation_by_ideal, verify_prime_field_ideal_saturation_by_ideal};
+    let vars = ring(&["x", "y", "z"]);
+    for prime in [2, 3, 7] {
+        let p = |exponents: &[u32]| polynomial(&vars, prime, &[(exponents, 1)]);
+        let inputs = [p(&[1,0,2]), p(&[0,1,2])];
+        let factors = [p(&[1,0,0]), p(&[0,1,0])];
+        let result = checked_prime_field_ideal_saturation_by_ideal(&vars,prime,&inputs,&factors,&mut Unbounded,&mut Unbounded).unwrap();
+        assert_eq!(result.basis(), [p(&[0,0,2])]);
+        assert_eq!(result.saturating_polynomials(), factors);
+        let swapped = [factors[1].clone(), factors[0].clone()];
+        assert!(verify_prime_field_ideal_saturation_by_ideal(&vars,prime,&inputs,&swapped,result.certificate(),&mut Unbounded).is_err());
+        let mut wrong = result.certificate().clone();
+        wrong.projected_basis = vec![p(&[0,0,1])];
+        assert!(verify_prime_field_ideal_saturation_by_ideal(&vars,prime,&inputs,&factors,&wrong,&mut Unbounded).is_err());
+        let unit = checked_prime_field_ideal_saturation_by_ideal(&vars,prime,&inputs,&[],&mut Unbounded,&mut Unbounded).unwrap();
+        assert_eq!(unit.basis(), [p(&[0,0,0])]);
+    }
+}

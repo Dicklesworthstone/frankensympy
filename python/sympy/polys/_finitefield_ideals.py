@@ -125,34 +125,29 @@ def _binary_inputs(basis, other, operation):
     return (left, right), (left_request, right_request), retained
 
 
-def intersection(basis, other):
-    states, requests, retained = _binary_inputs(basis, other, "intersection")
+def _binary_result(basis, other, operation, compute):
+    states, requests, retained = _binary_inputs(basis, other, operation)
     left, _ = states
     left_request, right_request = requests
     try:
-        raw = _native.prime_field_ideal_intersection_native(
-            left_request.raw, right_request.raw, left_request.bindings,
-            left.prime, left.symmetric, left_request.source_bindings,
-            right_request.source_bindings)
+        raw = compute(left_request.raw, right_request.raw, left_request.bindings,
+                      left.prime, left.symmetric, left_request.source_bindings,
+                      right_request.source_bindings)
     except _native.PrimeFieldCoefficientError as error:
         raise CoercionFailed("prime-field ideal coefficients must be integers") from error
     return _publish(raw, left.gens, states, requests, retained)
+
+
+def intersection(basis, other):
+    return _binary_result(basis, other, "intersection", _native.prime_field_ideal_intersection_native)
 
 
 def quotient(basis, other):
-    states, requests, retained = _binary_inputs(basis, other, "quotient")
-    left, _ = states
-    left_request, right_request = requests
-    # Zero and nonzero divisor cases are distinguished only after native
-    # admission of both original lists, including every held source child.
-    try:
-        raw = _native.prime_field_ideal_quotient_native(
-            left_request.raw, right_request.raw, left_request.bindings,
-            left.prime, left.symmetric, left_request.source_bindings,
-            right_request.source_bindings)
-    except _native.PrimeFieldCoefficientError as error:
-        raise CoercionFailed("prime-field ideal coefficients must be integers") from error
-    return _publish(raw, left.gens, states, requests, retained)
+    return _binary_result(basis, other, "quotient", _native.prime_field_ideal_quotient_native)
+
+
+def saturate_by_ideal(basis, other):
+    return _binary_result(basis, other, "saturation", _native.prime_field_ideal_saturation_by_ideal_native)
 
 
 def saturate(basis, polynomial):

@@ -2576,6 +2576,7 @@ fn fsym_python(m: &Bound<'_, PyModule>) -> PyResult<()> {
         ideal_operations::ideal_quotient_native,
         m
     )?)?;
+    m.add_function(wrap_pyfunction!(ideal_operations::ideal_saturation_by_ideal_native, m)?)?;
     m.add_function(wrap_pyfunction!(
         ideal_operations::ideal_saturation_native,
         m

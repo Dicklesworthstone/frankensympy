@@ -1,4 +1,4 @@
-//! Complete elimination, intersection and principal saturation over F_p.
+//! Complete elimination, intersection and ideal saturation over F_p.
 //!
 //! Generation constructs an ambient ideal and obtains an independently checked
 //! reduced Lex basis. A separate composition checker binds that immutable
@@ -6,8 +6,8 @@
 //! entire projected basis. The elimination theorem establishes ideal equality,
 //! including multiplicities; these are not merely polynomial consequences.
 //!
-//! Intersection uses t I + (1-t) J; saturation uses I + <1-t f>. The latter is
-//! the ideal closure I:f^infinity, not a point set excluding f=0. No equations
+//! Intersection uses t I + (1-t) J; saturation uses I + <1-sum(t_i f_i)>. The latter is
+//! the ideal closure I:<f_1,...,f_n>^infinity, not a point set excluding f=0. No equations
 //! restricting variables to F_p-rational points are introduced. All variables
 //! eliminated yields the explicit constant field F_p, with basis [] or [1].
 //!
@@ -50,7 +50,7 @@ pub struct VerifiedPrimeFieldIdealOperation {
     prime: u64,
     inputs: Vec<Polynomial>,
     other_inputs: Vec<Polynomial>,
-    saturating_polynomial: Option<Polynomial>,
+    saturating_polynomials: Vec<Polynomial>,
     eliminated_variables: Vec<Symbol>,
     certificate: PrimeFieldIdealOperationCertificate,
 }
@@ -75,7 +75,13 @@ impl VerifiedPrimeFieldIdealOperation {
         &self.other_inputs
     }
     pub fn saturating_polynomial(&self) -> Option<&Polynomial> {
-        self.saturating_polynomial.as_ref()
+        match self.saturating_polynomials.as_slice() {
+            [factor] => Some(factor),
+            _ => None,
+        }
+    }
+    pub fn saturating_polynomials(&self) -> &[Polynomial] {
+        &self.saturating_polynomials
     }
     pub fn eliminated_variables(&self) -> &[Symbol] {
         &self.eliminated_variables
@@ -95,7 +101,7 @@ impl VerifiedPrimeFieldIdealOperation {
 enum Request<'a> {
     Eliminate(&'a [Polynomial], &'a [Symbol]),
     Intersect(&'a [Polynomial], &'a [Polynomial]),
-    Saturate(&'a [Polynomial], &'a Polynomial),
+    Saturate(&'a [Polynomial], &'a [Polynomial]),
 }
 
 impl<'a> Request<'a> {
@@ -110,6 +116,13 @@ impl<'a> Request<'a> {
         match self {
             Self::Intersect(_, other) => other,
             _ => &[],
+        }
+    }
+    fn auxiliary_count(self) -> usize {
+        match self {
+            Self::Eliminate(..) => 0,
+            Self::Intersect(..) => 1,
+            Self::Saturate(_, factors) => factors.len(),
         }
     }
     fn operation(self) -> IdealOperation {
@@ -150,16 +163,18 @@ fn admit(
             "prime-field ideal construction exceeds 32 input equations",
         ));
     }
-    if !matches!(request, Request::Eliminate(..)) && generators.len() == MAX_VARIABLES {
+    if request.auxiliary_count() > MAX_VARIABLES - generators.len() {
         return Err(refused(
-            "prime-field ideal operation needs one auxiliary variable",
+            "ideal operation exceeds the ambient variable bound, including auxiliary variables",
         ));
     }
     for polynomial in request.inputs().iter().chain(request.other_inputs()) {
         same_ring(polynomial, generators, prime, work)?;
     }
-    if let Request::Saturate(_, factor) = request {
-        same_ring(factor, generators, prime, work)?;
+    if let Request::Saturate(_, factors) = request {
+        for factor in factors {
+            same_ring(factor, generators, prime, work)?;
+        }
     }
     if let Request::Eliminate(_, eliminated) = request {
         if eliminated.len() > generators.len() {
@@ -200,23 +215,11 @@ fn ring_plan(
         }
         (retained, eliminated.len())
     } else {
-        let mut auxiliary = None;
-        for index in 0..=MAX_VARIABLES {
-            work.tick(generators.len() + 1)?;
-            work.allocate(128)?;
-            let name = format!("_fsym_prime_field_ideal_parameter_{index}");
-            if generators.iter().all(|symbol| symbol.name != name) {
-                auxiliary = Some(Symbol::new(name));
-                break;
-            }
-        }
-        let auxiliary = auxiliary.ok_or_else(|| refused("no fresh ideal auxiliary"))?;
-        work.allocate((ambient.len() + 1) * std::mem::size_of::<Symbol>())?;
-        ambient
-            .try_reserve_exact(1)
-            .map_err(|_| refused("ideal ambient ring allocation"))?;
-        ambient.insert(0, auxiliary);
-        (copy_generators(generators, work)?, 1)
+        let count = request.auxiliary_count();
+        let mut fresh = crate::ideal::fresh_auxiliaries(generators, count, "_fsym_prime_field_ideal_parameter", work)?;
+        fresh.append(&mut ambient);
+        ambient = fresh;
+        (copy_generators(generators, work)?, count)
     };
     work.tick((generators.len() + 1) * (ambient.len() + 1))?;
     work.allocate(std::mem::size_of_val(generators) + 1)?;
@@ -279,14 +282,12 @@ fn verify_ring_plan(
         if next != plan.output.len() {
             return Err(refused("elimination added unrelated output variables"));
         }
-    } else if plan.eliminated_count != 1
-        || plan.ambient.len() != generators.len() + 1
-        || plan.ambient.get(1..) != Some(generators)
+    } else if plan.eliminated_count != request.auxiliary_count()
+        || plan.ambient.len() != generators.len() + plan.eliminated_count
+        || plan.ambient.get(plan.eliminated_count..) != Some(generators)
         || plan.output != generators
-        || plan.ambient.first().is_none_or(|auxiliary| {
-            generators
-                .iter()
-                .any(|source| source.name == auxiliary.name)
+        || plan.ambient[..plan.eliminated_count].iter().enumerate().any(|(i, aux)| {
+            plan.ambient[i+1..].iter().any(|other| other.name == aux.name)
         })
     {
         return Err(refused(
@@ -370,22 +371,22 @@ fn construct(
             work,
         )?);
     }
-    if let Request::Saturate(_, factor) = request {
-        if factor.terms().len() >= MAX_TERMS {
-            return Err(refused(
-                "prime-field saturation relation exceeds 4096 terms",
-            ));
+    if let Request::Saturate(_, factors) = request {
+        if factors.iter().map(|factor| factor.terms().len()).sum::<usize>() >= MAX_TERMS {
+            return Err(refused("saturation relation exceeds 4096 terms"));
         }
         let mut terms = empty(work)?;
         work.allocate(plan.ambient.len() * 4)?;
         accumulate(&mut terms, vec![0; plan.ambient.len()], 1, prime, work)?;
-        for (powers, coefficient) in factor.terms() {
-            work.tick(powers.len() + 1)?;
-            work.allocate(plan.ambient.len() * 4)?;
-            let mut mapped = Vec::with_capacity(plan.ambient.len());
-            mapped.push(1);
-            mapped.extend_from_slice(powers);
-            accumulate(&mut terms, mapped, prime - coefficient, prime, work)?;
+        for (slot, factor) in factors.iter().enumerate() {
+            for (powers, coefficient) in factor.terms() {
+                work.tick(plan.ambient.len() + 1)?;
+                work.allocate(plan.ambient.len() * 4)?;
+                let mut mapped = vec![0; plan.ambient.len()];
+                mapped[slot] = 1;
+                mapped[factors.len()..].copy_from_slice(powers);
+                accumulate(&mut terms, mapped, prime - coefficient, prime, work)?;
+            }
         }
         admit_terms(&terms, plan.ambient.len(), prime, MAX_DEGREE, false, work)?;
         inputs.push(copied_polynomial(&plan.ambient, prime, &terms, work)?);
@@ -447,6 +448,10 @@ fn verify_transformed(
     }
     for (powers, value) in actual.terms() {
         work.tick(powers.len() + 1)?;
+        if matches!(multiplier, Multiplier::One) && plan.ambient.len() > source.generators().len()
+            && powers[..plan.eliminated_count].iter().any(|&power| power != 0) {
+            return Err(refused("embedded original input acquired an auxiliary factor"));
+        }
         let auxiliary_power = if matches!(multiplier, Multiplier::One)
             && plan.ambient.len() == source.generators().len()
         {
@@ -489,14 +494,14 @@ fn verify_transformed(
 }
 
 fn verify_saturation_relation(
-    factor: &Polynomial,
+    factors: &[Polynomial],
     actual: &Polynomial,
     plan: &RingPlan,
     prime: u64,
     work: &mut PolynomialWork<'_, impl BudgetMeter>,
 ) -> Result<(), PolyError> {
     same_ring(actual, &plan.ambient, prime, work)?;
-    if actual.terms().len() != factor.terms().len() + 1 {
+    if actual.terms().len() != 1 + factors.iter().map(|f| f.terms().len()).sum::<usize>() {
         return Err(refused("saturation relation omitted or added terms"));
     }
     let mut unit_seen = false;
@@ -509,14 +514,10 @@ fn verify_saturation_relation(
             unit_seen = true;
             continue;
         }
-        if powers[0] != 1 {
-            return Err(refused(
-                "saturation relation is not linear in the fresh auxiliary",
-            ));
-        }
-        let expected = factor
+        let (slot, original) = crate::ideal::saturation_relation_term(powers, factors.len())?;
+        let expected = factors[slot]
             .terms()
-            .get(&powers[1..])
+            .get(original)
             .ok_or_else(|| refused("saturation factor changed its monomials"))?;
         if !(value + expected).is_multiple_of(prime) {
             return Err(refused("saturation factor changed its coefficients"));
@@ -661,15 +662,10 @@ fn verify(
     work.allocate(std::mem::size_of::<VerifiedPrimeFieldIdealOperation>())?;
     let inputs = copy_polynomials(request.inputs(), &mut work)?;
     let other_inputs = copy_polynomials(request.other_inputs(), &mut work)?;
-    let saturating_polynomial = if let Request::Saturate(_, factor) = request {
-        Some(copied_polynomial(
-            factor.generators(),
-            prime,
-            factor.terms(),
-            &mut work,
-        )?)
+    let saturating_polynomials = if let Request::Saturate(_, factors) = request {
+        copy_polynomials(factors, &mut work)?
     } else {
-        None
+        Vec::new()
     };
     let eliminated_variables = if let Request::Eliminate(_, eliminated) = request {
         copy_generators(eliminated, &mut work)?
@@ -683,7 +679,7 @@ fn verify(
         prime,
         inputs,
         other_inputs,
-        saturating_polynomial,
+        saturating_polynomials,
         eliminated_variables,
         certificate: PrimeFieldIdealOperationCertificate {
             ambient_basis: Arc::clone(&certificate.ambient_basis),
@@ -814,7 +810,7 @@ pub fn checked_prime_field_ideal_saturation(
     verifier: &mut impl BudgetMeter,
 ) -> Result<VerifiedPrimeFieldIdealOperation, PolyError> {
     generate(
-        Request::Saturate(inputs, factor),
+        Request::Saturate(inputs, std::slice::from_ref(factor)),
         generators,
         prime,
         generator,
@@ -831,10 +827,34 @@ pub fn verify_prime_field_ideal_saturation(
     verifier: &mut impl BudgetMeter,
 ) -> Result<VerifiedPrimeFieldIdealOperation, PolyError> {
     verify(
-        Request::Saturate(inputs, factor),
+        Request::Saturate(inputs, std::slice::from_ref(factor)),
         generators,
         prime,
         certificate,
         verifier,
     )
+}
+/// Saturate I by the whole ideal J generated by `factors`. Each original
+/// factor has a distinct auxiliary variable in the independently checked
+/// relation 1 - sum(t_i*f_i). The zero ideal J gives the unit ideal.
+pub fn checked_prime_field_ideal_saturation_by_ideal(
+    generators: &[Symbol],
+    prime: u64,
+    inputs: &[Polynomial],
+    factors: &[Polynomial],
+    generator: &mut impl BudgetMeter,
+    verifier: &mut impl BudgetMeter,
+) -> Result<VerifiedPrimeFieldIdealOperation, PolyError> {
+    generate(Request::Saturate(inputs, factors), generators, prime, generator, verifier)
+}
+
+pub fn verify_prime_field_ideal_saturation_by_ideal(
+    generators: &[Symbol],
+    prime: u64,
+    inputs: &[Polynomial],
+    factors: &[Polynomial],
+    certificate: &PrimeFieldIdealOperationCertificate,
+    verifier: &mut impl BudgetMeter,
+) -> Result<VerifiedPrimeFieldIdealOperation, PolyError> {
+    verify(Request::Saturate(inputs, factors), generators, prime, certificate, verifier)
 }

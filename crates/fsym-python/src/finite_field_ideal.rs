@@ -231,6 +231,53 @@ pub fn prime_field_ideal_quotient_native(
     publish(receipt.basis(), symmetric, &mut generator, &mut verifier)
 }
 
+/// Saturation by the common base ideal, with both original source lists retained.
+#[pyfunction]
+#[pyo3(signature = (left, right, variables, prime, symmetric=true, left_source_variables=None, right_source_variables=None))]
+pub fn prime_field_ideal_saturation_by_ideal_native(
+    left: &Bound<'_, PyList>,
+    right: &Bound<'_, PyList>,
+    variables: &Bound<'_, PyList>,
+    prime: u64,
+    symmetric: bool,
+    left_source_variables: Option<&Bound<'_, PyList>>,
+    right_source_variables: Option<&Bound<'_, PyList>>,
+) -> PyResult<Vec<PyExpr>> {
+    if left.len() > 31 || variables.len().saturating_add(right.len()) > 8 {
+        return Err(PyValueError::new_err(
+            "prime-field saturation requires at most 31 numerator polynomials and eight ambient variables",
+        ));
+    }
+    let (mut generator, mut verifier) = (budget(), budget());
+    let variables = ring(variables, prime, &mut generator)?;
+    let inputs = admit_sources(
+        left,
+        &variables,
+        prime,
+        left_source_variables,
+        &mut generator,
+        &mut verifier,
+    )?;
+    let divisors = admit_sources(
+        right,
+        &variables,
+        prime,
+        right_source_variables,
+        &mut generator,
+        &mut verifier,
+    )?;
+    let receipt = fsym_polys::checked_prime_field_ideal_saturation_by_ideal(
+        &variables,
+        prime,
+        &inputs,
+        &divisors,
+        &mut generator,
+        &mut verifier,
+    )
+    .map_err(polynomial_error)?;
+    publish(receipt.basis(), symmetric, &mut generator, &mut verifier)
+}
+
 /// Complete I:f^infinity. Sources are the original factor f followed by the
 /// ideal generators, so every declared source ring uses the same admission path.
 #[pyfunction]
@@ -280,6 +327,7 @@ pub fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
         module
     )?)?;
     module.add_function(wrap_pyfunction!(prime_field_ideal_quotient_native, module)?)?;
+    module.add_function(wrap_pyfunction!(prime_field_ideal_saturation_by_ideal_native, module)?)?;
     module.add_function(wrap_pyfunction!(
         prime_field_ideal_saturation_native,
         module

@@ -2675,17 +2675,22 @@ class GroebnerBasis:
         if finite.has_field_marker(self):
             from . import _finitefield_ideals
             return _finitefield_ideals.quotient(self, other)
+        return self._rational_binary_ideal(other, "quotient", _native.ideal_quotient_native)
+
+    def _rational_binary_ideal(self, other, operation, compute):
+        from . import _finitefield_groebner as finite
+
         if finite.has_field_marker(other):
             finite._BasisState(other)
             from .polyerrors import UnificationFailed
-            raise UnificationFailed("ideal quotient requires the same coefficient field")
+            raise UnificationFailed(f"ideal {operation} requires the same coefficient field")
         snapshot = _IdealQuotientSnapshot(self, other)
         left, right = snapshot.inputs()
         sources, gens, equations, bindings = left
         other_sources, other_gens, other_equations, _ = right
         if set(gens) != set(other_gens):
-            raise ValueError("ideal quotient requires the same typed polynomial ring")
-        raw = _native.ideal_quotient_native(equations, other_equations, bindings)
+            raise ValueError(f"ideal {operation} requires the same typed polynomial ring")
+        raw = compute(equations, other_equations, bindings)
         snapshot.unchanged()
         values = [_lift_native_result(value, *sources, *other_sources, *gens) for value in raw]
         snapshot.unchanged()
@@ -2927,6 +2932,11 @@ class GroebnerBasis:
     def saturate(self, polynomial: Any) -> GroebnerBasis:
         """Return the ideal saturation I:polynomial**infinity.
 
+        Passing a GroebnerBasis J computes I:J**infinity, removing components
+        supported on the common zero locus of the generators of J. The checked
+        construction uses one auxiliary per supplied generator and admits eight
+        ambient variables including these auxiliaries.
+
         This FrankenSymPy extension returns the algebraic closure of the part
         away from the polynomial's zero set. It is not a domain-filtered set
         of solutions: saturating <x*y> by x gives <y>, whose variety still
@@ -2937,6 +2947,15 @@ class GroebnerBasis:
         """
         from . import _finitefield_groebner as finite
 
+        if type(polynomial) is GroebnerBasis:
+            if type(self) is not GroebnerBasis:
+                raise TypeError("ideal saturation requires exact GroebnerBasis operands")
+            if finite.has_field_marker(self):
+                from . import _finitefield_ideals
+                return _finitefield_ideals.saturate_by_ideal(self, polynomial)
+            return self._rational_binary_ideal(
+                polynomial, "saturation", _native.ideal_saturation_by_ideal_native,
+            )
         if finite.has_field_marker(self):
             from . import _finitefield_ideals
             return _finitefield_ideals.saturate(self, polynomial)
