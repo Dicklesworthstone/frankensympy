@@ -207,6 +207,14 @@ def _axis_binding(axis):
     return source.symbol_binding
 
 
+def _parameter_index(axis, variable_keys):
+    key = _surface_binding_key(_axis_binding(axis))
+    try:
+        return variable_keys.index(key)
+    except ValueError:
+        raise ValueError("hybrid solve parameter is not a captured typed variable") from None
+
+
 def _parameter_coordinates(parameters, variable_keys, budget, session):
     """Capture fixed values and the remaining axes before any callback effect."""
     columns = len(variable_keys)
@@ -231,11 +239,7 @@ def _parameter_coordinates(parameters, variable_keys, budget, session):
 
     fixed = [None] * columns
     for axis, value in items:
-        key = _surface_binding_key(_axis_binding(axis))
-        index = next((index for index, captured in enumerate(variable_keys)
-                      if key == captured), None)
-        if index is None:
-            raise ValueError("hybrid solve parameter is not a captured typed variable")
+        index = _parameter_index(axis, variable_keys)
         if fixed[index] is not None:
             raise ValueError("hybrid solve has duplicate typed parameter identities")
         fixed[index] = _finite_real(value, "parameter value")
@@ -414,6 +418,59 @@ class _HybridLinearization:
             _session_ready(active)
             _check_evaluation_budget(budget)
             return tangent
+
+    def implicit_parameter_adjoint(self, parameters, weights, *, budget=None, session=None):
+        """Pull unknown-coordinate weights back to the named parameter axes.
+
+        Supply a nonempty exact list or tuple of distinct captured parameter
+        axes, and finite weights for the remaining axes in captured variable
+        order. The result is in the supplied parameter order. One transposed
+        solve computes lambda from J_unknown.T @ lambda = weights, followed
+        by the sparse product -J_parameter.T @ lambda. This reuses the
+        sampled callback values and requires a square, full-rank unknown
+        Jacobian. At a regular root the result estimates the sensitivity of a
+        scalar objective through its unknowns; add any direct dependence of
+        the objective on its parameters separately.
+        """
+        from ..solvers._newton_qr import BlockQR
+        from ..solvers.numerical import _MAX_JACOBIAN_ENTRIES
+
+        rows, columns = len(self.residuals), len(self.point)
+        with _evaluation_session(session) as active, _evaluation_budget(budget) as budget:
+            if not _is_sequence(parameters) or not parameters:
+                raise TypeError("implicit adjoint parameters must be a nonempty exact list or tuple")
+            count = len(parameters)
+            if columns - count != rows or rows == 0:
+                raise ValueError("implicit parameter adjoint requires a square unknown Jacobian")
+            _system_work(budget, active, columns * (count + 2) + 1)
+            axes = tuple(islice(parameters, count + 1))
+            if len(axes) != count or len(parameters) != count:
+                raise ValueError("implicit adjoint parameters changed during their snapshot")
+            parameter_slots = {}
+            for slot, axis in enumerate(axes):
+                index = _parameter_index(axis, self._variable_keys)
+                if index in parameter_slots:
+                    raise ValueError("duplicate implicit adjoint parameter")
+                parameter_slots[index] = slot
+            unknowns = [i for i in range(columns) if i not in parameter_slots]
+            unknown_slots = {i: slot for slot, i in enumerate(unknowns)}
+            rhs = _product_vector(weights, rows, "unknown weights", budget, active)
+            _system_work(budget, active, 6 * (rows + columns + len(self.jacobian_pattern)))
+            transpose, unknown_values = [], []
+            parameter_pattern, parameter_values = [], []
+            for (row, axis), value in zip(self.jacobian_pattern, self.jacobian_values):
+                if axis in parameter_slots:
+                    parameter_pattern.append((row, parameter_slots[axis]))
+                    parameter_values.append(value)
+                else:
+                    transpose.append((unknown_slots[axis], row))
+                    unknown_values.append(value)
+
+            solver = BlockQR(rows, range(rows), transpose, _MAX_JACOBIAN_ENTRIES)
+            _system_work(budget, active, solver.work_units)
+            dual, _ = solver.step(unknown_values, rhs)
+            return _reduce_product(rows, count, parameter_pattern, parameter_values,
+                                   [-v for v in dual], True, budget, active)
 
     def least_squares_value_gradient(self, *, budget=None, session=None):
         """Return (half squared residual norm, J.T @ residuals) from this observation."""
@@ -837,6 +894,8 @@ def compile_hybrid_residual_system(residuals, args, *, jacobian=None, callbacks)
     The observation's ``implicit_parameter_tangent({axis: direction, ...})``
     estimates how the remaining variables change at constant residual. It
     solves the square projected Jacobian system using the same sample.
+    Its ``implicit_parameter_adjoint(parameters, weights)`` computes the
+    transposed sensitivity for all listed parameters with one block QR solve.
 
     ``solve(initial, parameters={axis: value, ...})`` reuses this exact graph
     while fixing selected typed axes. Initial values and the returned Matrix
