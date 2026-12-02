@@ -1,0 +1,242 @@
+{
+  "schema_version": 1,
+  "work_date": "2026-12-01",
+  "title": "Complete polynomial affine matrix families",
+  "repository": "Dicklesworthstone/frankensympy",
+  "bead": "fra-kfo",
+  "baseline_commit": "3f0d19564ccea2964a8290d5b7e287d11a65261a",
+  "implementation_commits": [
+    {
+      "sha": "766b16451d6e3fcf19e11f18ac18dd39668cb490",
+      "scope": "Native bounded candidate generation, independent checking and complete-family rendering"
+    },
+    {
+      "sha": "2e9a6e4d33f580bc8223ce717d0a5117389a85b3",
+      "scope": "Public dense/sparse gauss_jordan_solve composition, retained sources, tests and CI execution selection"
+    }
+  ],
+  "contract": {
+    "coefficient_domain": "Constant exact Gaussian rationals Q(i)",
+    "rhs_domain": "Bounded multivariate polynomials over Q(i), retaining typed original Symbol/Dummy identities",
+    "result": "For each original RHS column, a complete family X = P + K*T with one independent parameter for every free coordinate",
+    "accepted_cases": [
+      "All ranks",
+      "Rectangular systems",
+      "Multiple RHS columns",
+      "Exact consistent tall systems",
+      "Native zero-area and zero-rank boundaries"
+    ],
+    "independent_checks": [
+      "Invertible row transforms and canonical RREF establish the full coefficient rank",
+      "Independent coefficient-dot arithmetic checks the transformed original polynomial RHS",
+      "Every original equation A*P=B is checked",
+      "A*K=0 and identity on all free coordinates establish a complete kernel",
+      "A nonzero constant zero-row obstruction establishes unconditional inconsistency",
+      "All obstruction rows are scanned, so a later constant contradiction is not hidden by an earlier conditional row"
+    ],
+    "conditional_case": "A nonconstant zero-row obstruction is explicitly unsupported because it may vanish under specialization; it is not reported as universal inconsistency",
+    "public_method": "gauss_jordan_solve(rhs, freevar=False/True)",
+    "public_classes": [
+      "Matrix",
+      "ImmutableMatrix",
+      "SparseMatrix",
+      "ImmutableSparseMatrix"
+    ],
+    "ownership": [
+      "Original A and B owners are retained before the first reentrant request charge",
+      "Original retained scalar, typed symbol, assumptions and matrix identities are checked through final publication",
+      "Fresh tau names skip all original RHS coordinate spellings, including cancelled/held atoms",
+      "Cached/fresh parameter owners must retain exact Symbol class, original interfaces, atomic surface storage, native identity and empty declared assumptions"
+    ],
+    "resource_contract": "One cumulative native Work ledger covers admission, generation, independent checking and rendering; active Python requests preserve terminal cancellation and cumulative accounting",
+    "bounds": {
+      "matrix_axes": 32,
+      "rhs_generators": 8,
+      "total_polynomial_degree": 64,
+      "terms_per_cell": 256,
+      "terms_per_matrix": 16384,
+      "literal_coefficient_bits": 4096,
+      "native_steps": 20000000,
+      "logical_allocation_bytes": 268435456
+    }
+  },
+  "validation": {
+    "toolchain": "nightly-2026-08-20 / rustc 1.100.0-nightly (f7d782a3b 2026-08-19)",
+    "native_focused": {
+      "command": "cargo test --locked -p fsym-matrices --test polynomial_affine --test polynomial_rhs_solve",
+      "exit_code": 0,
+      "passed": 32,
+      "failed": 0,
+      "suites": {
+        "polynomial_affine": 14,
+        "polynomial_rhs_solve": 18
+      },
+      "coverage": [
+        "Authored independent witness",
+        "81 exhaustive 2x2 coefficient matrices over {-1,0,1}",
+        "Forged rank/transform/kernel/particular/source witnesses",
+        "Typed coordinate identity",
+        "Parameter freshness",
+        "Hidden original poles",
+        "All empty axes",
+        "Bounds and cancellation at measured safe points",
+        "Cumulative generation/checking/rendering budgets"
+      ]
+    },
+    "native_all_targets": {
+      "command": "cargo test --locked -p fsym-matrices --all-targets -j1",
+      "exit_code": 101,
+      "first_library_result": {
+        "passed": 81,
+        "failed": 1
+      },
+      "failure": {
+        "test": "tests::determinant_preflights_resource_bounds_and_preserves_symbolic_lane",
+        "location": "crates/fsym-matrices/src/lib.rs:3817",
+        "assertion": "9x9 symbolic determinant should return MatrixError::ResourceLimit",
+        "scope": "The determinant implementation and this test were not changed by the affine commits; the command stopped before integration targets."
+      },
+      "no_fail_fast_followup": {
+        "command": "cargo test --locked -p fsym-matrices --all-targets --no-fail-fast",
+        "exit_code": 101,
+        "targets": 39,
+        "passed": 554,
+        "failed": 1,
+        "ignored": 0,
+        "integration_targets": "All passed, including the 14 new affine and 18 polynomial RHS tests",
+        "failed_target": "fsym-matrices --lib",
+        "log_sha256": "3514775291b8b04ef47ce2a509f0b3c58d09e7b4c5cd4ed5eeab527ff1cdda12",
+        "interpretation": "The focused 32 passing tests are included in the 554 total; counts must not be added."
+      }
+    },
+    "formatting": {
+      "command": "cargo fmt --check",
+      "exit_code": 0,
+      "scope": "Whole workspace; actual completed root invocation"
+    },
+    "python_syntax": {
+      "status": "passed",
+      "scope": "All changed source/test modules; final parameter fix also independently AST-checked"
+    },
+    "whitespace": {
+      "command": "git diff --check",
+      "exit_code": 0
+    },
+    "upstream_fixture_comparison": {
+      "interpreter": "CPython 3.12.16",
+      "upstream": "SymPy 1.14.0",
+      "pytest": "8.4.2",
+      "files": [
+        "python/tests/test_matrix_polynomial_rhs.py",
+        "python/tests/test_matrix_polynomial_affine.py"
+      ],
+      "passed": 151,
+      "skipped": 102,
+      "failed": 0,
+      "interpretation": "Isolated upstream fixture expectations only. Native-contract cases are skipped; this is not FrankenSymPy runtime execution."
+    },
+    "scoped_clippy": {
+      "command": "cargo clippy --locked -p fsym-matrices --all-targets -- -D warnings",
+      "exit_code": 101,
+      "preexisting_findings": [
+        "useless_conversion at polynomial_solve.rs:599",
+        "useless_conversion at polynomial_solve.rs:612",
+        "needless_range_loop at normal_forms/modular_system.rs:227"
+      ],
+      "interpretation": "The identified expressions predate this session. No suppression or gate weakening was introduced.",
+      "observed_affine_library_diagnostics": 0,
+      "all_target_clippy_completed": false
+    },
+    "production_extension": {
+      "command": "cargo build --locked -p fsym-python --features extension-module -j1",
+      "interpreter": "CPython 3.12.16",
+      "environment": {
+        "CARGO_BUILD_JOBS": "1",
+        "CARGO_PROFILE_DEV_DEBUG": "0",
+        "CARGO_PROFILE_TEST_DEBUG": "0",
+        "CARGO_INCREMENTAL": "0"
+      },
+      "status": "blocked",
+      "blocker": "Pinned asupersync rustc received SIGKILL (signal 9) before fsym-python compilation, including a retry after host recovery",
+      "public_native_pytest": "not run",
+      "fsym_python_source_diagnostic": false
+    },
+    "production_bridge_typecheck": {
+      "command": "cargo check --locked -p fsym-python --features extension-module -j1",
+      "exit_code": 101,
+      "status": "blocked",
+      "blocker": "Host SIGKILL (signal 9) while checking fsym-polys, before fsym-python; no bridge source/type diagnostic",
+      "interpretation": "The production bridge typecheck and actual-extension runtime tests remain unexecuted. No component stub or upstream fallback was substituted."
+    },
+    "registry_command": {
+      "command": "bash scripts/check.sh registries",
+      "interpreter": "CPython 3.12.16",
+      "exit_code": 1,
+      "tooling_unit_tests": {
+        "passed": 25,
+        "failed": 0
+      },
+      "conformance_self_tests": {
+        "run": 125,
+        "errors": 2,
+        "skipped": 13
+      },
+      "blocker": "Both errors are frozen profile Python-version mismatches: required 3.14, actual 3.12.16. Registry validators were not reached.",
+      "expectations_changed": false
+    },
+    "hosted_ci": {
+      "inspected_commit": "2e9a6e4d33f580bc8223ce717d0a5117389a85b3",
+      "checked_at_utc": "2026-12-02T00:48:29Z",
+      "status": "queued",
+      "ci_url": "https://github.com/Dicklesworthstone/frankensympy/actions/runs/46778774951",
+      "readback_url": "https://github.com/Dicklesworthstone/frankensympy/actions/runs/46778774933",
+      "interpretation": "No hosted step or pass had started at observation time",
+      "conclusion": null
+    }
+  },
+  "review": {
+    "independent_source_review": "Native implementation reviewed by separate public-test author; public bridge/publication reviewed by native implementation author; root reviewed both compositions and final fixes",
+    "corrected_findings": [
+      "Preallocate the complete output sum capacity before adding all kernel terms",
+      "Reject cached automatic parameters with non-atomic auxiliary storage, including changes during the final publication charge"
+    ],
+    "new_parameter_regressions": 8
+  },
+  "remaining_scope": [
+    "Actual full production extension execution and Python 3.14 profile validation",
+    "linsolve requires a separate typed caller-coordinate/source adapter and its existing automatic-name policy",
+    "Symbolic coefficient matrices and conditional specialization families",
+    "Portable proof-kernel certificates and protected runtime verifier reservations",
+    "Whole-workspace, WS10 and compatibility-profile closure"
+  ],
+  "claim_effects": {
+    "implementation_tier": "implemented_uncertified",
+    "claims_registry_changed": false,
+    "bead_status_changed": false,
+    "bead_priority_changed": false,
+    "dependencies_changed": false,
+    "full_workstream_or_profile_closed": false,
+    "performance_claim": false,
+    "new_dependencies": false,
+    "upstream_production_fallback": false
+  },
+  "source_git_blobs": {
+    "crates/fsym-matrices/src/lib.rs": "d5255716b42f300b54b188320b441cc0a4728408",
+    "crates/fsym-matrices/src/pseudoinverse.rs": "96e2aff863e8f1fef8302fb6b0a28b5661995605",
+    "crates/fsym-matrices/src/pseudoinverse/gaussian.rs": "4b667b9c4d120bf0e08a4a4198444bbcabc6fb4c",
+    "crates/fsym-matrices/src/pseudoinverse/gaussian/polynomial_solve.rs": "7918fbd1aecddab91ed620cad8c91d76d27eb474",
+    "crates/fsym-matrices/src/pseudoinverse/gaussian/rref.rs": "eff07be82cbfb39bfe3e1ecd15484f12297029bd",
+    "crates/fsym-matrices/src/pseudoinverse/gaussian/polynomial_solve/affine.rs": "b86b201564482bf52ef44047bf413ce87d512ee1",
+    "crates/fsym-matrices/tests/polynomial_affine.rs": "b2828fada1a6daa3a64905bee85c5b71601604f2",
+    ".github/workflows/ci.yml": "7aaa7cc7c60c3b120ef133096ea430503218e001",
+    "crates/fsym-python/src/matrix.rs": "e351cadf99ea1a8db782d1824768a6b17e3a3d5c",
+    "python/sympy/matrices/_pseudoinverse.py": "e68fd9f8f220f6d1bf6d22e6cabcd8b508b7e466",
+    "python/sympy/matrices/_row_reduction.py": "a79248f9ba4020f6b9bd95c9742cb21ace7a403f",
+    "python/sympy/matrices/dense.py": "e1ef5eb909ed79e13540ccf9857824b09f392da8",
+    "python/sympy/matrices/sparse.py": "460b5e9112541bffb04496688a5c9e391af46a23",
+    "python/tests/test_matrix_polynomial_rhs.py": "330fa7fb5c79c9a4eddccbf5ad931f9379955374",
+    "README.md": "95d274a1d3607b11f079d57785f8c533806f4c0d",
+    "python/tests/test_matrix_polynomial_affine.py": "7488a175e5b4a376be907774f2f572d2688de404"
+  },
+  "recorded_at_utc": "2026-12-02T00:48:29Z"
+}

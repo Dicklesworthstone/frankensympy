@@ -680,12 +680,12 @@ def _affine_parameter_symbols(parameters, *, allow_fresh=False):
     _affine_symbol_interfaces()
     if type(_SYMBOL_CACHE) is not dict or type(_surface_symbols) is not OrderedDict:
         raise NotImplementedError("affine parameters require original symbol registries")
+    from ..solvers import _sparse_linear as symbols
+
     if allow_fresh:
         # Read typed symbol descriptors, never printed expressions. Polynomial
         # RHS data can already own tau0, so the native generator skips every
         # original coordinate name before publishing independent parameters.
-        from ..solvers import _sparse_linear as symbols
-
         symbols._interfaces()
     previous_suffix = -1
     bindings = []
@@ -720,6 +720,7 @@ def _affine_parameter_symbols(parameters, *, allow_fresh=False):
             _AFFINE_SYMBOL_ASSUMPTIONS.__set__(symbol, {})
         if type(symbol) is not Symbol:
             raise NotImplementedError("affine parameter cache requires exact Symbol atoms")
+        symbols._require_atomic_storage(symbol)
         value = _REDUCTION_VALUE_SLOT.__get__(symbol, Basic)
         assumptions = _AFFINE_SYMBOL_ASSUMPTIONS.__get__(symbol, Symbol)
         if (type(value) is not _REDUCTION_NATIVE_EXPR
@@ -741,8 +742,13 @@ def _affine_parameter_symbols(parameters, *, allow_fresh=False):
 def _check_affine_parameters(bindings):
     if not bindings:
         return
+    from ..solvers import _sparse_linear as symbols
+
     _affine_symbol_interfaces()
     for name, symbol, value, assumptions, _, _ in bindings:
+        if type(symbol) is not Symbol:
+            raise RuntimeError("affine parameter class mutated during construction")
+        symbols._require_atomic_storage(symbol)
         if (_REDUCTION_VALUE_SLOT.__get__(symbol, Basic) is not value
                 or _AFFINE_SYMBOL_ASSUMPTIONS.__get__(symbol, Symbol) is not assumptions
                 or len(assumptions) != 0
@@ -2264,7 +2270,8 @@ _REDUCTION_RESULT_LAYOUTS = tuple(
 
 _AFFINE_SYMBOL_INTERFACES = tuple(
     (name, _reduction_binding(Symbol, name))
-    for name in ("__new__", "__init__", "__setattr__", "__delattr__", "_value", "_assumptions")
+    for name in ("__new__", "__init__", "__setattr__", "__delattr__", "_value", "_assumptions",
+                 "_struct_args", "_surface_args", "args")
 )
 
 # One-pass block assembly may bypass repeated joins only while their original

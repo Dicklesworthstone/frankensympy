@@ -357,6 +357,55 @@ def test_terminal_request_stops_before_any_polynomial_source_copy(cancelled, mon
 
 
 @native_only
+@pytest.mark.parametrize("cls", (Matrix, SparseMatrix))
+@pytest.mark.parametrize("slot", ("_struct_args", "_surface_args"))
+def test_cached_affine_parameter_requires_atomic_storage(cls, slot, monkeypatch):
+    x = Symbol("poly_affine_cached_parameter_storage")
+    source, rhs = cls([[I, 1]]), cls([[x*x]])
+    parameter = Symbol("tau0")
+    monkeypatch.setattr(parameter, slot, (Integer(7),), raising=False)
+    with pytest.raises(RuntimeError, match="non-atomic"):
+        source.gauss_jordan_solve(rhs)
+
+
+@native_only
+@pytest.mark.parametrize("cls", (Matrix, SparseMatrix))
+@pytest.mark.parametrize("slot", ("_struct_args", "_surface_args"))
+def test_last_publication_charge_rechecks_parameter_atomic_storage(cls, slot, monkeypatch):
+    from sympy.core import _charge_nested_if_active
+    from sympy.matrices import _pseudoinverse, _row_reduction
+
+    x = Symbol("poly_affine_final_parameter_storage")
+    source, rhs = cls([[I, 1]]), cls([[x*x]])
+    parameter = Symbol("tau0")
+    calls = [0]
+
+    def count(*args, **kwargs):
+        calls[0] += 1
+        return _charge_nested_if_active(*args, **kwargs)
+
+    for module in (_pseudoinverse, _row_reduction):
+        monkeypatch.setattr(module, "_charge_nested_if_active", count)
+    source.gauss_jordan_solve(rhs)
+    last_charge = calls[0]
+    assert last_charge > 0
+    calls[0] = 0
+
+    def mutate_at_last_charge(*args, **kwargs):
+        calls[0] += 1
+        result = _charge_nested_if_active(*args, **kwargs)
+        if calls[0] == last_charge:
+            monkeypatch.setattr(parameter, slot, (Integer(7),), raising=False)
+        return result
+
+    for module in (_pseudoinverse, _row_reduction):
+        monkeypatch.setattr(module, "_charge_nested_if_active", mutate_at_last_charge)
+    with pytest.raises(RuntimeError, match="non-atomic"):
+        source.gauss_jordan_solve(rhs)
+    assert calls[0] == last_charge
+
+
+@native_only
 def test_repeated_affine_solves_share_one_cumulative_request():
     from sympy.core import SupervisedCallbackSession, supervised_callback_session
 
