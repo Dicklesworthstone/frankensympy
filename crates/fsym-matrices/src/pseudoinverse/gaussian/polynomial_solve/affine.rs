@@ -16,9 +16,9 @@ use super::super::rref::{
     kernel_from_reduction,
 };
 use super::{
-    BudgetMeter, Expr, GaussianMatrix, Matrix, MatrixError, Polynomial, PolynomialMatrix, Result,
-    Symbol, Work, check_product, coefficient_expression, copy_coefficient, copy_symbols, limit,
-    monomial, order_output, zero,
+    BudgetMeter, Expr, GaussianMatrix, MAX_HERMITIAN_INERTIA_DIMENSION, Matrix, MatrixError,
+    Polynomial, PolynomialMatrix, Result, Symbol, Work, check_product, coefficient_expression,
+    copy_coefficient, copy_symbols, limit, monomial, order_output, zero,
 };
 use num_traits::{One, Zero};
 use std::fmt::Write;
@@ -136,6 +136,14 @@ fn generate(
 ) -> Result<PolynomialAffineCandidate> {
     let original = GaussianMatrix::read(source, work)?;
     let b = PolynomialMatrix::read(rhs, work)?;
+    generate_sources(original, b, work)
+}
+
+fn generate_sources(
+    original: GaussianMatrix,
+    b: PolynomialMatrix,
+    work: &mut Work<'_, impl BudgetMeter>,
+) -> Result<PolynomialAffineCandidate> {
     if original.rows != b.rows {
         return Err(MatrixError::ShapeMismatch(
             original.rows,
@@ -254,6 +262,92 @@ fn check(
     Ok(Some(accepted))
 }
 
+fn copy_parameter_symbol(symbol: &Symbol, work: &mut Work<'_, impl BudgetMeter>) -> Result<Symbol> {
+    work.tick((symbol.name.len() + std::mem::size_of::<Symbol>()) as u64)?;
+    work.storage(symbol.name.len() as u64)?;
+    let mut name = String::new();
+    name.try_reserve_exact(symbol.name.len())
+        .map_err(|_| limit("polynomial affine coordinate name allocation refused"))?;
+    name.push_str(&symbol.name);
+    Ok(Symbol {
+        name,
+        identity: symbol.identity,
+    })
+}
+
+fn admit_coordinates(
+    columns: usize,
+    coordinates: &[Expr],
+    work: &mut Work<'_, impl BudgetMeter>,
+) -> Result<Vec<Symbol>> {
+    work.tick(1)?;
+    if columns > MAX_HERMITIAN_INERTIA_DIMENSION {
+        return Err(limit("polynomial affine coordinate count exceeds 32"));
+    }
+    if coordinates.len() != columns {
+        return Err(MatrixError::InvalidAffineParameters(
+            "the coordinate count must equal the number of unknowns",
+        ));
+    }
+    // Inspect the entire caller list before copying any name, reading source
+    // expressions, or deciding rank/consistency. Pivot-only coordinates and
+    // inconsistent sources have the same admission boundary as free ones.
+    // The 32-coordinate bound caps total name storage at 128 KiB.
+    for coordinate in coordinates {
+        work.tick(1)?;
+        let Expr::Sym(symbol) = coordinate else {
+            return Err(MatrixError::InvalidAffineParameters(
+                "every coordinate must be an exact symbol atom",
+            ));
+        };
+        if symbol.name.len() > 4096 {
+            return Err(limit(
+                "polynomial affine coordinate name exceeds 4096 UTF-8 bytes",
+            ));
+        }
+    }
+    let mut admitted = work.vector(coordinates.len())?;
+    for coordinate in coordinates {
+        let Expr::Sym(symbol) = coordinate else {
+            return Err(MatrixError::InvalidAffineParameters(
+                "every coordinate must be an exact symbol atom",
+            ));
+        };
+        // At most 32 complete typed comparisons; equal spelling with another
+        // assumption identity remains an independent coordinate.
+        work.tick(
+            ((admitted.len() + 1) * (symbol.name.len() + std::mem::size_of::<Symbol>())) as u64,
+        )?;
+        if admitted.iter().any(|previous| previous == symbol) {
+            return Err(MatrixError::InvalidAffineParameters(
+                "duplicate typed affine coordinates",
+            ));
+        }
+        admitted.push(copy_parameter_symbol(symbol, work)?);
+    }
+    work.tick(1)?;
+    Ok(admitted)
+}
+
+fn require_disjoint_coordinates(
+    coordinates: &[Symbol],
+    source_symbols: &[Symbol],
+    work: &mut Work<'_, impl BudgetMeter>,
+) -> Result<()> {
+    for coordinate in coordinates {
+        work.tick(
+            ((source_symbols.len() + 1) * (coordinate.name.len() + std::mem::size_of::<Symbol>()))
+                as u64,
+        )?;
+        if source_symbols.iter().any(|source| source == coordinate) {
+            return Err(MatrixError::InvalidAffineParameters(
+                "caller coordinate overlaps an original RHS coordinate",
+            ));
+        }
+    }
+    work.tick(1)
+}
+
 fn fresh_parameters(
     count: usize,
     source_symbols: &[Symbol],
@@ -287,12 +381,29 @@ fn fresh_parameters(
 
 fn render(
     family: VerifiedPolynomialAffineSolution,
+    coordinates: Option<&[Symbol]>,
     work: &mut Work<'_, impl BudgetMeter>,
 ) -> Result<(Matrix, Matrix, Vec<usize>)> {
     let kernel = GaussianMatrix::read(&family.kernel, work)?;
     let rows = family.particular.rows;
     let columns = family.particular.cols;
-    let parameters = fresh_parameters(kernel.cols * columns, &family.generators, work)?;
+    let parameters = if let Some(coordinates) = coordinates {
+        if columns != 1 || coordinates.len() != rows {
+            return Err(invalid(
+                "named affine rendering has incompatible coordinates",
+            ));
+        }
+        let mut parameters = work.vector(kernel.cols)?;
+        for &column in &family.free_columns {
+            let symbol = coordinates
+                .get(column)
+                .ok_or_else(|| invalid("checked free column has no original coordinate"))?;
+            parameters.push(Expr::Sym(copy_parameter_symbol(symbol, work)?));
+        }
+        parameters
+    } else {
+        fresh_parameters(kernel.cols * columns, &family.generators, work)?
+    };
     let mut entries = work.vector(rows * columns)?;
     for (offset, particular) in family.particular.data.into_iter().enumerate() {
         let (row, column) = (offset / columns, offset % columns);
@@ -315,10 +426,13 @@ fn render(
             if zero(coefficient) {
                 continue;
             }
-            // These are freshly constructed plain symbols, not arbitrary
-            // source trees; charge their bounded name/owner clone explicitly.
-            work.storage(256)?;
-            let parameter = parameters[index * columns + column].clone();
+            // Parameters are either bounded fresh names or admitted caller
+            // atoms. Copy their full typed identity under the same ledger;
+            // never substitute into the accepted particular polynomial.
+            let Expr::Sym(symbol) = &parameters[index * columns + column] else {
+                return Err(invalid("affine rendering received a non-symbol parameter"));
+            };
+            let parameter = Expr::Sym(copy_parameter_symbol(symbol, work)?);
             if coefficient.0.is_one() && coefficient.1.is_zero() {
                 terms.push(parameter);
             } else {
@@ -394,6 +508,46 @@ impl Matrix {
         let Some(family) = check(self, rhs, &candidate, &mut work)? else {
             return Ok(None);
         };
-        render(family, &mut work).map(Some)
+        render(family, None, &mut work).map(Some)
+    }
+
+    /// Complete single-RHS family in the caller's ordered typed coordinates.
+    ///
+    /// Every supplied coordinate must be a distinct exact symbol atom, with
+    /// at most 4096 UTF-8 name bytes; all coordinates are admitted before
+    /// source interpretation, including pivot-only or unused coordinates.
+    /// Original RHS coordinates, even cancelled/held ones, must be disjoint
+    /// by full typed identity. Only checked free-column coordinates appear as
+    /// independent parameters; there is no symbolic substitution or fallback.
+    ///
+    /// Symbols denote formal commuting scalars; assumption identities are
+    /// preserved, not interpreted as restrictions on the free scalar domain.
+    /// A 0-by-n source with a 0-by-1 RHS returns all supplied coordinates. A
+    /// source with no unknowns returns a 0-by-1 solution exactly when its RHS
+    /// is identically zero. Every RHS must have exactly one column, including
+    /// empty sources. None and conditional refusal retain the affine contract.
+    pub fn metered_polynomial_linsolve_with_coordinates(
+        &self,
+        rhs: &Self,
+        coordinates: &[Expr],
+        meter: &mut impl BudgetMeter,
+    ) -> Result<Option<(Matrix, Vec<usize>)>> {
+        let mut work = Work::new(meter);
+        let coordinates = admit_coordinates(self.cols, coordinates, &mut work)?;
+        if rhs.cols != 1 {
+            return Err(MatrixError::InvalidAffineParameters(
+                "a named linear system requires exactly one right-hand-side column",
+            ));
+        }
+        let original = GaussianMatrix::read(self, &mut work)?;
+        let b = PolynomialMatrix::read(rhs, &mut work)?;
+        require_disjoint_coordinates(&coordinates, &b.generators, &mut work)?;
+        let candidate = generate_sources(original, b, &mut work)?;
+        let Some(family) = check(self, rhs, &candidate, &mut work)? else {
+            return Ok(None);
+        };
+        let (solution, _, free_columns) = render(family, Some(&coordinates), &mut work)?;
+        work.tick(1)?;
+        Ok(Some((solution, free_columns)))
     }
 }
