@@ -191,6 +191,40 @@ jobs:
               "python/tests/test_numeric_hybrid_callbacks.py",
           ]))
           PY
+      - name: Mixed matrix arithmetic and polynomial linear-system regressions
+        if: ${{ !cancelled() && steps.public_extension.outcome == 'success' }}
+        run: |
+          python - <<'PY'
+          import importlib.util
+          import os
+          from pathlib import Path
+          import sys
+
+          root = Path.cwd().resolve()
+          target = Path(os.environ.get("CARGO_TARGET_DIR", "target"))
+          if not target.is_absolute():
+              target = root / target
+          binary = (target / "debug/libfsym_python.so").resolve()
+          assert binary.is_file(), binary
+          spec = importlib.util.spec_from_file_location("fsym_python", binary)
+          assert spec is not None and spec.loader is not None
+          native = importlib.util.module_from_spec(spec)
+          sys.modules["fsym_python"] = native
+          spec.loader.exec_module(native)
+          sys.path.insert(0, str(root / "python"))
+          import sympy
+          from sympy.core import _native
+          assert Path(native.__file__).resolve() == binary
+          assert _native is native
+          assert Path(sympy.__file__).resolve() == root / "python/sympy/__init__.py"
+          import pytest
+          raise SystemExit(pytest.main([
+              "-q", "-p", "no:cacheprovider",
+              "python/tests/test_mixed_matrix_products.py",
+              "python/tests/test_matrix_polynomial_affine.py",
+              "python/tests/test_linsolve_polynomial_affine.py",
+          ]))
+          PY
       - name: Public exact algebra, calculus and numerical solver regressions
         run: |
           python - <<'PY'

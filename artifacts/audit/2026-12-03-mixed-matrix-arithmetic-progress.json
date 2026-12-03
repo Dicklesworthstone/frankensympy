@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "task": "Complete mixed dense/sparse addition and subtraction",
+  "date": "2026-12-03",
+  "base_commit": "94bca9cfd63d0f435cbe2450a8a88672858cb349",
+  "bead": "fra-campaign-jacobian-bundle-ukp",
+  "implementation": {
+    "dispatch": "Exact built-in Matrix, ImmutableDenseMatrix, SparseMatrix and ImmutableSparseMatrix pairs share bounded mixed addition/subtraction. Prior sparse-first subclass dispatch is preserved.",
+    "result_classes": "Established mixed-operation precedence: ImmutableSparseMatrix, then ImmutableDenseMatrix, otherwise Matrix.",
+    "native": "Retained literal rational cells must match original native storage before native sparse arithmetic; unknown raw native functions remain native.",
+    "surface": "Ordered scalar arithmetic preserves custom/held owners and precise decimals, including observable implicit-zero operands.",
+    "source_ownership": "Both original matrices are checked after arithmetic, coercion and result construction.",
+    "storage": "No sparse operand is expanded through to_dense or scanned through public sparse scalar access."
+  },
+  "regressions": {
+    "file": "python/tests/test_mixed_matrix_products.py",
+    "new_functions": 8,
+    "new_parameterized_cases": 58,
+    "coverage": [
+      "all built-in class pairs, signs and operand orders",
+      "empty shapes",
+      "decimal differences below IEEE resolution",
+      "custom arithmetic with implicit zeros",
+      "source and retained-cell mutation refusal",
+      "shape refusal before scalar effects",
+      "native-only function preservation",
+      "existing custom subclass dispatch"
+    ],
+    "existing_integration": [
+      "python/tests/test_linsolve_polynomial_affine.py",
+      "python/tests/test_matrix_polynomial_affine.py"
+    ]
+  },
+  "validation": {
+    "source_review": "Independent review completed.",
+    "local": "not_run: execution host unavailable",
+    "remote": "pending_CI",
+    "baseline_run": "https://github.com/Dicklesworthstone/frankensympy/actions/runs/46824384200",
+    "baseline": "24 existing polynomial-linsolve cases fail with mixed dense/sparse subtraction TypeError. Six other mutation-boundary failures are separate.",
+    "workflow": "A focused full-extension mixed arithmetic and polynomial solver step runs independently of the other new focused steps once the actual extension build succeeds. Every original test and failure gate remains preserved.",
+    "no_claim_profile_or_gate_promotion": true
+  }
+}

@@ -2043,6 +2043,11 @@ class SparseMatrix(MatrixBase):
         if isinstance(other, SparseMatrix):
             return self._combine(other)
         if isinstance(other, Matrix):
+            if ((type(self) is SparseMatrix or type(self) is ImmutableSparseMatrix)
+                    and (type(other) is Matrix or type(other) is ImmutableDenseMatrix)):
+                from ._mixed_products import combine
+
+                return combine(self, other)
             return self.to_dense() + other
         raise TypeError(f"Cannot add SparseMatrix and {type(other)}")
 
@@ -2054,6 +2059,11 @@ class SparseMatrix(MatrixBase):
         if isinstance(other, SparseMatrix):
             return self._combine(other, subtract=True)
         if isinstance(other, Matrix):
+            if ((type(self) is SparseMatrix or type(self) is ImmutableSparseMatrix)
+                    and (type(other) is Matrix or type(other) is ImmutableDenseMatrix)):
+                from ._mixed_products import combine
+
+                return combine(self, other, subtract=True)
             return self.to_dense() - other
         raise TypeError(f"Cannot subtract {type(other)} from SparseMatrix")
 

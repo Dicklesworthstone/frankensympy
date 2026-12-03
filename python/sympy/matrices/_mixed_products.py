@@ -1,4 +1,4 @@
-"""Bounded products and comparisons without expanding sparse operands."""
+"""Bounded matrix arithmetic and comparisons without expanding sparse operands."""
 
 from types import WrapperDescriptorType
 
@@ -278,6 +278,75 @@ def matmul(left, right):
         for (row, col), value in entries.items():
             flat[row*cols + col] = value
         result = layout[0](rows, cols, flat)
+    else:
+        result = layout[0](rows, cols, entries)
+    _check(snapshots)
+    return result
+
+
+
+def combine(left, right, *, subtract=False):
+    """Add or subtract mixed storage without converting the sparse operand."""
+    snapshots = (_snapshot(left), _snapshot(right))
+    lhs, rhs = snapshots
+    if lhs[3] != rhs[3]:
+        raise ValueError(f"Shape mismatch: {lhs[3]} vs {rhs[3]}")
+    rows, cols = lhs[3]
+    # One input is already dense. Bound the same result rectangle before
+    # copying cells or invoking any scalar arithmetic.
+    _matrix_dimensions(rows, cols)
+    layout = _result_layout(snapshots)
+    literal = all(snapshot[6] is None or all(
+        any(type(value) is atom for atom in _sparse._REDUCTION_ATOMS)
+        for value in (snapshot[6].values() if type(snapshot[6]) is dict else snapshot[6])
+    ) for snapshot in snapshots)
+    rational = (tuple(_sparse._rational_source_snapshot(
+        snapshot[0], dense=snapshot[1][1] is Matrix, context="mixed matrix sum",
+    ) for snapshot in snapshots) if literal else (None, None))
+    _check(snapshots)
+    raw = all(snapshot[4] is None for snapshot in snapshots)
+    if raw or all(source is not None for source in rational):
+        native_type = _sparse._NativeSparseMatrix
+        method = "__sub__" if subtract else "__add__"
+        operation = _sparse._REDUCTION_DICT.__get__(native_type).get(method)
+        if (type(operation) is not WrapperDescriptorType
+                or operation.__objclass__ is not native_type or operation.__name__ != method):
+            raise NotImplementedError("mixed matrix sum requires original native arithmetic")
+        operands = tuple(
+            source[2] if source[1][1] is _sparse.SparseMatrix else
+            _sparse._SOLVE_DENSE_MEMBERS["to_sparse"](source[2])
+            for source in snapshots
+        )
+        _check(snapshots)
+        native = operation(*operands)
+        _check(snapshots)
+        result = _sparse._checked_sparse_lift(native, layout[0])
+        _check(snapshots)
+        for source in rational:
+            if source is not None:
+                _sparse._check_rational_source(source[1])
+        return result
+
+    a, b = _entries(lhs), _entries(rhs)
+    _check(snapshots)
+    entries = {}
+    for row in range(rows):
+        for col in range(cols):
+            coordinate = row, col
+            first = a.get(coordinate, _sparse._ZERO)
+            second = b.get(coordinate, _sparse._ZERO)
+            # Both operand order and implicit zeros remain observable to
+            # retained Python scalar methods; do not drop their operations.
+            value = first - second if subtract else first + second
+            _check(snapshots)
+            entries[coordinate] = _sparse._sparse_entry(value)
+            _check(snapshots)
+    _interfaces(layout, result=True)
+    _check(snapshots)
+    if layout[1] is Matrix:
+        result = layout[0](rows, cols, [
+            entries[row, col] for row in range(rows) for col in range(cols)
+        ])
     else:
         result = layout[0](rows, cols, entries)
     _check(snapshots)

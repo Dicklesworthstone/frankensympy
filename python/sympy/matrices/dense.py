@@ -2177,7 +2177,13 @@ class Matrix(MatrixBase):
         if isinstance(other, MatrixExpr):
             return MatAdd(self, other, evaluate=True)
         from operator import add
+        from .sparse import SparseMatrix, ImmutableSparseMatrix
 
+        if ((type(self) is Matrix or type(self) is ImmutableDenseMatrix)
+                and (type(other) is SparseMatrix or type(other) is ImmutableSparseMatrix)):
+            from ._mixed_products import combine
+
+            return combine(self, other)
         if not isinstance(other, Matrix):
             raise TypeError(f"Cannot add Matrix and {type(other)}")
         return self._combine(other, add)
@@ -2188,7 +2194,13 @@ class Matrix(MatrixBase):
         if isinstance(other, MatrixExpr):
             return MatAdd(self, -other, evaluate=True)
         from operator import sub
+        from .sparse import SparseMatrix, ImmutableSparseMatrix
 
+        if ((type(self) is Matrix or type(self) is ImmutableDenseMatrix)
+                and (type(other) is SparseMatrix or type(other) is ImmutableSparseMatrix)):
+            from ._mixed_products import combine
+
+            return combine(self, other, subtract=True)
         if not isinstance(other, Matrix):
             raise TypeError(f"Cannot subtract {type(other)} from Matrix")
         return self._combine(other, sub)

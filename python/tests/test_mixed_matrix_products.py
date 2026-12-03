@@ -258,3 +258,158 @@ def test_native_snapshots_still_reject_each_actual_infinite_zero_product(nonfini
         dense = s.Matrix([[s.oo], [2]]) * 1
     with pytest.raises(ValueError, match="implicit-zero"):
         sparse @ dense
+
+
+@pytest.mark.parametrize("operation", [operator.add, operator.sub])
+@pytest.mark.parametrize("sparse_cls", [s.SparseMatrix, s.ImmutableSparseMatrix])
+@pytest.mark.parametrize("dense_cls", [s.Matrix, s.ImmutableMatrix])
+@pytest.mark.parametrize("sparse_first", [True, False])
+def test_mixed_sums_preserve_operand_order_and_result_class(
+    operation, sparse_cls, dense_cls, sparse_first, monkeypatch,
+):
+    sparse = sparse_cls([[0, 2], [-3, 0]])
+    dense = dense_cls([[5, 7], [11, 13]])
+    left, right = (sparse, dense) if sparse_first else (dense, sparse)
+    cls = (s.ImmutableSparseMatrix if sparse_cls is s.ImmutableSparseMatrix else
+           s.ImmutableMatrix if dense_cls is s.ImmutableMatrix else s.Matrix)
+    monkeypatch.setattr(s.SparseMatrix, "to_dense", forbid_dense)
+    monkeypatch.setattr(s.SparseMatrix, "__getitem__", forbid_dense)
+    result = operation(left, right)
+    expected = ([[5, 9], [8, 13]] if operation is operator.add else
+                [[-5, -5], [-14, -13]] if sparse_first else
+                [[5, 5], [14, 13]])
+    assert type(result) is cls
+    assert result == cls(expected)
+    assert left.mutation_generation == right.mutation_generation == 0
+    assert result.mutation_generation == 0
+
+
+@pytest.mark.parametrize("operation", [operator.add, operator.sub])
+@pytest.mark.parametrize("sparse_first", [True, False])
+@pytest.mark.parametrize("shape", [(0, 0), (0, 3), (2, 0)])
+def test_empty_mixed_sums_keep_shape(operation, sparse_first, shape, monkeypatch):
+    sparse, dense = s.SparseMatrix.zeros(*shape), s.Matrix.zeros(*shape)
+    monkeypatch.setattr(s.SparseMatrix, "to_dense", forbid_dense)
+    result = operation(sparse, dense) if sparse_first else operation(dense, sparse)
+    assert type(result) is s.Matrix and result.shape == shape
+
+
+@pytest.mark.parametrize("operation", [operator.add, operator.sub])
+@pytest.mark.parametrize("sparse_first", [True, False])
+def test_mixed_sums_preserve_precise_decimal_values(operation, sparse_first, monkeypatch):
+    precise = s.Float("1.00000000000000000001", 30)
+    # Subtraction in either order must retain the difference that disappears
+    # in the native IEEE preview. Addition exercises the same exact payload.
+    sparse, dense = s.SparseMatrix([[precise]]), s.Matrix([[s.Integer(1)]])
+    monkeypatch.setattr(s.SparseMatrix, "to_dense", forbid_dense)
+    left, right = (sparse, dense) if sparse_first else (dense, sparse)
+    result = operation(left, right)
+    expected = operation(precise, s.Integer(1)) if sparse_first else operation(s.Integer(1), precise)
+    assert result[0, 0] == expected
+    if operation is operator.sub:
+        assert result[0, 0] != 0
+
+
+@pytest.mark.parametrize("operation", [operator.add, operator.sub])
+@pytest.mark.parametrize("sparse_first", [True, False])
+def test_mixed_sums_evaluate_retained_scalars_against_implicit_zero(
+    operation, sparse_first, monkeypatch,
+):
+    effects = []
+
+    class ObserveZero(s.Function):
+        def __add__(self, other):
+            effects.append(("add", other))
+            return s.Integer(17)
+
+        def __sub__(self, other):
+            effects.append(("sub", other))
+            return s.Integer(19)
+
+    value = ObserveZero(s.Symbol("mixed_sum_zero"))
+    sparse = s.SparseMatrix([[value]]) if sparse_first else s.SparseMatrix.zeros(1, 1)
+    dense = s.Matrix.zeros(1, 1) if sparse_first else s.Matrix([[value]])
+    monkeypatch.setattr(s.SparseMatrix, "to_dense", forbid_dense)
+    result = operation(sparse, dense) if sparse_first else operation(dense, sparse)
+    assert result[0, 0] == (17 if operation is operator.add else 19)
+    assert effects == [("add" if operation is operator.add else "sub", s.S.Zero)]
+
+
+@pytest.mark.parametrize("operation", [operator.add, operator.sub])
+@pytest.mark.parametrize("sparse_first", [True, False])
+@pytest.mark.parametrize("target", ["sparse", "dense", "retained"])
+def test_mixed_sum_callbacks_cannot_publish_changed_sources(operation, sparse_first, target):
+    sparse = dense = None
+
+    class MutatingSum(s.Function):
+        def change(self, other):
+            if target == "sparse":
+                sparse[0, 0] = 9
+            elif target == "dense":
+                dense[0, 0] = 9
+            else:
+                sparse._surface[0, 0] = s.Integer(9)
+            return s.Integer(3)
+
+        __add__ = change
+        __sub__ = change
+
+    value = MutatingSum(s.Symbol("mixed_sum_mutation"))
+    sparse = s.SparseMatrix([[value if sparse_first else 2]])
+    dense = s.Matrix([[2 if sparse_first else value]])
+    with pytest.raises(RuntimeError, match="mutated"):
+        operation(sparse, dense) if sparse_first else operation(dense, sparse)
+
+
+@pytest.mark.parametrize("operation", [operator.add, operator.sub])
+def test_mixed_sum_shape_refusal_precedes_scalar_effects(operation):
+    effects = []
+
+    class Watch(s.Function):
+        def __add__(self, other):
+            effects.append(other)
+            return s.Integer(1)
+
+        __sub__ = __add__
+
+    value = Watch(s.Symbol("mixed_sum_shape"))
+    left = s.SparseMatrix([[value, value]])
+    right = s.Matrix([[1], [2]])
+    with pytest.raises(ValueError, match="Shape mismatch"):
+        operation(left, right)
+    assert effects == []
+
+
+@pytest.mark.parametrize("operation", [operator.add, operator.sub])
+def test_native_only_mixed_sums_keep_unknown_function_names_native(operation, monkeypatch):
+    raw = _native.py_function("MixedSumNativeOnly", _native_expr(s.Symbol("mixed_sum_raw_x")))
+    sparse = s.SparseMatrix(_native.SparseMatrix(1, 1, {(0, 0): raw}))
+    dense = s.Matrix(_native.Matrix(1, 1, [_native.py_integer(1)]))
+    monkeypatch.setattr(s.SparseMatrix, "to_dense", forbid_dense)
+    result = operation(dense, sparse)
+    assert result._surface is None
+    assert result._native_storage[0, 0] == operation(_native.py_integer(1), raw)
+
+
+@pytest.mark.parametrize("operation", [operator.add, operator.sub])
+@pytest.mark.parametrize("custom_side", ["sparse", "dense", "both"])
+def test_existing_sparse_first_subclass_sum_dispatch_is_preserved(
+    operation, custom_side, monkeypatch,
+):
+    class CustomSparse(s.SparseMatrix):
+        pass
+
+    class CustomDense(s.Matrix):
+        pass
+
+    sparse_cls = CustomSparse if custom_side in ("sparse", "both") else s.SparseMatrix
+    dense_cls = CustomDense if custom_side in ("dense", "both") else s.Matrix
+    left, right = sparse_cls([[3]]), dense_cls([[2]])
+    module = importlib.import_module("sympy.matrices._mixed_products")
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("custom matrix classes entered the built-in mixed sum boundary")
+
+    monkeypatch.setattr(module, "combine", forbidden)
+    result = operation(left, right)
+    assert result == s.Matrix([[5 if operation is operator.add else 1]])
