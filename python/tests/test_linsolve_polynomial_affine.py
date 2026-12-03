@@ -539,3 +539,47 @@ def test_final_charge_rejects_original_matrix_instance_class_changes(
         linsolve((a, b), x, y)
     assert calls[0] == last_charge
     assert type(target) is replacement
+
+
+@native_only
+@pytest.mark.parametrize("matrix_class", (Matrix, SparseMatrix))
+@pytest.mark.parametrize("reject_binding", (False, True))
+def test_typed_binding_rechecks_rhs_ingress_before_another_effect(
+    matrix_class, reject_binding, monkeypatch,
+):
+    from sympy.assumptions import _query
+    from sympy.matrices import _definiteness
+
+    x, y, t = symbols("poly_linsolve_typed_x poly_linsolve_typed_y poly_linsolve_typed_t")
+    a, b = matrix_class([[I, 1]]), matrix_class([t*t])
+    original = _query.typed_symbol
+    calls = [0]
+
+    def mutate_during_typed_binding(value):
+        calls[0] += 1
+        result = original(value)
+        monkeypatch.setitem(t._assumptions, "negative", True)
+        if reject_binding:
+            raise ValueError("borrowed typed binding rejected changed input")
+        return result
+
+    monkeypatch.setattr(_query, "typed_symbol", mutate_during_typed_binding)
+    monkeypatch.setattr(
+        _definiteness, "_bind_gaussian",
+        lambda *args, **kwargs: pytest.fail("changed original RHS reached native source binding"),
+    )
+    with pytest.raises(RuntimeError, match="mutated"):
+        linsolve((a, b), x, y)
+    assert calls[0] == 1
+
+
+@native_only
+@pytest.mark.parametrize("matrix_class", (Matrix, SparseMatrix))
+def test_preexisting_invalid_rhs_declarations_keep_their_input_error(matrix_class, monkeypatch):
+    x, y, t = symbols("poly_linsolve_invalid_x poly_linsolve_invalid_y poly_linsolve_invalid_t")
+    a, b = matrix_class([[I, 1]]), matrix_class([t*t])
+    monkeypatch.setitem(t._assumptions, "negative", True)
+
+    with pytest.raises(ValueError):
+        linsolve((a, b), x, y)
+

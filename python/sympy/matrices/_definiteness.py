@@ -138,10 +138,25 @@ def _unchanged(matrix, base, state, retained, scalars=()):
                 raise RuntimeError("Matrix symbol assumptions mutated during definiteness evaluation")
 
 
-def _closed(entries, *, gaussian=False, polynomial=False):
+def _closed(entries, *, gaussian=False, polynomial=False, source_guard=None):
     from ..assumptions._query import typed_symbol
     from ..core._opaque_arithmetic import _children
 
+    def checked(call, *args):
+        # A validator or charge can reenter Python. Preserve an original-source
+        # mutation even when the borrowed validation itself rejects the change.
+        try:
+            result = call(*args)
+        except Exception:
+            if source_guard is not None:
+                source_guard()
+            raise
+        if source_guard is not None:
+            source_guard()
+        return result
+
+    if source_guard is not None:
+        source_guard()
     pending = [(entry, 0) for entry in entries]
     count = expanded = 0
     records = []
@@ -164,11 +179,12 @@ def _closed(entries, *, gaussian=False, polynomial=False):
             # Retained handles are mutable independently of matrix storage.
             # Bound each current graph before equality, child copies or any
             # scalar property can traverse a replaced handle.
-            size = (_POLYNOMIAL_NATIVE[1] if polynomial else _SCALAR_NATIVE[-1])(stored[0])
+            size = checked(
+                _POLYNOMIAL_NATIVE[1] if polynomial else _SCALAR_NATIVE[-1], stored[0])
             expanded += size
             if expanded > 4096 * 65:
                 raise ValueError("Gaussian definiteness binding exceeds its expression envelope")
-            _charge_nested_if_active(size + 1)
+            checked(_charge_nested_if_active, size + 1)
         # Native child recovery may lift Constant-I into a fresh exact Expr.
         # Admit its native constant identity, never a printed name or an
         # arbitrary generic Expr that happens to render as an imaginary unit.
@@ -183,7 +199,7 @@ def _closed(entries, *, gaussian=False, polynomial=False):
                            or polynomial and len(name) > 256
                            for name, fact in dict.items(declared))):
                 raise ValueError("matrix definiteness requires bounded canonical symbol declarations")
-            typed_symbol(value)
+            checked(typed_symbol, value)
             facts = tuple(dict.items(declared))
         records.append((value, slots, stored, declared, facts))
         # A scalar can carry more than one retained argument slot. Inspect
@@ -201,19 +217,20 @@ def _closed(entries, *, gaussian=False, polynomial=False):
                 raise ValueError("symbolic definiteness source exceeds its expression envelope")
             children = tuple(child for candidate in retained for child in candidate)
         else:
-            children = _least_squares_stored_children(value)
+            children = checked(_least_squares_stored_children, value)
             if children is None:
-                children = _children(value)
+                children = checked(_children, value)
         if children is not None:
             if type(children) is not tuple or count + len(pending) + len(children) > 4096:
                 raise ValueError("symbolic definiteness source exceeds its expression envelope")
             pending.extend((child, depth + 1) for child in children)
     # Admit the entire retained graph before an assumption property can inspect
     # any child. Owner checks alone do not bind mutable scalar payloads.
-    if (not gaussian or polynomial) and any(
-            value.is_commutative is not True or value.is_finite is False
-            for value, *_ in records):
-        return None
+    if not gaussian or polynomial:
+        for value, *_ in records:
+            if (checked(getattr, value, "is_commutative") is not True
+                    or checked(getattr, value, "is_finite") is False):
+                return None
     return tuple(records)
 
 

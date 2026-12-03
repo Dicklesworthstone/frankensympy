@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "task": "Retain original polynomial linear-system inputs before reentrant work",
+  "date": "2026-12-03",
+  "base_commit": "94bca9cfd63d0f435cbe2450a8a88672858cb349",
+  "bead": "fra-campaign-jacobian-bundle-ukp",
+  "problem": "The affine and polynomial-linsolve boundaries checked the left input before fully retaining RHS scalar identities, allowing mutations to be detected late or reinterpreted as malformed new input.",
+  "implementation": {
+    "capture": "Retain both original matrix owners, scalar classes, original native handles and all retained argument tuples before the first reentrant charge.",
+    "symbols": "Snapshot exact Symbol declarations, original Dummy identity slots and existing typed registry owners hidden under canonical native expressions. Registry lookup never constructs missing owners.",
+    "guards": "Recheck the original pair after charges, grammar probes, typed bindings, source binding and result preparation.",
+    "errors": "If the original inputs remain unchanged, guarded validation rethrows its original exception. A changed source is rejected as mutation before another effect can reinterpret it.",
+    "scope": "Existing ordinary rational fast returns stay ahead of the new capture. Mathematical admission, original native algorithms and independent verification are not broadened."
+  },
+  "bounds": {
+    "native": "Existing borrowed probe:4096 nodes, depth64,4096-byte names and4096-bit literal payloads.",
+    "python": "4096 retained owners, depth64, exact bounded literal declarations, original descriptors and guarded OrderedDict lookup.",
+    "resources": "Measured initial capture work is charged to the same active request; no ledger or verifier pool is reset."
+  },
+  "regressions": {
+    "files": [
+      "python/tests/test_matrix_polynomial_affine.py",
+      "python/tests/test_linsolve_polynomial_affine.py"
+    ],
+    "new_functions": 3,
+    "new_parameterized_cases": 14,
+    "coverage": [
+      "first-charge Symbol declaration changes",
+      "native handle replacement",
+      "held argument replacement",
+      "Dummy identity changes",
+      "mutation during typed binding including exception path",
+      "preexisting malformed declarations keep their original input error"
+    ],
+    "existing_assertions": "All six existing failing mutation-boundary regressions and their assertions are preserved."
+  },
+  "validation": {
+    "review": "Independent source review and original native/coordinate-helper contract checks completed.",
+    "local": "not_run: execution host unavailable",
+    "remote": "pending_CI",
+    "focused_step": "Mixed matrix arithmetic and polynomial linear-system regressions",
+    "baseline_run": "https://github.com/Dicklesworthstone/frankensympy/actions/runs/46824384200",
+    "no_claim_profile_or_gate_promotion": true
+  }
+}

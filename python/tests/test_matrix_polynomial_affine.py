@@ -426,3 +426,41 @@ def test_repeated_affine_solves_share_one_cumulative_request():
         with pytest.raises(RuntimeError, match="cancelled|tainted"):
             source.gauss_jordan_solve(rhs)
         assert limited.consumed_nested_steps == spent
+
+
+@native_only
+@pytest.mark.parametrize("cls", (Matrix, SparseMatrix))
+@pytest.mark.parametrize("mutation", ("declarations", "native_handle", "held_children", "dummy_identity"))
+def test_first_charge_retains_the_complete_original_rhs_scalar_forest(cls, mutation, monkeypatch):
+    from sympy.core import _charge_nested_if_active
+    from sympy.matrices import _pseudoinverse, _row_reduction
+
+    owner = (Dummy("poly_affine_scalar_ingress") if mutation == "dummy_identity"
+             else Symbol("poly_affine_scalar_ingress_" + mutation))
+    square = owner*owner
+    expression = Add(square, Integer(1), evaluate=False)
+    source, rhs = cls([[I, 1]]), cls([expression])
+    replacement = Symbol("poly_affine_scalar_replacement")
+    replacement_children = (square, Integer(2))
+    calls = [0]
+
+    def mutate_on_first_charge(*args, **kwargs):
+        calls[0] += 1
+        result = _charge_nested_if_active(*args, **kwargs)
+        if calls[0] == 1:
+            if mutation == "declarations":
+                monkeypatch.setitem(owner._assumptions, "negative", True)
+            elif mutation == "native_handle":
+                monkeypatch.setattr(owner, "_value", replacement._value)
+            elif mutation == "held_children":
+                monkeypatch.setattr(expression, "_args", replacement_children)
+            else:
+                monkeypatch.setattr(owner, "_dummy_number", owner._dummy_number + 1)
+        return result
+
+    for module in (_pseudoinverse, _row_reduction):
+        monkeypatch.setattr(module, "_charge_nested_if_active", mutate_on_first_charge)
+    with pytest.raises(RuntimeError, match="mutated"):
+        source.gauss_jordan_solve(rhs)
+    assert calls[0] == 1
+

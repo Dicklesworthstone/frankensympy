@@ -142,6 +142,8 @@ def checked_linsolve(system, supplied):
     if len(variables) != columns:
         raise ValueError("Number of symbols does not match the linear-system columns")
     _interfaces()
+    left_scalars, left_work = _exact._capture_scalar_ingress(left_ingress, _CONTEXT)
+    right_scalars, right_work = _exact._capture_scalar_ingress(right_ingress, _CONTEXT)
     # A bounded slice also limits copying if another owner changes a list
     # between the count check and this snapshot.
     coordinate_values = tuple(variables[:columns])
@@ -159,13 +161,13 @@ def checked_linsolve(system, supplied):
                 or type(variables) is not variables_type or len(variables) != len(coordinate_values)
                 or any(current is not original for current, original in zip(variables, coordinate_values))):
             raise RuntimeError("linear-system input containers mutated during the solve")
-        _exact._check_ingress(left_ingress)
-        _exact._check_ingress(right_ingress)
+        left_scalars()
+        right_scalars()
         _check_records(records)
 
     # All original matrices, coordinate owners and mutable containers have
     # snapshots before this first hook. A consistent rebind cannot rebase them.
-    _charge_nested_if_active(1 + sum(
+    _charge_nested_if_active(1 + left_work + right_work + sum(
         4*len(record[4][0]) + 1 + sum(4*len(name) + 1 for name, _ in record[3])
         for record in records))
     ingress_unchanged()
@@ -194,18 +196,19 @@ def checked_linsolve(system, supplied):
     # Admitted coordinates are formal commuting finite scalars. Assumption
     # identities are retained, without solving extra inequalities on them.
     coordinate_forest = _exact._source._closed(
-        coordinate_values, gaussian=True, polynomial=True)
+        coordinate_values, gaussian=True, polynomial=True, source_guard=ingress_unchanged)
     ingress_unchanged()
     if coordinate_forest is None:
         raise NotImplementedError("checked linsolve requires commuting, non-infinite coordinates")
     left, _, left_unchanged = _exact._capture(
         matrix, session, _OPERATION, _CONTEXT, allow_sparse=True,
-        force_gaussian=True, ingress=left_ingress)
+        force_gaussian=True, ingress=left_ingress, source_guard=ingress_unchanged)
     ingress_unchanged()
     left_unchanged()
     right, _, right_unchanged, rhs_records = _exact._capture_with_symbols(
         rhs, session, _OPERATION, _CONTEXT, allow_sparse=True,
-        force_gaussian=True, polynomial_rhs=polynomial, ingress=right_ingress)
+        force_gaussian=True, polynomial_rhs=polynomial, ingress=right_ingress,
+        source_guard=ingress_unchanged)
 
     def unchanged():
         ingress_unchanged()

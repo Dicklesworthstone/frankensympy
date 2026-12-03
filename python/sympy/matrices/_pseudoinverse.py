@@ -8,6 +8,8 @@ and columns. Sparse complex sources enter a bounded dense native view only
 after admission. Ordinary literal-rational calls retain their existing bounds.
 """
 
+from collections import OrderedDict
+
 from ..core import _active_callback_session, _charge_nested_if_active, _wrap
 from . import _definiteness as _source
 
@@ -28,6 +30,11 @@ _SPARSE_NAMES = ("shape", "is_exact_rational", "validate_gaussian_pseudoinverse_
                  "to_dense", "has_gaussian_rational_syntax",
                  "has_polynomial_rhs_syntax", "validate_polynomial_rhs_source")
 _SPARSE_METHODS = tuple(_source._DICT.__get__(_SPARSE_NATIVE)[name] for name in _SPARSE_NAMES)
+_INGRESS_FREE_BINDINGS = _source._DICT.__get__(_source._NATIVE_EXPR)["free_symbol_bindings"]
+_INGRESS_BINDING_TYPE = _source._native.SymbolBinding
+_INGRESS_BINDING_NAMES = ("name", "plain", "identity_hex")
+_INGRESS_BINDING_FIELDS = tuple(_source._DICT.__get__(_INGRESS_BINDING_TYPE)[name]
+                                for name in _INGRESS_BINDING_NAMES)
 
 
 def _interfaces(operation, context, base):
@@ -122,6 +129,165 @@ def _check_ingress(snapshot):
     if snapshot is not None:
         _source._unchanged(*snapshot)
 
+def _capture_scalar_ingress(snapshot, context):
+    """Retain bounded original scalar owners before any reentrant charge.
+
+    Read stored children directly and native-only regions through their typed
+    bindings. Registry lookup never constructs or rebinds a missing owner.
+    This storage snapshot does not grant mathematical source admission.
+    """
+    if snapshot is None:
+        return (lambda: None), 0
+    from .. import core
+    from ..solvers import _sparse_linear as symbols
+
+    matrix, base, state, retained = snapshot
+    matrix_class = type(matrix)
+    _interfaces(13, context, base)
+    symbols._interfaces()
+    registry = core._surface_symbols
+    if type(registry) is not OrderedDict:
+        raise ValueError("%s requires the original typed symbol registry" % context)
+
+    def binding_interfaces():
+        if (_source._DICT.__get__(_source._NATIVE_EXPR).get("free_symbol_bindings")
+                is not _INGRESS_FREE_BINDINGS
+                or _source._native.SymbolBinding is not _INGRESS_BINDING_TYPE
+                or any(_source._DICT.__get__(_INGRESS_BINDING_TYPE).get(name) is not slot
+                       for name, slot in zip(_INGRESS_BINDING_NAMES, _INGRESS_BINDING_FIELDS))):
+            raise NotImplementedError("%s requires original typed binding interfaces" % context)
+
+    binding_interfaces()
+    native = state[0]
+    dense = base is _source.Matrix
+    # Syntax probes borrow the original native graph. No callback session is
+    # entered until both source forests and their declared owners are retained.
+    scan_native = native is not None and (
+        _METHODS[21] if dense else _SPARSE_METHODS[5])(native, session=None)
+    if retained is not None and len(retained) > 4096:
+        raise ValueError("%s scalar ingress exceeds its expression envelope" % context)
+    entries = (() if retained is None else
+               retained if dense else dict.values(retained))
+    pending = [(entry, 0) for entry in entries]
+    records = []
+    registry_records = {}
+    seen = set()
+    work = 1
+    expanded = 0
+
+    def retain_native_owners(value, depth):
+        nonlocal work, expanded
+        # Bound names and the borrowed graph before copying typed bindings.
+        size = _source._POLYNOMIAL_NATIVE[1](value)
+        expanded += size
+        if expanded > 4096 * 65:
+            raise ValueError("%s scalar ingress exceeds its expression envelope" % context)
+        work += size + 1
+        bindings = _INGRESS_FREE_BINDINGS.__get__(value, _source._NATIVE_EXPR)
+        if len(bindings) > 4096:
+            raise ValueError("%s scalar ingress exceeds its expression envelope" % context)
+        for binding in bindings:
+            if type(binding) is not _INGRESS_BINDING_TYPE:
+                raise RuntimeError("%s returned an invalid typed symbol binding" % context)
+            name = _INGRESS_BINDING_FIELDS[0].__get__(binding, _INGRESS_BINDING_TYPE)
+            plain = _INGRESS_BINDING_FIELDS[1].__get__(binding, _INGRESS_BINDING_TYPE)
+            identity = (None if plain else
+                        _INGRESS_BINDING_FIELDS[2].__get__(binding, _INGRESS_BINDING_TYPE))
+            key = name, identity
+            work += 4*len(name) + 1
+            owner = OrderedDict.get(registry, key)
+            if owner is not None:
+                original = registry_records.setdefault(key, owner)
+                if original is not owner:
+                    raise RuntimeError("%s typed symbol registry mutated during capture" % context)
+                if id(owner) not in seen:
+                    if len(seen) + len(pending) >= 4096:
+                        raise ValueError("%s scalar ingress exceeds its expression envelope" % context)
+                    pending.append((owner, depth))
+
+    if retained is None and scan_native:
+        # This native-only source has no Python scalar roots. Bound its cells
+        # before the existing original descriptor copies their native handles.
+        (_METHODS[22] if dense else _SPARSE_METHODS[6])(native, session=None)
+        native_entries = _source._NATIVE_CELLS[base][1](native)
+        for value in (native_entries if dense else dict.values(native_entries)):
+            retain_native_owners(value, 0)
+    while pending:
+        value, depth = pending.pop()
+        work += 1
+        if depth > 64:
+            raise ValueError("%s scalar ingress exceeds its expression envelope" % context)
+        if id(value) in seen:
+            continue
+        seen.add(id(value))
+        if len(seen) > 4096:
+            raise ValueError("%s scalar ingress exceeds its expression envelope" % context)
+        cls = type(value)
+        if not any(cls is owner for owner in (*_source._SYMBOLIC, _source._IMAGINARY_TYPE)):
+            records.append((value, cls, (), (), None, ()))
+            continue
+        argument_slot = _source._ARGUMENT_SLOTS.get(cls)
+        slots = _source._SCALAR_SLOTS + (() if argument_slot is None else (argument_slot,))
+        stored = tuple(_source._slot(slot, value) for slot in slots)
+        declared, facts = None, ()
+        if cls is _source.Symbol or cls is _source.Dummy:
+            declared = _source._DECLARATIONS.__get__(value, _source.Symbol)
+            if (type(declared) is not dict or len(declared) > 64
+                    or any(type(name) is not str or len(name) > 256 or type(fact) is not bool
+                           for name, fact in dict.items(declared))):
+                raise ValueError("%s requires bounded original symbol declarations" % context)
+            facts = tuple(dict.items(declared))
+            work += sum(4*len(name) + 1 for name, _ in facts)
+        children = []
+        for candidate in stored[1:]:
+            if candidate is None:
+                continue
+            if type(candidate) is not tuple:
+                raise ValueError("%s requires exact retained argument tuples" % context)
+            if not any(candidate is earlier for earlier in children):
+                children.append(candidate)
+        count = sum(map(len, children))
+        if count > 4096 - len(seen) - len(pending):
+            raise ValueError("%s scalar ingress exceeds its expression envelope" % context)
+        pending.extend((child, depth + 1) for group in children for child in group)
+        if not children and scan_native and type(stored[0]) is _source._NATIVE_EXPR:
+            retain_native_owners(stored[0], depth)
+        if cls is _source.Dummy:
+            slots += symbols._DUMMY_SLOTS
+            stored += tuple(_source._slot(slot, value) for slot in symbols._DUMMY_SLOTS)
+        work += len(slots)
+        records.append((value, cls, slots, stored, declared, facts))
+    records = tuple(records)
+    registry_records = tuple(registry_records.items())
+
+    def unchanged():
+        if type(matrix) is not matrix_class:
+            raise RuntimeError("%s matrix class mutated during the solve" % context)
+        _check_ingress(snapshot)
+        binding_interfaces()
+        symbols._interfaces()
+        if (core._surface_symbols is not registry
+                or any(OrderedDict.get(registry, key) is not owner for key, owner in registry_records)):
+            raise RuntimeError("%s typed symbol registry mutated during the solve" % context)
+        for value, cls, slots, stored, declared, facts in records:
+            if type(value) is not cls:
+                raise RuntimeError("%s scalar class mutated during the solve" % context)
+            if any(_source._slot(slot, value) is not previous
+                   for slot, previous in zip(slots, stored)):
+                raise RuntimeError("%s scalar storage mutated during the solve" % context)
+            if declared is not None:
+                current = _source._DECLARATIONS.__get__(value, _source.Symbol)
+                if (current is not declared or type(current) is not dict
+                        or len(current) != len(facts)
+                        or any(type(name) is not str or type(fact) is not bool
+                               for name, fact in dict.items(current))
+                        or any(dict.get(current, name) is not fact for name, fact in facts)):
+                    raise RuntimeError("%s symbol assumptions mutated during the solve" % context)
+
+    unchanged()
+    return unchanged, work
+
+
 
 def _polynomial_rhs(matrix, session, *, ingress=None):
     """Select the polynomial grammar before solving, without copying cells.
@@ -153,16 +319,17 @@ def _polynomial_rhs(matrix, session, *, ingress=None):
 
 
 def _capture(matrix, session, operation, context, *, allow_sparse=False,
-             force_gaussian=False, polynomial_rhs=False, ingress=None):
+             force_gaussian=False, polynomial_rhs=False, ingress=None, source_guard=None):
     """Bind one original source and retain its publication-time check."""
     native, shape, unchanged, _ = _capture_with_symbols(
         matrix, session, operation, context, allow_sparse=allow_sparse,
-        force_gaussian=force_gaussian, polynomial_rhs=polynomial_rhs, ingress=ingress)
+        force_gaussian=force_gaussian, polynomial_rhs=polynomial_rhs, ingress=ingress,
+        source_guard=source_guard)
     return native, shape, unchanged
 
 
 def _capture_with_symbols(matrix, session, operation, context, *, allow_sparse=False,
-                          force_gaussian=False, polynomial_rhs=False, ingress=None):
+                          force_gaussian=False, polynomial_rhs=False, ingress=None, source_guard=None):
     """Also expose the retained typed symbol records for a closed result lift.
 
     Records come from the same original forest and owner checks as the matrix
@@ -172,8 +339,14 @@ def _capture_with_symbols(matrix, session, operation, context, *, allow_sparse=F
     ingress = _ingress_snapshot(matrix, context) if ingress is None else ingress
     if ingress is not None and ingress[0] is not matrix:
         raise RuntimeError("%s received a different ingress owner" % context)
+
+    def check_source():
+        _check_ingress(ingress)
+        if source_guard is not None:
+            source_guard()
+
     _charge_nested_if_active()
-    _check_ingress(ingress)
+    check_source()
     dense = any(type(matrix) is cls for cls in _CLASSES)
     sparse = allow_sparse and any(type(matrix) is cls for cls in _SPARSE_CLASSES)
     if not dense and not sparse:
@@ -213,7 +386,7 @@ def _capture_with_symbols(matrix, session, operation, context, *, allow_sparse=F
                  if polynomial_rhs else methods[2])
     if preflighted:
         preflight(native, session=session)
-        _check_ingress(ingress)
+        check_source()
     cells = surface if dense or surface is None else dict.values(surface)
     literal = methods[1].__get__(native, native_type) and (
         surface is None or all(any(type(entry) is atom for atom in _source._ATOMS)
@@ -225,8 +398,9 @@ def _capture_with_symbols(matrix, session, operation, context, *, allow_sparse=F
     retained = ingress[3]
     if literal:
         _charge_nested_if_active(rows*columns + 1)
-        _check_ingress(ingress)
+        check_source()
         captured = _source._rational_source_snapshot(matrix, dense=dense, context=context)
+        check_source()
         if captured is None:
             raise RuntimeError("%s lost its original rational source" % context)
         native, rational_snapshot = captured
@@ -236,7 +410,7 @@ def _capture_with_symbols(matrix, session, operation, context, *, allow_sparse=F
         # Bound the complete original native graph before copying its cells.
         if not preflighted:
             preflight(native, session=session)
-            _check_ingress(ingress)
+            check_source()
         if polynomial_rhs:
             from ..solvers import _sparse_linear as symbols
 
@@ -249,13 +423,13 @@ def _capture_with_symbols(matrix, session, operation, context, *, allow_sparse=F
                 # Symbol/Dummy owners and declarations. Admission above bounds
                 # this copy before any expression children can be lifted.
                 _charge_nested_if_active(rows*columns + 1)
-                _check_ingress(ingress)
+                check_source()
                 entries = _source._NATIVE_CELLS[base][1](native)
                 retained = (tuple(_wrap(entry) for entry in entries) if dense else
                             {key: _wrap(entry) for key, entry in entries.items()})
             scalars = _source._closed(
                 retained if dense else dict.values(retained), gaussian=True,
-                polynomial=polynomial_rhs)
+                polynomial=polynomial_rhs, source_guard=check_source)
             if scalars is None:
                 raise NotImplementedError(
                     "%s requires closed exact commuting polynomial cells" % context
@@ -276,12 +450,15 @@ def _capture_with_symbols(matrix, session, operation, context, *, allow_sparse=F
                                 or int.bit_length(number) > 4096):
                             raise ValueError("polynomial RHS Dummy identity exceeds its bounds")
                     records.extend(symbols._coordinates((scalar,), 1))
+                    check_source()
                 symbol_records = tuple(records)
                 _source._bind_gaussian(native, base, retained, scalars, polynomial=True)
             else:
                 _source._bind_gaussian(native, base, retained, scalars)
+            check_source()
 
     def unchanged():
+        check_source()
         _interfaces(operation, context, base)
         if _active_callback_session() is not session:
             raise RuntimeError("%s request changed during evaluation" % context)
@@ -295,12 +472,14 @@ def _capture_with_symbols(matrix, session, operation, context, *, allow_sparse=F
     if sparse:
         unchanged()
         _charge_nested_if_active(rows*columns + 1)
+        check_source()
         converted = _SPARSE_METHODS[3](native)
         unchanged()
         if (type(converted) is not _NATIVE
                 or _METHODS[0].__get__(converted, _NATIVE) != shape):
             raise RuntimeError("%s returned an invalid dense RHS snapshot" % context)
         return converted, shape, unchanged, symbol_records
+    unchanged()
     return native, shape, unchanged, symbol_records
 
 

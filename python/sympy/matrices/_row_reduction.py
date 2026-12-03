@@ -118,25 +118,36 @@ def affine_if_needed(matrix, rhs, freevar):
     if (session is None and not _exact._needs_gaussian(matrix)
             and not _exact._needs_gaussian(rhs)):
         return None
+    left_scalars, left_work = _exact._capture_scalar_ingress(left_ingress, context)
+    right_scalars, right_work = _exact._capture_scalar_ingress(right_ingress, context)
+
+    def ingress_unchanged():
+        if _active_callback_session() is not session:
+            raise RuntimeError("exact affine solve request changed during evaluation")
+        left_scalars()
+        right_scalars()
+
+    # Both retained scalar forests precede the first reentrant request hook.
+    _charge_nested_if_active(left_work + right_work + 1)
+    ingress_unchanged()
     polynomial = _exact._polynomial_rhs(rhs, session, ingress=right_ingress)
-    _exact._check_ingress(left_ingress)
-    _exact._check_ingress(right_ingress)
+    ingress_unchanged()
     if not polynomial and not _selected(matrix) and not _selected(rhs):
-        _exact._check_ingress(left_ingress)
-        _exact._check_ingress(right_ingress)
+        ingress_unchanged()
         return None
     left, (rows, columns), left_unchanged = _exact._capture(
         matrix, session, 13, context, allow_sparse=True, force_gaussian=True,
-        ingress=left_ingress)
+        ingress=left_ingress, source_guard=ingress_unchanged)
     right, (rhs_rows, rhs_columns), right_unchanged = _exact._capture(
         rhs, session, 13, context, allow_sparse=True, force_gaussian=True,
-        polynomial_rhs=polynomial, ingress=right_ingress)
+        polynomial_rhs=polynomial, ingress=right_ingress, source_guard=ingress_unchanged)
     if rows != rhs_rows:
         raise ValueError("The matrices have incompatible number of rows")
     if rhs_columns == 0 and columns:
         raise ValueError("exact affine solve requires a nonempty right-hand side")
 
     def unchanged():
+        ingress_unchanged()
         left_unchanged()
         right_unchanged()
 
@@ -158,6 +169,7 @@ def affine_if_needed(matrix, rhs, freevar):
                 or _exact._METHODS[0].__get__(native, _exact._NATIVE) != shape):
             raise RuntimeError("exact affine solve returned invalid native output")
     _charge_nested_if_active(parameter_shape[0]*rhs_columns + 1)
+    unchanged()
     bindings = _sparse._affine_parameter_symbols(
         _exact._METHODS[6](parameters), allow_fresh=polynomial)
     solution = _publish(solution, solution_shape, type(matrix), unchanged, "exact affine solve")
