@@ -1,6 +1,9 @@
 //! Bounded optimization continuations retain their original statement and work.
 
 use fsym_budget::{Budget, BudgetLimits, BudgetMeter, Dimension, MeterError, Unbounded};
+use fsym_calculus::box_optimization::checkpoint_transport::{
+    export_box_optimization_checkpoint, restore_box_optimization_checkpoint,
+};
 use fsym_calculus::box_optimization::{
     BoxOptimizationOptions, BoxOptimizationSearch, BoxOptimizationSearchStatus,
     MAX_BOX_OPTIMIZATION_ADVANCE_SPLITS, propose_box_optimization,
@@ -313,24 +316,33 @@ impl BudgetMeter for CancelAt<'_> {
 }
 
 #[test]
-fn cancellation_during_split_never_exposes_half_published_bounds_or_restarts_work() {
+fn cancellation_at_every_split_safe_point_retains_a_complete_checkpoint() {
     let mut probe_budget = budget();
     let mut probe = fixture(&mut probe_budget);
-    let mut probe_meter = CancelAt {
-        budget: &mut probe_budget,
-        checkpoints: 0,
-        at: None,
-        stopped: false,
+    let initial = probe.checkpoint(&mut probe_budget).unwrap();
+    let initial_point = probe.incumbent_point().map(<[_]>::to_vec);
+    let initial_bound = probe.incumbent_bound().cloned();
+    let count = {
+        let mut probe_meter = CancelAt {
+            budget: &mut probe_budget,
+            checkpoints: 0,
+            at: None,
+            stopped: false,
+        };
+        probe.advance(1, &mut probe_meter).unwrap();
+        probe_meter.checkpoints
     };
-    probe.advance(1, &mut probe_meter).unwrap();
-    let count = probe_meter.checkpoints;
+    let completed = probe.checkpoint(&mut probe_budget).unwrap();
+    let completed_point = probe.incumbent_point().map(<[_]>::to_vec);
+    let completed_bound = probe.incumbent_bound().cloned();
     assert!(count > 3);
-    let mut points = vec![1, 2, count / 4, count / 2, count - 1, count];
-    points.sort_unstable();
-    points.dedup();
-    for at in points {
+    assert_eq!(probe.progress().split_count, 1);
+
+    let mut retained_split = false;
+    for at in 1..=count {
         let mut meter = budget();
         let mut search = fixture(&mut meter);
+        search.checkpoint(&mut meter).unwrap();
         let before = search.counters();
         let mut cancelled = CancelAt {
             budget: &mut meter,
@@ -343,13 +355,179 @@ fn cancellation_during_split_never_exposes_half_published_bounds_or_restarts_wor
             error,
             BoxOptimizationError::Verification(RootBoxError::Meter(MeterError::Cancelled))
         );
-        assert_failed(&search, &error);
-        assert!(search.counters().steps >= before.steps);
-        assert!(search.counters().evaluations >= before.evaluations);
-        // Even the same already-cancelled meter must not be touched on retry.
-        assert_eq!(search.advance(1, &mut cancelled).unwrap_err(), error);
         assert_eq!(cancelled.checkpoints, at);
+        assert!(search.failure().is_none(), "safe point {at}");
+        assert_eq!(
+            search.progress().status,
+            BoxOptimizationSearchStatus::Searching
+        );
+        assert!(search.completed_witness().is_none());
+        assert!(search.counters().steps >= before.steps);
+        assert!(search.counters().allocation_bytes >= before.allocation_bytes);
+        assert!(search.counters().evaluations >= before.evaluations);
+
+        let committed = search.progress().split_count == 1;
+        retained_split |= committed;
+        assert!(search.progress().split_count <= 1);
+        let expected = if committed { &completed } else { &initial };
+        let expected_point = if committed {
+            &completed_point
+        } else {
+            &initial_point
+        };
+        let expected_bound = if committed {
+            &completed_bound
+        } else {
+            &initial_bound
+        };
+        assert_eq!(
+            search.incumbent_point(),
+            expected_point.as_deref(),
+            "safe point {at}"
+        );
+        assert_eq!(
+            search.incumbent_bound(),
+            expected_bound.as_ref(),
+            "safe point {at}"
+        );
+
+        // Every safe point must leave exactly the old complete cover or the
+        // newly completed cover, never a half-updated heap/tree/incumbent.
+        let retained_balances = balances(&meter);
+        let snapshot = search.checkpoint(&mut meter).unwrap();
+        assert_eq!(snapshot.partition, expected.partition, "safe point {at}");
+        assert_eq!(snapshot.split_order, expected.split_order, "safe point {at}");
+        assert_eq!(
+            snapshot.incumbent_point,
+            expected.incumbent_point,
+            "safe point {at}"
+        );
+        assert_eq!(snapshot.counters, search.counters());
+        for (after, before) in balances(&meter).iter().zip(retained_balances) {
+            assert!(*after <= before);
+        }
         assert_eq!(meter.verifier_remaining(), VERIFIER_ALLOWANCE);
+    }
+    assert!(
+        retained_split,
+        "late cancellation must retain the committed split"
+    );
+}
+
+#[test]
+fn cancelled_batches_resume_and_replay_to_the_same_independently_verified_optimum() {
+    let x = Symbol::new("x");
+    let source = double_well(&x);
+    let domain = [interval(-2, 2)];
+    let tolerance = q(1, 1000);
+    let context = [53; 32];
+    let mut baseline = fixture(&mut Unbounded);
+    finish(
+        &mut baseline,
+        MAX_BOX_OPTIMIZATION_ADVANCE_SPLITS,
+        &mut Unbounded,
+    );
+    let expected = baseline.completed_witness().unwrap();
+
+    // A nontrivial heap and the final convergence phase are both exercised.
+    // Exhaustive individual safe points are covered by the small split test
+    // above; full mathematical replay is bounded to these representative cuts.
+    for (prefix, quantum) in [(3, 2), (3, MAX_BOX_OPTIMIZATION_ADVANCE_SPLITS)] {
+        let mut probe_budget = budget();
+        let mut probe = fixture(&mut probe_budget);
+        probe.advance(prefix, &mut probe_budget).unwrap();
+        let count = {
+            let mut probe_meter = CancelAt {
+                budget: &mut probe_budget,
+                checkpoints: 0,
+                at: None,
+                stopped: false,
+            };
+            probe.advance(quantum, &mut probe_meter).unwrap();
+            probe_meter.checkpoints
+        };
+        let mut points = vec![1, count / 2, count - 1, count];
+        points.sort_unstable();
+        points.dedup();
+        for at in points {
+            let mut meter = budget();
+            let lease = meter.verifier_lease().unwrap();
+            let mut search = fixture(&mut meter);
+            search.advance(prefix, &mut meter).unwrap();
+            let prior_splits = search.progress().split_count;
+            let prior_counters = search.counters();
+            let mut cancelled = CancelAt {
+                budget: &mut meter,
+                checkpoints: 0,
+                at: Some(at),
+                stopped: false,
+            };
+            assert_eq!(
+                search.advance(quantum, &mut cancelled).unwrap_err(),
+                BoxOptimizationError::Verification(RootBoxError::Meter(MeterError::Cancelled))
+            );
+            assert_eq!(cancelled.checkpoints, at);
+            assert!(search.failure().is_none());
+            assert!(search.progress().split_count >= prior_splits);
+            assert!(search.counters().steps >= prior_counters.steps);
+            let spent = search.counters();
+            let bytes =
+                export_box_optimization_checkpoint(&mut search, context, &mut meter).unwrap();
+            assert!(search.counters().steps > spent.steps);
+            assert_eq!(meter.verifier_remaining(), VERIFIER_ALLOWANCE);
+
+            let mut receiver = budget();
+            let receiver_lease = receiver.verifier_lease().unwrap();
+            let mut restored = restore_box_optimization_checkpoint(
+                &bytes,
+                &source,
+                std::slice::from_ref(&x),
+                &domain,
+                BoxExtremumKind::Minimum,
+                &tolerance,
+                options(),
+                context,
+                &mut receiver,
+            )
+            .unwrap();
+            assert!(restored.counters().steps > spent.steps);
+            assert_eq!(receiver.verifier_remaining(), VERIFIER_ALLOWANCE);
+            // A committed final split may only need its pending convergence
+            // check; that resume legitimately performs zero extra bisections.
+            search
+                .advance(MAX_BOX_OPTIMIZATION_ADVANCE_SPLITS, &mut meter)
+                .unwrap();
+            restored
+                .advance(MAX_BOX_OPTIMIZATION_ADVANCE_SPLITS, &mut receiver)
+                .unwrap();
+            assert_eq!(search.completed_witness(), Some(expected));
+            assert_eq!(restored.completed_witness(), Some(expected));
+            let receipt = verify_box_optimization(
+                &source,
+                std::slice::from_ref(&x),
+                &domain,
+                BoxExtremumKind::Minimum,
+                &tolerance,
+                search.completed_witness().unwrap(),
+                &mut meter.verifier_meter(&lease).unwrap(),
+            )
+            .unwrap();
+            let replayed = verify_box_optimization(
+                &source,
+                std::slice::from_ref(&x),
+                &domain,
+                BoxExtremumKind::Minimum,
+                &tolerance,
+                restored.completed_witness().unwrap(),
+                &mut receiver.verifier_meter(&receiver_lease).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(receipt, replayed);
+            assert!(receipt.value().contains(&q(0, 1)));
+            assert!(receipt.gap() <= &tolerance);
+            assert!(meter.verifier_remaining() < VERIFIER_ALLOWANCE);
+            assert!(receiver.verifier_remaining() < VERIFIER_ALLOWANCE);
+        }
     }
 }
 

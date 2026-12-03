@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "task": "Resumable box optimization after cooperative host cancellation",
+  "date": "2026-12-03",
+  "base_commit": "94bca9cfd63d0f435cbe2450a8a88672858cb349",
+  "bead": "fra-campaign-jacobian-bundle-ukp",
+  "implementation": {
+    "split": "Evaluate both children, a copied incumbent and a private priority heap before an allocation-free commit.",
+    "settlement": "Stage gap/witness and retain a pending convergence check after committed splits, preserving deterministic successful batch schedules.",
+    "cancellation": "Only typed MeterError::Cancelled clears the transition poison; a fresh native request can inspect, checkpoint, restore or resume the last complete cover.",
+    "terminal_failures": "Budget exhaustion, intrinsic limits and mathematical failures remain terminal and preserve their original cause.",
+    "resources": "All attempted work, including discarded preparation, remains charged. Ordinary resources never borrow from or reset the verifier pool.",
+    "python_limit": "The Python handle still owns a permanently cancelable budget. Its canceled ledger cannot be replaced; save a checkpoint before canceling that handle.",
+    "evidence": "Search/checkpoint state remains an untrusted candidate. Finish still independently verifies the original source, full partition and feasible point."
+  },
+  "regressions": {
+    "authored": [
+      "cancellation at every safe point of one split retains either the old or new complete partition",
+      "representative early/late and final settlement cancellation resumes locally and after portable checkpoint restore",
+      "continued and restored candidates independently verify to the uninterrupted result",
+      "host-request cancellation across native Session requests preserves ordinary and verifier balances",
+      "non-cancellation exhaustion still refuses all future advances and exports"
+    ],
+    "retained": [
+      "successful batch-quantum candidate and intrinsic-counter equality",
+      "source/domain/typed-coordinate binding",
+      "intrinsic and caller budget limits",
+      "checkpoint transport bounds"
+    ]
+  },
+  "review": {
+    "status": "independent_source_review",
+    "heap_copy_bound": "At the 1024-leaf cap, cumulative staged heap index storage is at most 4,198,392 charged bytes on a 64-bit host and 524,799 copy steps; peak temporary heap is 8192 bytes.",
+    "source_review_only": true
+  },
+  "validation": {
+    "local": "not_run",
+    "reason": "Execution host became unavailable during pinned-toolchain and donor setup before implementation.",
+    "formatting": "New test formatting inspected manually; rustfmt not executed.",
+    "focused_CI": "G3: Resumable optimization and source-bound checkpoint regressions",
+    "status": "pending_CI",
+    "commands": [
+      "cargo test --locked -p fsym-calculus --test box_optimization_search --test box_optimization_checkpoint --test box_optimization_checkpoint_transport -j1",
+      "cargo test --locked -p frankensympy --test optimization_search_session -j1"
+    ],
+    "no_claim_profile_or_gate_promotion": true
+  }
+}

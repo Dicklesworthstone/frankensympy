@@ -252,10 +252,14 @@ fn restore_frontier(
             "checkpoint missing topology node",
         ))?);
     }
+    let leaves = LeafView {
+        nodes: &nodes,
+        children: &[],
+    };
     for index in 0..nodes.len() {
         workspace.account(1, 0, 0)?;
         if matches!(nodes[index], Node::Leaf(_)) {
-            heap_push(workspace, &nodes, &mut heap, index, kind)?;
+            heap_push(workspace, &leaves, &mut heap, index, kind)?;
         }
     }
     Ok(SearchFrontier {
@@ -265,14 +269,16 @@ fn restore_frontier(
         leaf_count,
         gap: None,
         witness: None,
+        needs_settle: true,
     })
 }
 
 impl BoxOptimizationSearch {
-    /// Snapshot a live candidate at a completed transition. Consumed work
-    /// includes this copy. A failed search can never export its possibly
-    /// incomplete private transition; failed snapshot copying leaves a live
-    /// frontier unchanged while retaining every successful resource charge.
+    /// Snapshot the last complete cover, including after request cancellation.
+    /// Consumed work includes discarded split preparation and this copy. A
+    /// terminally failed search cannot export a continuation; failed copying
+    /// leaves a live frontier unchanged while retaining every successful charge.
+    /// Pending convergence checks are reconstructed from the cover on restore.
     pub fn checkpoint(
         &mut self,
         meter: &mut impl BudgetMeter,

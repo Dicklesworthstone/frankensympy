@@ -5,7 +5,7 @@ use frankensympy::{
     CertificationRequest, CertificationResponse, ExactInterval, ObjectiveId, Session,
 };
 use fsym_assumptions::ImmutableAssumptionsSnapshot;
-use fsym_budget::Dimension;
+use fsym_budget::{Dimension, MeterError};
 use fsym_calculus::box_optimization::{
     BoxOptimizationProgress, BoxOptimizationSearchStatus, MAX_BOX_OPTIMIZATION_ADVANCE_SPLITS,
 };
@@ -668,4 +668,126 @@ fn live_cli_yields_search_progress_then_independently_finishes_and_replays() {
     assert_eq!(sender.send(inspect("live"))["code"], "unknown_object");
     sender.finish();
     receiver.finish();
+}
+
+#[test]
+fn host_cancelled_optimization_resumes_from_retained_and_portable_candidate_state() {
+    let started = || {
+        let mut session = registered("(x^2-2)^2", limits());
+        session.certification_request(begin("recover")).unwrap();
+        session.certification_request(advance("recover", 1)).unwrap();
+        session
+    };
+    let mut reference = ready(limits());
+    reference
+        .certification_request(finish("ready", "baseline"))
+        .unwrap();
+    let expected = reference
+        .box_optimization(&optimization("baseline"))
+        .unwrap()
+        .clone();
+
+    let mut probe = started();
+    let mut checkpoints = 0;
+    probe
+        .certification_request_with_checkpoint(advance("recover", 2), || {
+            checkpoints += 1;
+            Ok(())
+        })
+        .unwrap();
+    assert!(checkpoints > 3);
+
+    for target in [1, checkpoints / 2, checkpoints - 1, checkpoints] {
+        let mut session = started();
+        let before = session.budget_snapshot();
+        let previous = progress(&session, "recover");
+        let mut calls = 0;
+        let error = session
+            .certification_request_with_checkpoint(advance("recover", 2), || {
+                calls += 1;
+                if calls == target {
+                    Err(MeterError::Cancelled)
+                } else {
+                    Ok(())
+                }
+            })
+            .unwrap_err();
+        assert_eq!(error.code(), "cancelled");
+        assert_eq!(calls, target, "the request-local cancellation stays latched");
+        let retained = progress(&session, "recover");
+        assert_eq!(
+            retained.status,
+            BoxOptimizationSearchStatus::Searching
+        );
+        assert!(retained.split_count >= previous.split_count);
+        let after = session.budget_snapshot();
+        assert_eq!(after.verifier_pool, before.verifier_pool);
+        for dimension in Dimension::ALL {
+            assert!(
+                after.dimensions[dimension.index()] <= before.dimensions[dimension.index()]
+            );
+        }
+        assert!(session.box_optimization(&optimization("accepted")).is_none());
+
+        let CertificationResponse::BoxOptimizationSearchExported {
+            artifact, evidence, ..
+        } = session
+            .certification_request_with_checkpoint(
+                CertificationRequest::ExportBoxOptimizationSearch {
+                    schema_version: 1,
+                    search: search("recover"),
+                },
+                || Ok(()),
+            )
+            .unwrap()
+        else {
+            panic!("expected a source-bound candidate checkpoint");
+        };
+        assert_eq!(evidence, "heuristic_candidate");
+        let mut receiver = registered("(x^2-2)^2", limits());
+        let receiver_verifier = receiver.budget_snapshot().verifier_pool;
+        receiver
+            .certification_request_with_checkpoint(
+                CertificationRequest::RestoreBoxOptimizationSearch {
+                    schema_version: 1,
+                    objective: objective(),
+                    search: search("restored"),
+                    domain: domain(),
+                    extremum: BoxExtremumKind::Minimum,
+                    absolute_tolerance: "1/1000".into(),
+                    precision_digits: 16,
+                    max_leaves: 256,
+                    artifact,
+                },
+                || Ok(()),
+            )
+            .unwrap();
+        assert_eq!(
+            progress(&receiver, "restored").split_count,
+            retained.split_count
+        );
+
+        run_to_ready(&mut session, "recover", 3);
+        run_to_ready(&mut receiver, "restored", 3);
+        assert_eq!(session.budget_snapshot().verifier_pool, after.verifier_pool);
+        assert_eq!(receiver.budget_snapshot().verifier_pool, receiver_verifier);
+        assert!(session.box_optimization(&optimization("accepted")).is_none());
+        assert!(receiver.box_optimization(&optimization("accepted")).is_none());
+        session
+            .certification_request_with_checkpoint(finish("recover", "accepted"), || Ok(()))
+            .unwrap();
+        receiver
+            .certification_request_with_checkpoint(finish("restored", "accepted"), || Ok(()))
+            .unwrap();
+        assert_eq!(
+            session.box_optimization(&optimization("accepted")),
+            Some(&expected)
+        );
+        assert_eq!(
+            receiver.box_optimization(&optimization("accepted")),
+            Some(&expected)
+        );
+        assert!(session.budget_snapshot().verifier_pool < after.verifier_pool);
+        assert!(receiver.budget_snapshot().verifier_pool < receiver_verifier);
+    }
 }

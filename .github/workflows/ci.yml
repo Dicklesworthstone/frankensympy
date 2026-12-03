@@ -152,6 +152,11 @@ jobs:
       - name: Build the full extension for public algebra and calculus regressions
         id: public_extension
         run: cargo build --locked -p fsym-python --features extension-module -j1
+      - name: Resumable optimization and source-bound checkpoint regressions
+        if: ${{ !cancelled() && steps.public_extension.outcome == 'success' }}
+        run: |
+          cargo test --locked -p fsym-calculus --test box_optimization_search --test box_optimization_checkpoint --test box_optimization_checkpoint_transport -j1
+          cargo test --locked -p frankensympy --test optimization_search_session -j1
       - name: Typed callback identities and supervised custom Jacobians
         if: ${{ !cancelled() && steps.public_extension.outcome == 'success' }}
         run: |

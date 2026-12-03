@@ -5,7 +5,7 @@
 //! the independent core checker must replay every leaf and the original
 //! objective at the point before an accepted receipt can be published.
 
-use fsym_budget::BudgetMeter;
+use fsym_budget::{BudgetMeter, MeterError};
 use fsym_core::{
     BallError, BigRational, BoxCellEnclosure, BoxExtremumKind, BoxOptimizationError,
     BoxOptimizationPrepared, BoxOptimizationWitness, BoxOptimizationWorkspace, BoxPartitionStep,
@@ -327,20 +327,41 @@ fn leaf(nodes: &[Node], index: usize) -> Result<&Cell> {
     }
 }
 
+/// Read retained leaves and prepared children without publishing the children
+/// in the live tree. Their indices are the positions of the eventual append.
+struct LeafView<'a> {
+    nodes: &'a [Node],
+    children: &'a [Cell],
+}
+
+impl LeafView<'_> {
+    fn get(&self, index: usize) -> Result<&Cell> {
+        if index < self.nodes.len() {
+            leaf(self.nodes, index)
+        } else {
+            self.children
+                .get(index - self.nodes.len())
+                .ok_or(BoxOptimizationError::InvalidPartition(
+                    "internal prepared child index",
+                ))
+        }
+    }
+}
+
 // A custom heap meters every rational comparison. std::BinaryHeap's Ord
 // implementation could not propagate cancellation or charge its arithmetic.
 // Unknown-domain leaves come first, and insertion indices break exact ties.
 fn higher_priority(
     workspace: &mut BoxOptimizationWorkspace<'_, impl BudgetMeter>,
-    nodes: &[Node],
+    leaves: &LeafView<'_>,
     first: usize,
     second: usize,
     kind: BoxExtremumKind,
 ) -> Result<bool> {
     workspace.account(1, 0, 0)?;
     let order = match (
-        &leaf(nodes, first)?.optimistic_bound,
-        &leaf(nodes, second)?.optimistic_bound,
+        &leaves.get(first)?.optimistic_bound,
+        &leaves.get(second)?.optimistic_bound,
     ) {
         (None, None) => Ordering::Equal,
         (None, Some(_)) => Ordering::Less,
@@ -358,7 +379,7 @@ fn higher_priority(
 
 fn heap_push(
     workspace: &mut BoxOptimizationWorkspace<'_, impl BudgetMeter>,
-    nodes: &[Node],
+    leaves: &LeafView<'_>,
     heap: &mut Vec<usize>,
     index: usize,
     kind: BoxExtremumKind,
@@ -369,7 +390,7 @@ fn heap_push(
     while child != 0 {
         workspace.account(4, 0, 0)?;
         let parent = (child - 1) / 2;
-        if !higher_priority(workspace, nodes, heap[child], heap[parent], kind)? {
+        if !higher_priority(workspace, leaves, heap[child], heap[parent], kind)? {
             break;
         }
         heap.swap(child, parent);
@@ -380,7 +401,7 @@ fn heap_push(
 
 fn heap_pop(
     workspace: &mut BoxOptimizationWorkspace<'_, impl BudgetMeter>,
-    nodes: &[Node],
+    leaves: &LeafView<'_>,
     heap: &mut Vec<usize>,
     kind: BoxExtremumKind,
 ) -> Result<()> {
@@ -391,11 +412,11 @@ fn heap_pop(
         workspace.account(4, 0, 0)?;
         let mut child = 2 * parent + 1;
         if child + 1 < heap.len()
-            && higher_priority(workspace, nodes, heap[child + 1], heap[child], kind)?
+            && higher_priority(workspace, leaves, heap[child + 1], heap[child], kind)?
         {
             child += 1;
         }
-        if !higher_priority(workspace, nodes, heap[child], heap[parent], kind)? {
+        if !higher_priority(workspace, leaves, heap[child], heap[parent], kind)? {
             break;
         }
         heap.swap(child, parent);
@@ -456,6 +477,9 @@ struct SearchFrontier {
     leaf_count: usize,
     gap: Option<BigRational>,
     witness: Option<BoxOptimizationWitness>,
+    // A committed split may survive cancellation before its convergence
+    // check completes. Successful batches do not repeat that check.
+    needs_settle: bool,
 }
 
 impl SearchFrontier {
@@ -493,6 +517,7 @@ impl SearchFrontier {
             leaf_count: 1,
             gap: None,
             witness: None,
+            needs_settle: true,
         })
     }
 
@@ -507,7 +532,6 @@ impl SearchFrontier {
         options: BoxOptimizationOptions,
     ) -> Result<()> {
         workspace.account(1, 0, 0)?;
-        self.gap = None;
         let selected = *self
             .heap
             .first()
@@ -515,6 +539,8 @@ impl SearchFrontier {
                 "internal empty proposal heap",
             ))?;
         let cell = leaf(&self.nodes, selected)?;
+        let mut settled_gap = None;
+        let mut witness = None;
         if let (Some(bound), Some(best)) = (&cell.optimistic_bound, &self.incumbent) {
             let gap = match kind {
                 BoxExtremumKind::Minimum => workspace.difference(&best.feasible_bound, bound)?,
@@ -524,28 +550,33 @@ impl SearchFrontier {
                 return Err(BoxOptimizationError::InconsistentEnclosure);
             }
             let complete = !workspace.compare(&gap, absolute_tolerance)?.is_gt();
-            self.gap = Some(gap);
+            settled_gap = Some(gap);
             if complete {
                 let partition = serialize_partition(workspace, &self.nodes)?;
                 let point = copy_point(workspace, &best.point)?;
-                workspace.account(1, 0, 0)?;
-                self.witness = Some(BoxOptimizationWitness {
+                witness = Some(BoxOptimizationWitness {
                     partition,
                     point,
                     precision_digits: options.precision_digits,
                 });
-                return Ok(());
             }
         }
-        if self.leaf_count >= options.max_leaves
-            || cell.depth >= MAX_BOX_OPTIMIZATION_DEPTH
-            || cell.split_axis.is_none()
+        if witness.is_none()
+            && (self.leaf_count >= options.max_leaves
+                || cell.depth >= MAX_BOX_OPTIMIZATION_DEPTH
+                || cell.split_axis.is_none())
         {
             return Err(cell
                 .domain_failure
                 .clone()
                 .unwrap_or(BoxOptimizationError::AccuracyNotReached));
         }
+        // No partial convergence state escapes if any comparison, copy or
+        // cancellation fails. The retained cover remains ready to settle.
+        workspace.account(1, 0, 0)?;
+        self.gap = settled_gap;
+        self.witness = witness;
+        self.needs_settle = false;
         Ok(())
     }
 
@@ -565,12 +596,50 @@ impl SearchFrontier {
             .split_axis
             .ok_or(BoxOptimizationError::AccuracyNotReached)?;
         let depth = cell.depth + 1;
+        // Child evaluation can improve an incumbent before the second child
+        // fails. Keep an accounted private copy until both are complete.
+        let mut incumbent = if let Some(best) = &self.incumbent {
+            workspace.account(1, rational_bytes(&best.feasible_bound), 2)?;
+            Some(Incumbent {
+                point: copy_point(workspace, &best.point)?,
+                feasible_bound: best.feasible_bound.clone(),
+            })
+        } else {
+            None
+        };
         let (left_domain, right_domain) = workspace.bisect(&cell.domain, axis)?;
-        let left = evaluate_cell(workspace, left_domain, depth, kind, &mut self.incumbent)?;
-        let right = evaluate_cell(workspace, right_domain, depth, kind, &mut self.incumbent)?;
-        heap_pop(workspace, &self.nodes, &mut self.heap, kind)?;
+        let children = [
+            evaluate_cell(workspace, left_domain, depth, kind, &mut incumbent)?,
+            evaluate_cell(workspace, right_domain, depth, kind, &mut incumbent)?,
+        ];
+        // Metered heap comparisons may cancel after arbitrary swaps. Stage
+        // the small index buffer rather than mutating the retained heap.
+        let heap_capacity = self.heap.len() + 1;
+        workspace.account(
+            heap_capacity as u64,
+            (heap_capacity * std::mem::size_of::<usize>()) as u64,
+            1,
+        )?;
+        let mut heap = reserve(heap_capacity, "prepared optimization heap allocation")?;
+        heap.extend_from_slice(&self.heap);
+        let leaves = LeafView {
+            nodes: &self.nodes,
+            children: &children,
+        };
+        heap_pop(workspace, &leaves, &mut heap, kind)?;
         let left_index = self.nodes.len();
         let right_index = left_index + 1;
+        heap_push(workspace, &leaves, &mut heap, left_index, kind)?;
+        heap_push(workspace, &leaves, &mut heap, right_index, kind)?;
+        if self.nodes.capacity() - self.nodes.len() < 2 {
+            return Err(BoxOptimizationError::InvalidPartition(
+                "internal optimization tree capacity",
+            ));
+        }
+        workspace.account(1, 0, 0)?;
+        // This complete transition commits without allocation, arithmetic,
+        // cancellation or other fallible work. Every earlier split survives.
+        let [left, right] = children;
         self.nodes.push(Node::Leaf(left));
         self.nodes.push(Node::Leaf(right));
         self.nodes[selected] = Node::Split {
@@ -578,9 +647,11 @@ impl SearchFrontier {
             left: left_index,
             right: right_index,
         };
-        heap_push(workspace, &self.nodes, &mut self.heap, left_index, kind)?;
-        heap_push(workspace, &self.nodes, &mut self.heap, right_index, kind)?;
+        self.heap = heap;
+        self.incumbent = incumbent;
         self.leaf_count += 1;
+        self.gap = None;
+        self.needs_settle = true;
         Ok(())
     }
 
@@ -592,6 +663,12 @@ impl SearchFrontier {
         options: BoxOptimizationOptions,
         max_splits: usize,
     ) -> Result<()> {
+        if self.needs_settle {
+            self.settle(workspace, kind, absolute_tolerance, options)?;
+            if self.witness.is_some() {
+                return Ok(());
+            }
+        }
         for _ in 0..max_splits {
             self.split(workspace, kind)?;
             self.settle(workspace, kind, absolute_tolerance, options)?;
@@ -610,11 +687,12 @@ impl SearchFrontier {
 /// work counters survive every advance. Callers supply their same cumulative
 /// ordinary ledger; verification consumes a separately protected allowance.
 ///
-/// Any attempted-work error, including cancellation, makes this search
-/// terminal. A split can then have private partially updated bookkeeping, but
-/// no candidate, bound or resumable frontier is exposed. Subsequent advances
-/// return the stored cause without spending more budget. Invalid batch sizes
-/// are rejected before work and leave a live search unchanged.
+/// Cancellation preserves every complete split and discards only the private
+/// unfinished transition. A fresh request may checkpoint or resume that cover;
+/// all attempted work remains charged. Other attempted-work errors are terminal
+/// and expose no candidate or resumable frontier. Subsequent advances return
+/// that stored cause without spending more budget. Invalid batch sizes are
+/// rejected before work and leave a live search unchanged.
 pub struct BoxOptimizationSearch {
     prepared: BoxOptimizationPrepared,
     frontier: SearchFrontier,
@@ -670,8 +748,9 @@ impl BoxOptimizationSearch {
     }
 
     /// Perform at most max_splits completed bisections. Progress and candidate
-    /// selection do not depend on where successful batches yield. An error is
-    /// terminal, retaining all earlier caller and intrinsic consumption.
+    /// selection do not depend on where successful batches yield. Cancellation
+    /// retains a complete resumable cover and all caller/intrinsic consumption;
+    /// any other attempted-work error remains terminal.
     pub fn advance(
         &mut self,
         max_splits: usize,
@@ -689,8 +768,9 @@ impl BoxOptimizationSearch {
         if self.frontier.witness.is_some() {
             return Ok(self.progress());
         }
-        // Poison before any fallible mutation. Even unwinding leaves a
-        // terminal object; successful work is the only path that clears it.
+        // Poison before work so unwinding still leaves a terminal object.
+        // Typed cancellation can clear it because every fallible transition
+        // prepares private state and preserves the last complete live cover.
         self.failure = Some(BoxOptimizationError::InvalidPartition(
             "interrupted optimization search transition",
         ));
@@ -707,6 +787,12 @@ impl BoxOptimizationSearch {
             Ok(()) => {
                 self.failure = None;
                 Ok(self.progress())
+            }
+            Err(error @ BoxOptimizationError::Verification(RootBoxError::Meter(
+                MeterError::Cancelled,
+            ))) => {
+                self.failure = None;
+                Err(error)
             }
             Err(error) => {
                 self.failure = Some(error.clone());

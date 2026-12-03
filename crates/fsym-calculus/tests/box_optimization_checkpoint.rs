@@ -484,21 +484,27 @@ fn cancellation_at_restore_safe_points_never_publishes_a_partial_candidate() {
 fn terminal_failures_cannot_export_half_completed_search_state() {
     let mut meter = budget();
     let mut search = fixture(&mut meter);
-    let mut cancelled = CancelAt {
-        budget: &mut meter,
-        checkpoints: 0,
-        at: Some(2),
-        stopped: false,
-    };
-    let error = search.advance(1, &mut cancelled).unwrap_err();
+    let remaining = meter.remaining(Dimension::ComputeSteps);
+    meter.charge(Dimension::ComputeSteps, remaining).unwrap();
+    let error = search.advance(1, &mut meter).unwrap_err();
+    assert!(matches!(
+        error,
+        BoxOptimizationError::Verification(RootBoxError::Meter(MeterError::Budget(_)))
+    ));
     assert_eq!(
         search.progress().status,
         BoxOptimizationSearchStatus::Failed
     );
     let before = search.counters();
-    // A stopped meter panics if consulted again: a terminal search must refuse
-    // before attempting any copying, resource admission or publication.
-    assert_eq!(search.checkpoint(&mut cancelled).unwrap_err(), error);
+    // This meter panics if consulted: a non-cancellation terminal refusal
+    // must precede any copying, resource admission or publication.
+    let mut forbidden = CancelAt {
+        budget: &mut meter,
+        checkpoints: 0,
+        at: None,
+        stopped: true,
+    };
+    assert_eq!(search.checkpoint(&mut forbidden).unwrap_err(), error);
     assert_eq!(search.counters(), before);
     assert!(search.completed_witness().is_none());
     assert_eq!(meter.verifier_remaining(), VERIFIER_ALLOWANCE);

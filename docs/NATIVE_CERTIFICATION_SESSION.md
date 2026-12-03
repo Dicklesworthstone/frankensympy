@@ -1339,11 +1339,23 @@ Source, typed axes, domain, direction, tolerance, precision and leaf limit are
 immutable for the search. Ordinary ledger consumption and intrinsic step,
 allocation, source and evaluation counters persist across advances. Successful
 batch schedules produce the same candidate and intrinsic totals. Invalid work
-quanta leave the search untouched. An actual work failure, including native
-meter cancellation, makes it terminal: completed work remains charged, later
-advances preserve the failure, and no candidate or value bounds escape from a
-partially updated transition. Release frees a resident slot without refunding
-budget; at most eight searches can be resident.
+quanta leave the search untouched.
+
+Host-requested cancellation stops the current advance while retaining the last
+complete partition, priority queue and feasible-point proposal. The next request
+can inspect, export or advance the same search under a fresh host cancellation
+policy. Each split prepares both children and its queue update before committing;
+an interrupted split cannot expose a partial cover or candidate bounds. If
+cancellation interrupts the completion check after a split, the next advance
+finishes that check before selecting another cell. All attempted work remains
+charged, including discarded preparations; resuming never replenishes ordinary
+resources or the protected verifier pool.
+
+Other work failures, including budget exhaustion, invalid domains and intrinsic
+search limits, remain terminal. Later advances preserve their original cause.
+A completed search still holds only a candidate until Finish independently
+verifies it. Release frees a resident slot without refunding budget; at most eight
+searches can be resident.
 
 Rust callers use `ObjectiveProblem::begin_box_optimization_search` or
 `BoxOptimizationSearch::new`, then `advance(max_splits, meter)`, `progress()` and

@@ -76,11 +76,12 @@ class BoxOptimizationSearch:
 
     Preparation, bounded advances, checkpoint encoding, restore replay and
     final independent verification spend the same captured budget. An omitted
-    budget becomes one private ledger, retained between calls. A refused
-    native transition is terminal; its statistics remain readable. Save a
-    checkpoint before cancellation or exhaustion to retain a usable
-    continuation. A restore retains intrinsic work counters and charges a
-    receiving ledger; it cannot authenticate a remote caller's budget history.
+    budget becomes one private ledger, retained between calls. Native
+    cancellation preserves its last complete frontier; other work failures
+    are terminal. This handle's cancelled ledger cannot be replaced, so save a
+    checkpoint before cancelling or exhausting it to retain a continuation
+    usable by another receiver. Restoration retains intrinsic work counters
+    and charges the receiver; it cannot authenticate a remote budget history.
 
     Checkpoints contain candidates, not accepted bounds or Python execution
     state. finish must reconstruct the complete cover and independently
