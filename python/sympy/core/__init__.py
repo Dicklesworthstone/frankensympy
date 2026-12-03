@@ -176,10 +176,70 @@ def _charge_nested_if_active(steps: int = 1) -> None:
         session.charge_nested_steps_atomic(max(1, int(steps)))
 
 
+_callback_class_identities: dict[int, tuple[Any, int]] = {}
+_callback_class_generation = 0
+
+
+def _callback_class_identity(cls: type) -> int:
+    """Issue a non-recycled local token without retaining an ephemeral class."""
+    global _callback_class_generation
+    address = id(cls)
+    previous = _callback_class_identities.get(address)
+    if previous is not None and previous[0]() is cls:
+        return previous[1]
+    if previous is None and len(_callback_class_identities) >= 16384:
+        raise ValueError("callback class identity exceeds its live-owner limit")
+    _callback_class_generation += 1
+    generation = _callback_class_generation
+
+    def release(reference):
+        current = _callback_class_identities.get(address)
+        if current is not None and current[0] is reference:
+            del _callback_class_identities[address]
+
+    reference = weakref.ref(cls, release)
+    _callback_class_identities[address] = (reference, generation)
+    return generation
+
+
+def _callback_effect_keys(cls: type, hook_kind: str, values: tuple[Any, ...]):
+    """Bound one local callback effect to typed inputs, never their printers.
+
+    These keys belong only to the owning Python callback session. They are not
+    semantic term IDs or mathematical evidence. Inputs without a supported
+    effect-free structural description use a fresh supervised invocation.
+    """
+    from ._surface_transforms import _effect_key
+
+    target_key = f"class:{_callback_class_identity(cls)}"
+    parts = []
+    remaining = 4096 - len(target_key) - len(hook_kind)
+    for value in values:
+        if type(value) is int:
+            if value.bit_length() > 16384:
+                raise ValueError("callback identity exceeds its byte limit")
+            key = repr(("python-integer", hex(value)))
+        elif any(owner is Basic for owner in type.__dict__["__mro__"].__get__(type(value))):
+            try:
+                key = _effect_key(value)
+            except NotImplementedError:
+                return target_key, None
+        else:
+            return target_key, None
+        # Length framing preserves argument boundaries without a second repr
+        # or any string conversion of the caller's symbolic objects.
+        part = f"{len(key)}:{key}"
+        remaining -= len(part.encode("utf-8"))
+        if remaining < 0:
+            raise ValueError("callback identity exceeds its byte limit")
+        parts.append(part)
+    return target_key, "".join(parts)
+
+
 def _invoke_supervised_callback(
     hook_kind: str,
     target_key: str,
-    args_key: str,
+    args_key: str | None,
     callback: Any,
     cb_args: tuple[Any, ...],
     *,
@@ -190,6 +250,10 @@ def _invoke_supervised_callback(
     active = session if session is not None else _active_callback_session()
     input_nodes = sum(_expr_node_count(e) for e in (input_exprs or cb_args)) or 1
     if active is not None:
+        if args_key is None:
+            return active.invoke_fresh(
+                hook_kind, target_key, input_nodes, callback, cb_args, _expr_node_count,
+            )
         return active.invoke_once(
             hook_kind,
             target_key,
@@ -200,6 +264,10 @@ def _invoke_supervised_callback(
             _expr_node_count,
         )
     with supervised_callback_session() as temp_session:
+        if args_key is None:
+            return temp_session.invoke_fresh(
+                hook_kind, target_key, input_nodes, callback, cb_args, _expr_node_count,
+            )
         return temp_session.invoke_once(
             hook_kind,
             target_key,
@@ -5377,8 +5445,7 @@ class Function(Application, metaclass=FunctionClass):
                 if evaluated is not None:
                     return _wrap(_native_expr(evaluated))
             elif _has_user_override(cls, "eval"):
-                target_key = f"{cls.__module__}.{cls.__qualname__}#{id(cls)}"
-                args_key = f"({', '.join(f'{type(a).__qualname__}:{a}' for a in sympified)})"
+                target_key, args_key = _callback_effect_keys(cls, "eval", sympified)
                 evaluated = _invoke_supervised_callback(
                     "eval",
                     target_key,
@@ -5993,8 +6060,7 @@ def _subs_supervised(node: Any, old_s: Basic, new_s: Basic) -> Basic:
     if _bound_algebraic_root_type is not None and cls is _bound_algebraic_root_type:
         return node
     if _has_user_override(cls, "_eval_subs"):
-        target_key = f"{cls.__module__}.{cls.__qualname__}#{id(cls)}({node})"
-        args_key = f"({old_s},{new_s})"
+        target_key, args_key = _callback_effect_keys(cls, "_eval_subs", (node, old_s, new_s))
         rv = _invoke_supervised_callback(
             "_eval_subs",
             target_key,
@@ -6077,11 +6143,11 @@ def _eval_custom_evalf_tree(node: Any, n: int, prec: int) -> Any:
         return node
     cls = type(node)
     if _has_user_override(cls, "_eval_evalf"):
-        target_key = f"{cls.__module__}.{cls.__qualname__}#{id(cls)}({', '.join(str(a) for a in node.args)})"
+        target_key, args_key = _callback_effect_keys(cls, "_eval_evalf", (node, prec))
         res = _invoke_supervised_callback(
             "_eval_evalf",
             target_key,
-            str(prec),
+            args_key,
             node._eval_evalf,
             (prec,),
             input_exprs=(node,),
@@ -6090,8 +6156,7 @@ def _eval_custom_evalf_tree(node: Any, n: int, prec: int) -> Any:
             return res if isinstance(res, Basic) else sympify(res)
     if _has_user_override(cls, "_imp_"):
         eval_args = tuple(_eval_custom_evalf_tree(a, n, prec).evalf(n) if isinstance(a, Expr) else a for a in node.args)
-        target_key = f"{cls.__module__}.{cls.__qualname__}#{id(cls)}"
-        args_key = f"({', '.join(str(a) for a in eval_args)})"
+        target_key, args_key = _callback_effect_keys(cls, "_imp_", eval_args)
         res = _invoke_supervised_callback(
             "_imp_",
             target_key,
@@ -6197,12 +6262,12 @@ def _diff_custom_node(node: Basic, symbol: Symbol) -> Expr:
     if hasattr(node, "free_symbols") and symbol not in node.free_symbols:
         return _ZERO
     cls = type(node)
-    target_key = f"{cls.__module__}.{cls.__qualname__}#{id(cls)}({', '.join(str(a) for a in node.args)})"
     if _has_user_override(cls, "_eval_derivative"):
+        target_key, args_key = _callback_effect_keys(cls, "_eval_derivative", (node, symbol))
         raw = _invoke_supervised_callback(
             "_eval_derivative",
             target_key,
-            f"{symbol.name}:{_symbol_binding(symbol).identity_hex}",
+            args_key,
             node._eval_derivative,
             (symbol,),
             input_exprs=(node, symbol),
@@ -6215,10 +6280,11 @@ def _diff_custom_node(node: Basic, symbol: Symbol) -> Expr:
         for idx, arg in enumerate(node.args, start=1):
             d_arg = _diff_single_supervised(arg, symbol)
             if d_arg != _ZERO and not getattr(d_arg, "is_zero", False):
+                target_key, args_key = _callback_effect_keys(cls, "fdiff", (node, idx))
                 df_i = _invoke_supervised_callback(
                     "fdiff",
                     target_key,
-                    str(idx),
+                    args_key,
                     node.fdiff,
                     (idx,),
                     input_exprs=(node,),

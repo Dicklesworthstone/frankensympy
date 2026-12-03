@@ -282,8 +282,13 @@ def _validate_native_region(native):
         pending.extend(current.args)
 
 
-def _key(value, *, names=False):
-    """Bounded structural equality/hash key with no surface callbacks."""
+def _key(value, *, names=False, callback_identity=False):
+    """Bounded structural keys; callback identity retains exact Python owners.
+
+    Arithmetic equality can identify equivalent undefined-function declarations.
+    A Python callback can inspect the actual class and current Symbol premises,
+    so its local effect identity must preserve those additional observations.
+    """
     from . import Expr, Half, Integer, NegativeOne, One, Zero, _FLOAT_INTERN
 
     memo = {}
@@ -297,8 +302,10 @@ def _key(value, *, names=False):
             raise ValueError("opaque arithmetic structural work exceeds its limit")
 
     def label(cls):
-        from . import _undefined_function_semantic_identity
+        from . import _callback_class_identity, _undefined_function_semantic_identity
 
+        if callback_identity:
+            return _callback_class_identity(cls)
         declaration = _undefined_function_semantic_identity(cls)
         if declaration is not None:
             # Distinct factory calls may define equal undefined functions
@@ -318,6 +325,20 @@ def _key(value, *, names=False):
             interned[record] = found
         return found
 
+    def callback_symbol(node, native):
+        # Read the original slot directly: public assumptions properties and
+        # subclass getters are arbitrary Python effects, not key construction.
+        declarations = _slot(_SYMBOL_ASSUMPTIONS, node)
+        if (type(declarations) is not dict or len(declarations) > 64
+                or any(type(name) is not str or len(name) > 4096
+                       or type(truth) is not bool
+                       for name, truth in dict.items(declarations))):
+            raise ValueError("callback symbol identity requires bounded exact declarations")
+        if sum(len(name) for name in declarations) > 4096:
+            raise ValueError("callback symbol declarations exceed the key byte limit")
+        premises = tuple(sorted(dict.items(declarations)))
+        return intern(("callback-symbol", label(type(node)), native, premises))
+
     def native_key(native, depth):
         charge(depth)
         tag = native.func_name
@@ -330,7 +351,10 @@ def _key(value, *, names=False):
             # Dummy identities are represented by their already registered
             # shell object; lookup is typed and does not construct anything.
             from . import _symbol_from_binding
-            cls = type(_symbol_from_binding(native.symbol_binding))
+            owner = _symbol_from_binding(native.symbol_binding)
+            cls = type(owner)
+            if callback_identity:
+                return callback_symbol(owner, native)
         elif tag == _FLOAT_INTERN:
             cls = Float
         else:
@@ -357,12 +381,24 @@ def _key(value, *, names=False):
         cls = type(node)
         if not _subclass(cls, Basic):
             raise NotImplementedError("opaque arithmetic requires symbolic surface arguments")
+        if callback_identity and _MATRIX_ELEMENT is not None and cls is _MATRIX_ELEMENT[0]:
+            # Matrix-entry equality has its own nested representation. Until
+            # that envelope has a callback-specific serializer, it cannot be
+            # converted to a key by rendering its nested native expressions.
+            raise NotImplementedError("matrix-entry callback identity requires fresh supervision")
         matrix_entry = _matrix_element_key(node)
         if matrix_entry is not None:
             result = intern(("matrix-element", label(cls), matrix_entry))
             memo[identity] = result
             return result
         children = stored_args(node)
+        if callback_identity and _subclass(cls, Symbol):
+            native = _slot(_VALUE, node)
+            if type(native) is not _native.Expr or not native.is_symbol:
+                raise ValueError("callback symbol identity requires a typed native atom")
+            result = callback_symbol(node, native)
+            memo[identity] = result
+            return result
         if cls is Float:
             precision = Float.__dict__["_dps"].__get__(node, Float)
             if type(precision) is not int or precision < 1:

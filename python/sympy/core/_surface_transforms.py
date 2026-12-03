@@ -11,8 +11,8 @@ from fractions import Fraction
 
 from . import (
     Add, Atom, Basic, Derivative, Float, Function, Integer, Mul, Pow, Rational, Relational,
-    Symbol, _FUNCTION_CLASS_RANK, _ONE, _ZERO, _charge_nested_if_active, _has_user_override,
-    _invoke_supervised_callback, _native, sympify,
+    Symbol, _FUNCTION_CLASS_RANK, _ONE, _ZERO, _callback_effect_keys,
+    _charge_nested_if_active, _has_user_override, _invoke_supervised_callback, _native, sympify,
 )
 from ._opaque_arithmetic import (
     _NAME, _admit_application, _admit_source, _children, _key, _subclass, contains_opaque, native_transform,
@@ -154,7 +154,7 @@ def _integer(value):
 
 def _effect_key(value):
     """Complete typed callback cache key without any user string renderer."""
-    records, root = _key(value)
+    records, root = _key(value, callback_identity=True)
     remaining = [_MAX_WORK]
 
     def native_record(native, depth=0):
@@ -163,21 +163,33 @@ def _effect_key(value):
             raise ValueError("surface callback identity exceeds its work/depth limit")
         if native.is_symbol:
             binding = native.symbol_binding
+            if len(binding.name) > 4096:
+                raise ValueError("surface callback identity exceeds its byte limit")
             return ("symbol", binding.name, binding.identity_hex)
         if native.is_integer or native.is_rational:
-            return ("number", hex(native.exact_numerator()), hex(native.exact_denominator()))
+            numerator, denominator = native.exact_numerator(), native.exact_denominator()
+            if numerator.bit_length() > 16384 or denominator.bit_length() > 16384:
+                raise ValueError("surface callback identity exceeds its byte limit")
+            return ("number", hex(numerator), hex(denominator))
         return (native.func_name, tuple(native_record(child, depth + 1) for child in native.args),
                 str(native) if native.func_name == "Constant" else "")
 
     converted = []
+    remaining_bytes = 4096 - 6 - len(str(root))
     for record in records:
         if record[0] == "decimal":
             record = (record[0], record[1], native_record(record[2]))
-        elif record[0] in ("leaf", "float-precision"):
+        elif record[0] in ("leaf", "float-precision", "callback-symbol"):
             _native.CompiledFunction._validate_source(record[2])
-            record = (record[0], record[1], native_record(record[2]))
-        converted.append(record)
-    return repr((converted, root))
+            record = (record[0], record[1], native_record(record[2]), *record[3:])
+        encoded = repr(record)
+        if len(encoded) > remaining_bytes:
+            raise ValueError("surface callback identity exceeds its byte limit")
+        remaining_bytes -= len(encoded.encode("utf-8")) + (2 if converted else 0)
+        if remaining_bytes < 0:
+            raise ValueError("surface callback identity exceeds its byte limit")
+        converted.append(encoded)
+    return "([" + ", ".join(converted) + "], " + str(root) + ")"
 
 
 def _product_parts(node):
@@ -283,8 +295,9 @@ def substitute(expression, old, new):
         if not _subclass(cls, Basic):
             return node
         if _has_user_override(cls, "_eval_subs"):
+            target_key, args_key = _callback_effect_keys(cls, "_eval_subs", (node, old, new))
             result = _invoke_supervised_callback(
-                "_eval_subs", _effect_key(node), repr((_effect_key(old), _effect_key(new))),
+                "_eval_subs", target_key, args_key,
                 node._eval_subs, (old, new), input_exprs=(node, old, new),
             )
             if result is not None:

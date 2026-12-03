@@ -519,3 +519,340 @@ def test_interpreter_and_thread_ownership_adversaries() -> None:
     )
     assert proc_ft.returncode != 0
     assert "unsupported free-threaded Python configuration" in proc_ft.stderr
+
+
+@pytest.mark.parametrize("kind", ["assumptions", "dummy"])
+def test_constructor_callback_keys_preserve_same_print_typed_arguments(kind) -> None:
+    first, second = (
+        (Symbol("callback_same_print", positive=True), Symbol("callback_same_print", negative=True))
+        if kind == "assumptions" else (sp.Dummy("callback_same_print"), sp.Dummy("callback_same_print"))
+    )
+    assert str(first) == str(second) and first != second
+    calls = []
+
+    class SelectArgument(Function):
+        @classmethod
+        def eval(cls, argument):
+            calls.append(argument)
+            return argument
+
+    with supervised_callback_session() as session:
+        results = [SelectArgument(first), SelectArgument(second), SelectArgument(first)]
+    assert results[0] is first and results[1] is second and results[2] is first
+    assert len(calls) == 2 and calls[0] is first and calls[1] is second
+    assert [row[3] for row in session.trace() if row[0] == "eval"] == [
+        "ok", "ok", "cached_hit",
+    ]
+
+
+@pytest.mark.parametrize("kind", ["assumptions", "dummy"])
+@pytest.mark.parametrize("hook", ["_eval_derivative", "fdiff"])
+def test_custom_jacobian_hooks_do_not_share_same_print_parameters(kind, hook) -> None:
+    first, second = (
+        (Symbol("callback_jacobian_parameter", positive=True), Symbol("callback_jacobian_parameter", negative=True))
+        if kind == "assumptions" else (sp.Dummy("callback_jacobian_parameter"), sp.Dummy("callback_jacobian_parameter"))
+    )
+    x = Symbol("callback_jacobian_coordinate")
+    calls = []
+
+    def derivative(self, variable):
+        calls.append((self.args[0], variable))
+        return self.args[0]
+
+    def partial(self, index=1):
+        calls.append((self.args[0], index))
+        assert index == 2
+        return self.args[0]
+
+    Law = type("TypedJacobianLaw", (Function,), {
+        hook: derivative if hook == "_eval_derivative" else partial,
+    })
+    left, right = Law(first, x, evaluate=False), Law(second, x, evaluate=False)
+    with supervised_callback_session() as session:
+        jacobian = Matrix([left, right]).jacobian([x])
+        repeated = diff(left, x)
+    assert jacobian[0, 0] == first and jacobian[1, 0] == second
+    assert repeated == first
+    assert len(calls) == 2 and calls[0][0] is first and calls[1][0] is second
+    assert [row[3] for row in session.trace() if row[0] == hook] == [
+        "ok", "ok", "cached_hit",
+    ]
+
+
+@pytest.mark.parametrize("kind", ["assumptions", "dummy"])
+def test_evalf_callback_keys_preserve_same_print_parameters(kind) -> None:
+    first, second = (
+        (Symbol("callback_numeric_parameter", positive=True), Symbol("callback_numeric_parameter", negative=True))
+        if kind == "assumptions" else (sp.Dummy("callback_numeric_parameter"), sp.Dummy("callback_numeric_parameter"))
+    )
+    calls = []
+
+    class NumericLaw(Function):
+        def _eval_evalf(self, precision):
+            argument = self.args[0]
+            calls.append((argument, precision))
+            return Integer(11 if argument is first else 13)
+
+    left, right = NumericLaw(first, evaluate=False), NumericLaw(second, evaluate=False)
+    with supervised_callback_session() as session:
+        observed = [left.evalf(), right.evalf(), left.evalf()]
+    assert list(map(float, observed)) == [11.0, 13.0, 11.0]
+    assert len(calls) == 2
+    assert [row[3] for row in session.trace() if row[0] == "_eval_evalf"] == [
+        "ok", "ok", "cached_hit",
+    ]
+
+
+def test_callback_identity_retains_held_operand_order_and_multiplicity() -> None:
+    x, y = symbols("callback_held_x callback_held_y")
+    forward = Add(x, y, x, evaluate=False)
+    reverse = Add(y, x, x, evaluate=False)
+    calls = []
+
+    class FirstHeldArgument(Function):
+        @classmethod
+        def eval(cls, argument):
+            calls.append(argument)
+            return argument.args[0]
+
+    with supervised_callback_session():
+        assert FirstHeldArgument(forward) == x
+        assert FirstHeldArgument(reverse) == y
+        assert FirstHeldArgument(forward) == x
+    assert len(calls) == 2
+
+
+def test_callback_identity_keeps_exact_nested_undefined_function_classes() -> None:
+    first = Function("callback_equivalent_class", real=True)
+    second = Function("callback_equivalent_class", real=True, finite=True)
+    assert first == second and first is not second
+    x = Symbol("callback_equivalent_argument")
+    left, right = first(x), second(x)
+    assert left == right
+    calls = []
+
+    class InspectClass(Function):
+        @classmethod
+        def eval(cls, argument):
+            calls.append(type(argument))
+            return Integer(17 if type(argument) is first else 19)
+
+    with supervised_callback_session():
+        assert InspectClass(left) == 17
+        assert InspectClass(right) == 19
+        assert InspectClass(left) == 17
+    assert len(calls) == 2 and calls[0] is first and calls[1] is second
+    # Callback identity is deliberately stricter than arithmetic equality.
+    assert left == right
+
+
+def test_callback_keys_do_not_invoke_custom_symbolic_printers() -> None:
+    x = Symbol("callback_unprinted_coordinate")
+    effects = []
+
+    class Unprintable(Function):
+        def __str__(self):
+            raise AssertionError("callback identity must not call __str__")
+
+        def __repr__(self):
+            raise AssertionError("callback identity must not call __repr__")
+
+    argument = Unprintable(x, evaluate=False)
+
+    class Outer(Function):
+        @classmethod
+        def eval(cls, value):
+            effects.append("eval")
+            return None
+
+        def _eval_derivative(self, variable):
+            effects.append("diff")
+            return Integer(23)
+
+        def _eval_evalf(self, precision):
+            effects.append("evalf")
+            return Integer(29)
+
+    with supervised_callback_session():
+        application = Outer(argument)
+        assert diff(application, x) == 23
+        assert float(application.evalf()) == 29.0
+        assert diff(application, x) == 23
+    assert effects == ["eval", "diff", "evalf"]
+
+
+def test_callback_identity_snapshots_current_symbol_declaration_premises() -> None:
+    parameter = Symbol("callback_mutable_declarations", positive=True)
+    descriptor = Symbol.__dict__["_assumptions"]
+    original = descriptor.__get__(parameter, Symbol)
+    calls = []
+
+    class DeclaredSign(Function):
+        @classmethod
+        def eval(cls, argument):
+            calls.append(argument.is_positive)
+            return Integer(31 if argument.is_positive else 37)
+
+    try:
+        with supervised_callback_session():
+            assert DeclaredSign(parameter) == 31
+            descriptor.__set__(parameter, {"negative": True})
+            assert DeclaredSign(parameter) == 37
+            descriptor.__set__(parameter, original)
+            assert DeclaredSign(parameter) == 31
+    finally:
+        descriptor.__set__(parameter, original)
+    assert calls == [True, False]
+
+
+def test_unsupported_callback_argument_identity_uses_fresh_supervision() -> None:
+    argument = object()
+    calls = []
+
+    class AcceptOpaqueValue(Function):
+        @classmethod
+        def eval(cls, value):
+            calls.append(value)
+            return Integer(41)
+
+    with supervised_callback_session() as session:
+        assert AcceptOpaqueValue(argument) == 41
+        assert AcceptOpaqueValue(argument) == 41
+    assert len(calls) == 2 and all(value is argument for value in calls)
+    assert session.cached_effect_count() == 0
+
+
+def test_callback_identity_refuses_cyclic_sources_before_user_effects() -> None:
+    x = Symbol("callback_cyclic_coordinate")
+    calls = []
+
+    class Inner(Function):
+        pass
+
+    class Outer(Function):
+        @classmethod
+        def eval(cls, argument):
+            calls.append(argument)
+            return Integer(43)
+
+    argument = Inner(x, evaluate=False)
+    Function.__dict__["_args"].__set__(argument, (argument,))
+    with supervised_callback_session() as session:
+        with pytest.raises(ValueError, match="limit|cyclic"):
+            Outer(argument)
+    assert calls == [] and session.cached_effect_count() == 0
+
+
+def test_imp_callback_never_prints_unkeyable_python_arguments() -> None:
+    calls = []
+
+    class Argument:
+        def __str__(self):
+            raise AssertionError("callback identity must not render an opaque argument")
+
+        def __repr__(self):
+            raise AssertionError("callback identity must not render an opaque argument")
+
+    class NumericLaw(Function):
+        @staticmethod
+        def _imp_(argument):
+            calls.append(argument)
+            return 47.0
+
+    argument = Argument()
+    application = NumericLaw(argument, evaluate=False)
+    with supervised_callback_session() as session:
+        assert float(application.evalf()) == 47.0
+        assert float(application.evalf()) == 47.0
+    assert len(calls) == 2 and all(value is argument for value in calls)
+    assert session.cached_effect_count() == 0
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_callback_class_generations_survive_recycled_addresses(monkeypatch, nested) -> None:
+    import builtins
+    import sympy.core as core
+
+    original_id = builtins.id
+
+    def recycled_address(value):
+        if (isinstance(value, type)
+                and type.__dict__["__name__"].__get__(value) == "RecycledCallbackOwner"):
+            return -1234567
+        return original_id(value)
+
+    monkeypatch.setattr(core, "id", recycled_address, raising=False)
+    calls = []
+
+    class ObserveClass(Function):
+        @classmethod
+        def eval(cls, argument):
+            calls.append(type(argument).marker)
+            return Integer(type(argument).marker)
+
+    def invoke(marker):
+        if nested:
+            owner = type("RecycledCallbackOwner", (Function,), {"marker": marker})
+            value = owner(Symbol("callback_recycled_argument"), evaluate=False)
+            result = ObserveClass(value)
+        else:
+            def evaluate(cls, argument):
+                calls.append(marker)
+                return Integer(marker)
+
+            owner = type("RecycledCallbackOwner", (Function,), {"eval": classmethod(evaluate)})
+            result = owner(Integer(1))
+        return result, weakref.ref(owner)
+
+    with supervised_callback_session():
+        first, first_owner = invoke(53)
+        gc.collect()
+        assert first_owner() is None
+        second, second_owner = invoke(59)
+        gc.collect()
+        assert second_owner() is None
+    assert first == 53 and second == 59
+    assert calls == [53, 59]
+
+
+def test_matrix_entry_callback_inputs_keep_typed_indices_through_fresh_supervision() -> None:
+    first = Symbol("callback_matrix_index", integer=True, positive=True)
+    second = Symbol("callback_matrix_index", integer=True, nonnegative=True)
+    matrix = sp.MatrixSymbol("callback_matrix_owner", 3, 3)
+    left, right = matrix[first, 0], matrix[second, 0]
+    assert str(left) == str(right) and first != second
+    calls = []
+
+    class InspectIndex(Function):
+        @classmethod
+        def eval(cls, argument):
+            calls.append(argument.i)
+            return argument.i
+
+    with supervised_callback_session() as session:
+        assert InspectIndex(left) is first
+        assert InspectIndex(right) is second
+        assert InspectIndex(left) is first
+    assert len(calls) == 3 and session.cached_effect_count() == 0
+
+
+def test_matrix_entry_substitution_hooks_use_the_same_fresh_identity_boundary() -> None:
+    from sympy.core._surface_transforms import substitute
+
+    first = Symbol("callback_substitution_index", integer=True, positive=True)
+    second = Symbol("callback_substitution_index", integer=True, nonnegative=True)
+    matrix = sp.MatrixSymbol("callback_substitution_owner", 3, 3)
+    x = Symbol("callback_substitution_coordinate")
+    calls = []
+
+    class SubstituteIndex(Function):
+        def _eval_subs(self, old, new):
+            calls.append(self.args[0].i)
+            return self.args[0].i
+
+    left = SubstituteIndex(matrix[first, 0], evaluate=False)
+    right = SubstituteIndex(matrix[second, 0], evaluate=False)
+    with supervised_callback_session() as session:
+        assert substitute(left, x, Integer(1)) is first
+        assert substitute(right, x, Integer(1)) is second
+    assert len(calls) == 2 and session.cached_effect_count() == 0

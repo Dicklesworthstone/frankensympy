@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "task": "Typed identity for supervised Python callback memoization",
+  "date": "2026-12-03",
+  "base_commit": "94bca9cfd63d0f435cbe2450a8a88672858cb349",
+  "bead": "fra-campaign-jacobian-bundle-ukp",
+  "scope": [
+    "WS05 custom Function hooks",
+    "C3 Python object behavior",
+    "C7 custom-law Jacobians"
+  ],
+  "problem": "Printed arguments can alias different typed Symbol assumptions, Dummy identities, exact Python classes or held structures within one callback session, reusing a result from the wrong source.",
+  "constraints": {
+    "callback_evidence": "user_asserted",
+    "no_upstream_runtime_fallback": true,
+    "no_claim_or_profile_promotion": true,
+    "no_gate_closure": true,
+    "bead_status_unchanged": true
+  },
+  "local_execution": {
+    "status": "not_run",
+    "reason": "The execution host became unavailable during pinned-toolchain and donor preparation before source changes or test execution.",
+    "toolchain_pin": "nightly-2026-08-20",
+    "native_extension_built": false
+  },
+  "remote_validation": {
+    "focused_step": "G3: Typed callback identities and supervised custom Jacobians",
+    "status": "pending_CI",
+    "existing_gates_preserved": true,
+    "baseline_run": "https://github.com/Dicklesworthstone/frankensympy/actions/runs/46824384200",
+    "baseline_limitations": "Unrelated existing G1 formatting and G3 polynomial-affine/linsolve failures prevent the later callback regressions from running. The new focused step executes before that existing public test block without changing it."
+  },
+  "implementation": {
+    "files": [
+      "python/sympy/core/__init__.py",
+      "python/sympy/core/_opaque_arithmetic.py",
+      "python/sympy/core/_surface_transforms.py"
+    ],
+    "hooks": [
+      "eval",
+      "_eval_subs",
+      "_eval_derivative",
+      "fdiff",
+      "_eval_evalf",
+      "_imp_"
+    ],
+    "identities": "Typed native Symbol bindings and current literal premises; exact Python class generations; retained operand order and multiplicity; exact decimal payload and precision.",
+    "class_lifetime": "Monotonic tokens with weak references avoid recycled Python object addresses and preserve garbage collection; registry is bounded to 16384 live owners.",
+    "unsupported_inputs": "Fresh supervised invocation when an effect-free typed key is unavailable, including MatrixElement envelopes; no printer-based fallback.",
+    "limits": "Existing callback byte and graph bounds remain enforced; ordinary arithmetic equality is unchanged."
+  },
+  "regressions": {
+    "file": "python/tests/test_callback_effects_and_ownership.py",
+    "new_functions": 13,
+    "new_parameterized_cases": 19,
+    "coverage": [
+      "same-print assumption-distinct Symbol and Dummy inputs",
+      "custom matrix Jacobian derivative and fdiff hooks",
+      "evalf",
+      "held operand order and multiplicity",
+      "equivalent but distinct undefined Function classes",
+      "no user printers",
+      "mutable Symbol premise snapshots",
+      "unsupported opaque arguments",
+      "cyclic source refusal",
+      "class garbage collection and simulated address reuse",
+      "typed MatrixElement indices and substitutions"
+    ]
+  },
+  "review": {
+    "status": "independent_source_review",
+    "execution_not_substituted_by_review": true
+  }
+}
