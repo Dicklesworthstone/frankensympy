@@ -823,17 +823,23 @@ def test_factory_names_cannot_shadow_reserved_native_boolean_atoms():
     assert effects == []
 
 
-def test_renamed_factory_keeps_both_erased_intrinsic_spellings_ambiguous(monkeypatch):
+def test_renamed_factory_keeps_both_erased_intrinsic_spellings_ambiguous():
     x = s.Symbol("hybrid_renamed_factory")
     factory = s.Function("asin", real=True)
     source = factory(x)
-    monkeypatch.setattr(factory, "__name__", "acos")
-    callbacks = {factory: lambda v: 5+v}
-    assert s.compile_numeric_hybrid(x, source, callbacks=callbacks)(0) == 5
-    for tag in ("asin", "acos"):
-        raw = _native.py_function(tag, _native.py_integer(0))
-        with pytest.raises(NotImplementedError, match="retained exact Python class"):
-            s.compile_numeric_hybrid(x, raw, callbacks=callbacks)
+    # __name__ is a type descriptor, not an entry pytest can delete from
+    # the factory's class dictionary during monkeypatch teardown.
+    original_name = factory.__name__
+    try:
+        factory.__name__ = "acos"
+        callbacks = {factory: lambda v: 5+v}
+        assert s.compile_numeric_hybrid(x, source, callbacks=callbacks)(0) == 5
+        for tag in ("asin", "acos"):
+            raw = _native.py_function(tag, _native.py_integer(0))
+            with pytest.raises(NotImplementedError, match="retained exact Python class"):
+                s.compile_numeric_hybrid(x, raw, callbacks=callbacks)
+    finally:
+        factory.__name__ = original_name
 
 
 def test_factory_callback_dispatch_does_not_hash_or_compare_classes_during_capture(monkeypatch):
