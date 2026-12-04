@@ -2,8 +2,11 @@
 //!
 //! This catalog applies three closed real-line integral identities, with their
 //! convergence premises checked using exact rational arithmetic:
-//! exp(-a*x^2+b*x+c), a > 0; exp(c-a*abs(b*x+d)), a > 0, b != 0;
+//! P(x)*exp(-a*x^2+b*x+c), a > 0; exp(c-a*abs(b*x+d)), a > 0, b != 0;
 //! and 1/(a*x^2+b*x+c), a > 0, 4*a*c-b^2 > 0.
+//! The Gaussian weight P has rational coefficients and degree at most sixteen.
+//! Its moment recurrence is checked separately against the exact finite
+//! Gaussian pairing formula before constructing the transform.
 //! Finite sums and rational multiples compose these absolutely integrable
 //! functions. Nonzero constants and other distributions are deliberately not
 //! ordinary integrals. The angular-frequency catalog in transforms retains
@@ -37,6 +40,7 @@ const MAX_NAMES: usize = 65_536;
 const MAX_INPUT_BITS: u64 = 4096;
 const MAX_WORK_BITS: u64 = 65_536;
 const MAX_POWER: u64 = 16;
+const MAX_GAUSSIAN_WEIGHT_DEGREE: usize = 16;
 const MAX_TERMS: usize = 64;
 const MAX_OUTPUT_NODES: usize = 8192;
 const MAX_COMPUTE: u64 = 20_000_000;
@@ -430,9 +434,18 @@ fn polynomial_product<M: BudgetMeter>(
     right: &[BigRational],
     work: &mut Work<'_, M>,
 ) -> Result<Polynomial> {
+    polynomial_product_bounded(left, right, 2, work)
+}
+
+fn polynomial_product_bounded<M: BudgetMeter>(
+    left: &[BigRational],
+    right: &[BigRational],
+    max_degree: usize,
+    work: &mut Work<'_, M>,
+) -> Result<Polynomial> {
     let degree = left.len() + right.len() - 2;
-    if degree > 2 {
-        return Err(FourierError::Unsupported("exponent degree above two"));
+    if degree > max_degree {
+        return Err(FourierError::Unsupported("polynomial degree bound"));
     }
     work.allocate(degree + 1, 64 * (degree + 1) as u64)?;
     let mut result = vec![BigRational::zero(); degree + 1];
@@ -450,6 +463,15 @@ fn polynomial<M: BudgetMeter>(
     variable: &Symbol,
     work: &mut Work<'_, M>,
 ) -> Result<Polynomial> {
+    polynomial_bounded(source, variable, 2, work)
+}
+
+fn polynomial_bounded<M: BudgetMeter>(
+    source: &Expr,
+    variable: &Symbol,
+    max_degree: usize,
+    work: &mut Work<'_, M>,
+) -> Result<Polynomial> {
     work.charge(Dimension::ComputeSteps, 1)?;
     if let Some(value) = number(source, work)? {
         return Ok(vec![value]);
@@ -461,7 +483,7 @@ fn polynomial<M: BudgetMeter>(
         Expr::Add(children) => {
             let mut result = vec![BigRational::zero()];
             for child in children {
-                let child = polynomial(child, variable, work)?;
+                let child = polynomial_bounded(child, variable, max_degree, work)?;
                 if result.len() < child.len() {
                     work.allocate(child.len(), 64 * child.len() as u64)?;
                     result.resize(child.len(), BigRational::zero());
@@ -475,14 +497,14 @@ fn polynomial<M: BudgetMeter>(
         Expr::Mul(children) => {
             let mut result = vec![BigRational::one()];
             for child in children {
-                let child = polynomial(child, variable, work)?;
-                result = polynomial_product(&result, &child, work)?;
+                let child = polynomial_bounded(child, variable, max_degree, work)?;
+                result = polynomial_product_bounded(&result, &child, max_degree, work)?;
             }
             Ok(result)
         }
         Expr::Pow(base, exponent) => {
             // Parse the original base even when the outer exponent is zero.
-            let base = polynomial(base, variable, work)?;
+            let base = polynomial_bounded(base, variable, max_degree, work)?;
             let Expr::Integer(power) = exponent.as_ref() else {
                 return Err(FourierError::Unsupported("noninteger polynomial powers"));
             };
@@ -501,11 +523,11 @@ fn polynomial<M: BudgetMeter>(
             }
             let mut result = vec![BigRational::one()];
             for _ in 0..power {
-                result = polynomial_product(&result, &base, work)?;
+                result = polynomial_product_bounded(&result, &base, max_degree, work)?;
             }
             Ok(result)
         }
-        _ => Err(FourierError::Unsupported("nonrational quadratic exponent")),
+        _ => Err(FourierError::Unsupported("nonrational polynomial source")),
     }
 }
 
@@ -662,6 +684,199 @@ fn gaussian<M: BudgetMeter>(
     work.product(vec![amplitude, envelope, shift])
 }
 
+/// Generate the normalized Gaussian moments as polynomials in
+/// d = b +/- 2*pi*I*k. Integration by parts, with vanishing Gaussian tails,
+/// gives M_0=1, M_1=q*d and M_(n+1)=q*(d*M_n+n*M_(n-1)), q=1/(2*a).
+fn gaussian_weight_candidate<M: BudgetMeter>(
+    weight: &[BigRational],
+    q: &BigRational,
+    work: &mut Work<'_, M>,
+) -> Result<Polynomial> {
+    work.allocate(weight.len(), 64 * weight.len() as u64)?;
+    let mut result = vec![BigRational::zero(); weight.len()];
+    let mut previous = vec![BigRational::zero()];
+    let mut moment = vec![BigRational::one()];
+    for (degree, coefficient) in weight.iter().enumerate() {
+        for (value, term) in result.iter_mut().zip(&moment) {
+            let term = work.mul(coefficient, term)?;
+            *value = work.add(value, &term)?;
+        }
+        if degree + 1 == weight.len() {
+            break;
+        }
+        work.allocate(moment.len() + 1, 64 * (moment.len() + 1) as u64)?;
+        let mut next = vec![BigRational::zero(); moment.len() + 1];
+        for (index, coefficient) in moment.iter().enumerate() {
+            next[index + 1] = work.mul(q, coefficient)?;
+        }
+        if degree > 0 {
+            let multiplier = work.mul(q, &BigRational::from(degree as i64))?;
+            for (value, term) in next.iter_mut().zip(&previous) {
+                let term = work.mul(&multiplier, term)?;
+                *value = work.add(value, &term)?;
+            }
+        }
+        previous = moment;
+        moment = next;
+    }
+    Ok(trim(result))
+}
+
+/// Reference coefficient check using the finite Gaussian pairing formula,
+/// independently of the moment recurrence used by the generator:
+/// [d^r] M_n = n!/(r!*2^j*j!) * q^(n-j), n=r+2*j.
+///
+/// This checks the whole polynomial, not sampled frequencies. Together with
+/// the original rational polynomial grammar and strictly negative quadratic
+/// coefficient, every source is entire and has integrable Gaussian tails.
+/// It is a direct catalog identity check, not a portable proof certificate.
+fn check_gaussian_weight<M: BudgetMeter>(
+    weight: &[BigRational],
+    q: &BigRational,
+    candidate: &[BigRational],
+    work: &mut Work<'_, M>,
+) -> Result<()> {
+    if weight.is_empty()
+        || weight.len() > MAX_GAUSSIAN_WEIGHT_DEGREE + 1
+        || candidate.is_empty()
+        || candidate.len() > weight.len()
+        || (candidate.len() > 1 && candidate.last().is_some_and(Zero::is_zero))
+        || !q.is_positive()
+    {
+        return Err(FourierError::Refused("invalid Gaussian weight proposal"));
+    }
+    for power in 0..weight.len() {
+        let mut expected = BigRational::zero();
+        for degree in (power..weight.len()).step_by(2) {
+            let pairs = (degree - power) / 2;
+            let mut factor = work.pow(q, (degree - pairs) as i32)?;
+            for index in power + 1..=degree {
+                factor = work.mul(&factor, &BigRational::from(index as i64))?;
+            }
+            for index in 1..=pairs {
+                factor = work.div(&factor, &BigRational::from((2 * index) as i64))?;
+            }
+            let term = work.mul(&weight[degree], &factor)?;
+            expected = work.add(&expected, &term)?;
+        }
+        let zero = BigRational::zero();
+        let actual = candidate.get(power).unwrap_or(&zero);
+        if actual.metered_cmp(&expected, work)?.is_ne() {
+            return Err(FourierError::Refused(
+                "Gaussian weight differs from its complete moment identity",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn gaussian_product_factors<'a, M: BudgetMeter>(
+    source: &'a Expr,
+    factors: &mut Vec<&'a Expr>,
+    work: &mut Work<'_, M>,
+) -> Result<()> {
+    work.charge(Dimension::ComputeSteps, 1)?;
+    if let Expr::Mul(children) = source {
+        for child in children {
+            gaussian_product_factors(child, factors, work)?;
+        }
+    } else {
+        work.allocate(1, std::mem::size_of::<&Expr>() as u64)?;
+        factors
+            .try_reserve(1)
+            .map_err(|_| FourierError::Refused("Gaussian source factor allocation"))?;
+        factors.push(source);
+    }
+    Ok(())
+}
+
+/// Select only products with a genuine polynomial weight. Scalar-only
+/// products continue through the existing Gaussian/bilateral/Cauchy catalog.
+/// All original factors are parsed before zero coefficients may disappear.
+fn weighted_gaussian<M: BudgetMeter>(
+    source: &Expr,
+    variable: &Symbol,
+    frequency: &Symbol,
+    work: &mut Work<'_, M>,
+) -> Result<Option<Expr>> {
+    let mut factors = Vec::new();
+    gaussian_product_factors(source, &mut factors, work)?;
+    let mut exponential = None;
+    let mut has_weight = false;
+    for (index, factor) in factors.iter().enumerate() {
+        if let Expr::Function(name, arguments) = factor
+            && name == "exp"
+            && arguments.len() == 1
+        {
+            if exponential.replace((index, &arguments[0])).is_some() {
+                return Ok(None);
+            }
+        } else if number(factor, work)?.is_none() {
+            has_weight = true;
+        }
+    }
+    let Some((exponential_index, exponent)) = exponential.filter(|_| has_weight) else {
+        return Ok(None);
+    };
+    let coefficients = polynomial(exponent, variable, work)?;
+    if coefficients.len() != 3 || !coefficients[2].is_negative() {
+        return Err(FourierError::Unsupported(
+            "a weighted Gaussian without strictly positive exact decay",
+        ));
+    }
+    let mut weight = vec![BigRational::one()];
+    for (index, factor) in factors.iter().enumerate() {
+        if index != exponential_index {
+            let factor = polynomial_bounded(factor, variable, MAX_GAUSSIAN_WEIGHT_DEGREE, work)?;
+            weight =
+                polynomial_product_bounded(&weight, &factor, MAX_GAUSSIAN_WEIGHT_DEGREE, work)?;
+        }
+    }
+    work.catalog_term()?;
+    let twice_decay = work.mul(&BigRational::from(-2), &coefficients[2])?;
+    let q = work.div(&BigRational::one(), &twice_decay)?;
+    let candidate = gaussian_weight_candidate(&weight, &q, work)?;
+    check_gaussian_weight(&weight, &q, &candidate, work)?;
+
+    // Evaluate the checked polynomial at the exact complex linear form.
+    // The sign is fixed by the requested kernel, never by source formatting.
+    let mut terms = Vec::new();
+    work.allocate(candidate.len(), 128 * candidate.len() as u64)?;
+    terms
+        .try_reserve_exact(candidate.len())
+        .map_err(|_| FourierError::Refused("Gaussian output term allocation"))?;
+    for (power, coefficient) in candidate.iter().enumerate() {
+        if coefficient.is_zero() {
+            continue;
+        }
+        let coefficient = work.scalar(coefficient)?;
+        if power == 0 {
+            terms.push(coefficient);
+            continue;
+        }
+        let sign = match work.direction {
+            FourierDirection::Forward => -2,
+            FourierDirection::Inverse => 2,
+        };
+        let sign = work.scalar(&BigRational::from(sign))?;
+        let pi = work.constant(Constant::Pi)?;
+        let imaginary = work.constant(Constant::I)?;
+        let frequency = work.symbol(frequency)?;
+        let phase = work.product(vec![sign, pi, imaginary, frequency])?;
+        let linear = work.scalar(&coefficients[1])?;
+        let argument = work.sum(vec![linear, phase])?;
+        let monomial = if power == 1 {
+            argument
+        } else {
+            work.power(argument, BigRational::from(power as i64))?
+        };
+        terms.push(work.product(vec![coefficient, monomial])?);
+    }
+    let weight = work.sum(terms)?;
+    let gaussian = gaussian(&coefficients, frequency, work)?;
+    Ok(Some(work.product(vec![weight, gaussian])?))
+}
+
 fn bilateral_exponential<M: BudgetMeter>(
     exponent: AbsoluteExponent,
     frequency: &Symbol,
@@ -797,6 +1012,9 @@ fn transform<M: BudgetMeter>(
             work.sum(values)
         }
         Expr::Mul(children) => {
+            if let Some(value) = weighted_gaussian(source, variable, frequency, work)? {
+                return Ok(value);
+            }
             let mut coefficient = BigRational::one();
             let mut dependent = None;
             for child in children {
@@ -933,6 +1151,48 @@ pub fn inverse_fourier_transform_l1(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fsym_core::BigInt;
+
+    #[test]
+    fn gaussian_weight_reference_rejects_incomplete_and_changed_moments() {
+        // P=3-2*x+x^2+4*x^3, a=2. Independently evaluated first moments
+        // give 13/4+d/4+d^2/16+d^3/16, d=b+/-2*pi*I*k.
+        let weight: Vec<_> = [3, -2, 1, 4].map(BigRational::from).into();
+        let q = BigRational::new(1.into(), 4.into());
+        let candidate = vec![
+            BigRational::new(13.into(), 4.into()),
+            BigRational::new(1.into(), 4.into()),
+            BigRational::new(1.into(), 16.into()),
+            BigRational::new(1.into(), 16.into()),
+        ];
+        let mut meter = Unbounded;
+        let mut work = Work::new(&mut meter, FourierDirection::Forward);
+        check_gaussian_weight(&weight, &q, &candidate, &mut work).unwrap();
+        for index in 0..candidate.len() {
+            let mut changed = candidate.clone();
+            changed[index] += BigRational::new(1.into(), BigInt::from(1) << 200u32);
+            assert!(matches!(
+                check_gaussian_weight(&weight, &q, &changed, &mut work),
+                Err(FourierError::Refused(_)),
+            ));
+        }
+        for shortened in [&candidate[..0], &candidate[..2], &candidate[..3]] {
+            assert!(matches!(
+                check_gaussian_weight(&weight, &q, shortened, &mut work),
+                Err(FourierError::Refused(_)),
+            ));
+        }
+        let mut wrong_weight = weight.clone();
+        wrong_weight[1] = BigRational::from(2);
+        assert!(check_gaussian_weight(&wrong_weight, &q, &candidate, &mut work).is_err());
+        for wrong_q in [
+            BigRational::zero(),
+            -q,
+            BigRational::new(1.into(), 5.into()),
+        ] {
+            assert!(check_gaussian_weight(&weight, &wrong_q, &candidate, &mut work).is_err());
+        }
+    }
 
     #[test]
     fn cauchy_reconstruction_rejects_wrong_center_width_and_original_source() {
