@@ -3368,7 +3368,8 @@ the corresponding positive-sign kernel. The generator builds Gaussian
 moments recursively; a separate finite pairing formula checks every
 polynomial coefficient before the result is returned. The degree bound
 applies to the weight, while the exponent remains quadratic. Unsupported
-weights and original source-domain violations remain unevaluated.
+weights retain the original unevaluated source; undefined original
+expressions and operational failures refuse explicitly.
 
 Translations retain the exact phase `exp(-2*pi*I*center*k)`. The bridge
 preserves typed symbols and original source arguments, checks convergence

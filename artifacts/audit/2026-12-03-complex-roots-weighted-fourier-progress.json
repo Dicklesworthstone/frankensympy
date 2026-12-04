@@ -1,0 +1,269 @@
+{
+  "date": "2026-12-03",
+  "kind": "bounded-implementation-progress",
+  "baseline_commit": "f752038303793fa2da32fa20f816f97326ce13d7",
+  "implementation_commits": [
+    {
+      "sha": "d84afc776fadc81d4c9b918a7681bfb237b77f35",
+      "subject": "feat(calculus): verify polynomial-weighted Gaussian Fourier transforms"
+    },
+    {
+      "sha": "ecf6674b04beaa2e5038b431ae54301b53165591",
+      "subject": "test(calculus): cover checked weighted Gaussian Fourier identities"
+    },
+    {
+      "sha": "1e949f2bde46fb268da23e40409889444c05e187",
+      "subject": "test(python): exercise weighted Gaussian Fourier transform contracts"
+    },
+    {
+      "sha": "4a943bc3fd577875a70709cebdb587d1bab347d3",
+      "subject": "fix(calculus): normalize exact Gaussian Fourier phase powers"
+    },
+    {
+      "sha": "f01c4e76fc835c67cf93593b9de9ede95260894c",
+      "subject": "feat(solvers): check complete bounded complex polynomial roots"
+    },
+    {
+      "sha": "2fd2a0d71b134084bcc889532736b20de980515b",
+      "subject": "feat(python): support high-precision complete complex nroots"
+    },
+    {
+      "sha": "5d26e75a188013adfe893c3b1a3ca4f6bc333686",
+      "subject": "fix(tests): restore renamed factory descriptors after callback checks"
+    },
+    {
+      "sha": "998d08815f1edab61102ff6d80c94f26f3e5d8e2",
+      "subject": "fix(solvers): verify deflated sources for repeated complex roots"
+    }
+  ],
+  "scope": {
+    "weighted_gaussian_fourier": {
+      "workstream": "WS18",
+      "bead": "fra-a5x",
+      "source": "P(x)*exp(-a*x^2+b*x+c), rational coefficients, a>0",
+      "weight_degree_max": 16,
+      "directions": [
+        "forward cycles-per-unit",
+        "inverse cycles-per-unit"
+      ],
+      "acceptance": "Moment recurrence checked coefficient by coefficient against a separate finite pairing formula; original source and domain admission retained."
+    },
+    "complex_nroots": {
+      "workstream": "WS19",
+      "bead": "fra-7kf",
+      "public_precision_digits": [
+        16,
+        512
+      ],
+      "rational_nonreal_degree_max": 4,
+      "existing_all_real_degree_max": 64,
+      "input_coefficient_bits_max": 4096,
+      "acceptance": "Complete real RUR for Re(Q)=Im(Q)=0, with independently checked Q/P zero-set equivalence after candidate deflation, independently bound original polynomial P, independently checked original-P derivative multiplicities, and checked algebraic component rounding.",
+      "publication": "Original polynomial/source/domain/class owners, captured request and decimal assembler implementation rechecked through publication.",
+      "limits": "Existing real-root preflight has its own bounded native work; the complex composition and lifting charge the captured request cumulatively. Higher nonreal degree and unsupported representations refuse explicitly."
+    }
+  },
+  "evidence_scope": "In-process checked compositions; no new portable proof certificate, certified compatibility profile, performance claim or workstream closure.",
+  "toolchain": "nightly-2026-08-20",
+  "dependencies": "No dependency or lockfile changes.",
+  "validation": {
+    "initial_fourier": {
+      "command": "cargo test --locked -p fsym-calculus --test weighted_gaussian_fourier",
+      "exit_code": 101,
+      "passed": 9,
+      "failed": 3,
+      "discrepancy": "Held centered phase powers were not distributed by the existing general expander. One exact Gaussian mass expectation used an equivalent unnormalized radical form."
+    },
+    "corrected_fourier": {
+      "command": "cargo test --locked -p fsym-calculus --test weighted_gaussian_fourier",
+      "exit_code": 0,
+      "passed": 12,
+      "failed": 0,
+      "source_blob": "5e03cf758f2e9e55274d0dddd5c6c187240ab4cd",
+      "test_blob": "cb296831ca6b2af646005b209fc464f8d36d8291",
+      "cleanup": "Confirmed owned process group absent."
+    },
+    "complex_native": {
+      "status": "passed",
+      "source_blob": "3f0643a982db1c160c76468f9a64805a5782e847",
+      "final_test_blob": "50f09d2406995160e31a3a2812b32dacacfe254f",
+      "passed": 13,
+      "failed": 0,
+      "runs": [
+        {
+          "command": "cargo test --locked -p fsym-solvers --test complex_roots",
+          "exit_code": 0,
+          "passed": 12,
+          "failed": 0,
+          "seconds": 104.38,
+          "test_blob": "05917a16edbd4579a464e98535da6db19a8d8d6b"
+        },
+        {
+          "command": "cargo test --locked -p fsym-solvers --test complex_roots repeated_quadratic_preserves_original_scale_and_multiplicity",
+          "exit_code": 0,
+          "passed": 1,
+          "failed": 0,
+          "filtered_out": 12,
+          "test_blob": "50f09d2406995160e31a3a2812b32dacacfe254f"
+        }
+      ],
+      "cleanup": "Confirmed owned process group absent after both successful commands.",
+      "prior_discrepancies": [
+        "Two bounded usize-to-BigInt conversions and one BigInt shift count used unsupported native wrapper types; fixed with u64 and u32 operands.",
+        "Original repeated mixed quartic exhausted the existing 20M RUR lex-generation envelope; the initial runtime suite passed 11 and failed 1.",
+        "General Yun precharging then exhausted the unchanged cumulative envelope for the tiny quadratic; that intermediate suite passed 11 and failed 1."
+      ],
+      "correction": "Candidate deflation is independently checked by Q|P and P|Q^deg(P), with product identities, original leading coefficient and both Horner equations. Original derivative multiplicities and completeness are retained. An exact quadratic candidate path avoids unnecessary Yun precharging. No work limit or expected mathematical result was increased or weakened.",
+      "correction_commit": "998d08815f1edab61102ff6d80c94f26f3e5d8e2"
+    },
+    "fourier_checker_mutant": {
+      "command": "cargo test --locked -p fsym-calculus --lib gaussian_weight_reference_rejects_incomplete_and_changed_moments",
+      "status": "passed",
+      "exit_code": 0,
+      "passed": 1,
+      "failed": 0,
+      "cleanup": "Confirmed owned process group absent."
+    },
+    "fourier_existing_regressions": {
+      "command": "cargo test --locked -p fsym-calculus --test fourier_catalog --test inverse_fourier --test half_line_transforms --test hankel_transforms",
+      "status": "passed",
+      "exit_code": 0,
+      "passed": 43,
+      "failed": 0,
+      "targets": {
+        "fourier_catalog": 12,
+        "inverse_fourier": 11,
+        "half_line_transforms": 10,
+        "hankel_transforms": 10
+      },
+      "cleanup": "Confirmed owned process group absent."
+    },
+    "public_extension": {
+      "status": "build_killed",
+      "runtime_python": "3.12.16",
+      "command": "cargo build --locked -p fsym-python --features extension-module -j1",
+      "exit_code": 101,
+      "blocker": "rustc compiling the pinned asupersync library received signal 9 (SIGKILL); there was no Rust source diagnostic. The guard did not request termination. Memory cgroup counters were unavailable, so OOM is not asserted.",
+      "produced_extension": false,
+      "public_pytest_executed": false,
+      "cleanup": "Confirmed owned process group absent.",
+      "scope": "Original full production crate and pinned donor graph; no substitute or reduced extension."
+    },
+    "python_syntax": {
+      "status": "passed",
+      "files": [
+        "python/sympy/polys/rootoftools.py",
+        "python/sympy/__init__.py",
+        "python/tests/test_nroots_high_precision_real.py",
+        "python/tests/test_nroots_high_precision_complex.py",
+        "python/tests/test_weighted_gaussian_fourier.py",
+        "python/tests/test_numeric_hybrid_callbacks.py"
+      ]
+    },
+    "source_review": {
+      "status": "completed",
+      "reviewers": "Independent reciprocal review of the mathematical composition, exact phase normalization, public source/session guards and assembler mutation protection."
+    },
+    "workspace": {
+      "status": "not_green",
+      "prior_remote_ci_run": 47242518458,
+      "formatting_job": 144736700237,
+      "formatting_issue": "Pre-existing formatting differences in 12 files on the earlier Fourier commit; no whole-workspace formatting pass is claimed.",
+      "clippy": "The full workspace Clippy gate did not complete; its earlier remote job stopped at formatting, and the local scoped attempt stopped in existing fsym-core lints.",
+      "unit_gate": "The full workspace runtime gate did not complete. The earlier remote G2 job was skipped after G1 failure, and the full local donor graph could not build.",
+      "check": {
+        "command": "cargo check --workspace --all-targets --locked -j1",
+        "exit_code": 101,
+        "status": "blocked",
+        "blocker": "Same external SIGKILL in pinned asupersync; no owned-file Rust diagnostic, no guard stop, owned group absent."
+      }
+    },
+    "prior_public_ci": {
+      "commit": "1e949f2bde46fb268da23e40409889444c05e187",
+      "run": 47242518458,
+      "job": 144736700278,
+      "full_extension_built": true,
+      "callback_result": "107 passed, one teardown error",
+      "matrix_result": "329 passed",
+      "scope": "The recorded extension build, 107 callback passes and 329 matrix passes are from the earlier Fourier commit. They do not establish execution of either new feature's public test suite; final public runtime validation of both additions remains unconfirmed.",
+      "discrepancy": "pytest monkeypatch tried to delete a renamed type's __name__ descriptor. Fixed by explicit try/finally restoration while retaining all original assertions.",
+      "correction_commit": "5d26e75a188013adfe893c3b1a3ca4f6bc333686"
+    },
+    "local_formatter": {
+      "command": "cargo fmt --check",
+      "exit_code": 1,
+      "reported_differences": [
+        "tests/optimization_search_session.rs"
+      ],
+      "scope_note": "This local command failed; it is not a whole-workspace or feature-formatting pass. The owned complex source and tests were separately formatted with the pinned rustfmt."
+    },
+    "bridge_typecheck": {
+      "status": "blocked",
+      "command": "cargo check --locked -p fsym-python --features extension-module -j1",
+      "exit_code": 101,
+      "blocker": "Pinned asupersync rustc received SIGKILL before fsym-python was checked; no Rust source diagnostic. Guard did not request termination; owned group absent."
+    },
+    "scoped_clippy": {
+      "command": "cargo clippy --locked -p fsym-solvers -p fsym-calculus --all-targets -j1 -- -D warnings",
+      "exit_code": 101,
+      "status": "blocked_by_existing_dependency_lints",
+      "diagnostics": [
+        {
+          "file": "crates/fsym-core/src/root_certificate/floating_enclosure.rs",
+          "line": 96,
+          "lint": "clippy::type_complexity"
+        },
+        {
+          "file": "crates/fsym-core/src/root_certificate/extremum.rs",
+          "line": 191,
+          "lint": "clippy::too_many_arguments"
+        }
+      ],
+      "feature_modules_reached": false,
+      "changes_to_lint_policy": false,
+      "cleanup": "Confirmed owned process group absent."
+    },
+    "remote_ci": {
+      "code_commit": "998d08815f1edab61102ff6d80c94f26f3e5d8e2",
+      "run_id": 47249691170,
+      "status_at_last_read": "queued",
+      "observed_at_utc": "2026-12-04T02:28:34Z",
+      "url": "https://github.com/Dicklesworthstone/frankensympy/actions/runs/47249691170",
+      "claim": "No successful public runtime or full-workspace result is claimed.",
+      "read_only_verification": {
+        "run_id": 47249691248,
+        "status": "completed",
+        "conclusion": "success",
+        "scope": "Remote main identity only; not a functional test pass."
+      }
+    },
+    "native_case_total": {
+      "passed": 69,
+      "failed_in_final_runs": 0,
+      "fourier": 56,
+      "complex": 13,
+      "note": "13 complex cases were executed in a 12-case full run followed by the newly added one-case filtered run; this is not a claim that the final 13-case file was run in one invocation."
+    }
+  },
+  "environment_limits": [
+    "Initial workspace builds hit shared-disk exhaustion and host transport resets.",
+    "Later attempts had delayed log visibility. Wrapper-only interruption receipts did not establish child termination; those attempts are not counted as successful validation.",
+    "Corrected guarded runs record the owned PID/process group, mirror output, and inspect actual command exits and cleanup."
+  ],
+  "disposition": {
+    "bead_statuses": "unchanged; fra-a5x and fra-7kf remain open",
+    "claim_tiers": "unchanged",
+    "profile_and_workstream_gates": "remain open"
+  },
+  "architecture_review": [
+    "COMPREHENSIVE_PLAN_FOR_FRANKENSYMPY.md",
+    "docs/CONSTITUTION.md",
+    "docs/SOURCE_PROJECT_AUDIT.md",
+    "docs/WORKSTREAM_GRAPH.md",
+    "registries/workstreams.toml",
+    "registries/claims.toml",
+    ".beads/issues.jsonl"
+  ],
+  "last_feature_commit": "998d08815f1edab61102ff6d80c94f26f3e5d8e2",
+  "commands_note": "Commands are shown in portable repository-relative form; the guarded local invocations supplied the checkout manifest, isolated Cargo paths, one build job and serial test execution. Successful runs were observed through actual terminal status, not inferred from log presence."
+}
