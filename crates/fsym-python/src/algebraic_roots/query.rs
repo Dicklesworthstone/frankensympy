@@ -13,6 +13,7 @@ use fsym_core::{BigRational, Expr};
 use num_traits::{Signed, Zero};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::types::PyList;
 
 struct QueryMeter<'py, 'session> {
     py: Python<'py>,
@@ -31,6 +32,14 @@ impl<'py, 'session> QueryMeter<'py, 'session> {
             local: Budget::new(limits),
             failure: None,
         }
+    }
+
+    fn complex(py: Python<'py>, session: Option<&'session PySupervisedCallbackSession>) -> Self {
+        let mut result = Self::new(py, session);
+        let mut limits = BudgetLimits::uniform(512 * 1024 * 1024, 0);
+        limits.dimensions[Dimension::ComputeSteps.index()] = 200_000_000;
+        result.local = Budget::new(limits);
+        result
     }
 
     fn forward(&mut self, steps: u64) -> Result<(), MeterError> {
@@ -118,6 +127,67 @@ fn rational(value: Option<&PyExpr>, meter: &mut impl BudgetMeter) -> PyResult<Op
         Expr::Rational(q) => q.clone(),
         _ => unreachable!(),
     }))
+}
+
+/// Complete bounded complex roots of exact rational coefficient input.
+///
+/// The native composition checks both real equations, complete algebraic
+/// coordinate coverage, original multiplicities and component rounding before
+/// this bridge copies any decimal output. Both phases share the captured
+/// request's cumulative work ledger when one is active. Returned strings are
+/// rounded values, not a portable certificate or an exact complex-root order.
+#[pyfunction]
+#[pyo3(signature = (values, digits, session=None))]
+pub fn complex_roots_decimal_native(
+    py: Python<'_>,
+    values: &Bound<'_, PyList>,
+    digits: u32,
+    session: Option<PyRef<'_, PySupervisedCallbackSession>>,
+) -> PyResult<Vec<(String, String, usize)>> {
+    use fsym_solvers::complex_roots::{MAX_COMPLEX_ROOT_DEGREE, metered_complex_root_decimals};
+
+    let mut generator = QueryMeter::complex(py, session.as_deref());
+    let mut verifier = QueryMeter::complex(py, session.as_deref());
+    let output = (|| {
+        generator.checkpoint().map_err(crate::to_value_error)?;
+        if values.is_empty() || values.len() > MAX_COMPLEX_ROOT_DEGREE + 1 {
+            return Err(PyValueError::new_err(
+                "high-precision complex roots support degree at most four",
+            ));
+        }
+        // The bounded literal reader admits at most 4096 bits per component.
+        // Reserve those copies before extracting Python-owned expressions.
+        charge(&mut generator, values.len() + 1, (values.len() + 1) * 2048)?;
+        let coefficients = super::coefficients(values)?;
+        let checked =
+            metered_complex_root_decimals(&coefficients, digits, &mut generator, &mut verifier)
+                .map_err(crate::to_value_error)?;
+        let bytes = checked.roots().iter().try_fold(0usize, |total, root| {
+            total
+                .checked_add(root.real().decimal().len())
+                .and_then(|value| value.checked_add(root.imaginary().decimal().len()))
+        });
+        let bytes = bytes.ok_or_else(|| PyValueError::new_err("complex root output overflow"))?;
+        charge(&mut generator, checked.roots().len() + 1, bytes + 1024)?;
+        let mut result = Vec::new();
+        result
+            .try_reserve_exact(checked.roots().len())
+            .map_err(|_| PyValueError::new_err("complex root output allocation refused"))?;
+        for root in checked.roots() {
+            result.push((
+                root.real().decimal().to_owned(),
+                root.imaginary().decimal().to_owned(),
+                root.multiplicity(),
+            ));
+        }
+        generator.checkpoint().map_err(crate::to_value_error)?;
+        verifier.checkpoint().map_err(crate::to_value_error)?;
+        Ok(result)
+    })();
+    match generator.failure.or(verifier.failure) {
+        Some(error) => Err(error),
+        None => output,
+    }
 }
 
 /// Convert the original typed polynomial once, preserve the public query and

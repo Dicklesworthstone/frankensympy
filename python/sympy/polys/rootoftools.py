@@ -576,12 +576,14 @@ _NROOTS_POLY_METHODS = tuple(
 _NROOTS_NATIVE = tuple(
     (name, getattr(_core._native, name)) for name in (
         "real_root_coefficients_native", "real_roots_isolate_native",
-        "real_root_decimal_native", "ideal_source_preflight_native",
+        "real_root_decimal_native", "complex_roots_decimal_native", "ideal_source_preflight_native",
         "ideal_source_arguments_native", "evalf_complex_decimal_native",
         "Mul", "Pow", "py_integer",
     )
 )
 _NROOTS_FLOAT = _core._ExactDecimalFloat
+_NROOTS_ASSEMBLE = _core._assemble_decimal_pair
+_NROOTS_ASSEMBLE_IMPLEMENTATION = _nroots_implementation(_NROOTS_ASSEMBLE)
 
 
 def _nroots_original_interfaces():
@@ -600,29 +602,41 @@ def _nroots_original_interfaces():
             raise TypeError("high-precision nroots requires original polynomial implementations")
     if _core._ExactDecimalFloat is not _NROOTS_FLOAT:
         raise TypeError("high-precision nroots requires the original decimal Float implementation")
+    if _core._assemble_decimal_pair is not _NROOTS_ASSEMBLE:
+        raise TypeError("high-precision nroots requires original complex decimal assembly")
+    assembly = _nroots_implementation(_NROOTS_ASSEMBLE)
+    if (len(assembly) != len(_NROOTS_ASSEMBLE_IMPLEMENTATION)
+            or any(a is not b for a, b in zip(assembly, _NROOTS_ASSEMBLE_IMPLEMENTATION))):
+        raise TypeError("high-precision nroots requires original complex decimal assembly")
     if any(vars(_core._native).get(name) is not function for name, function in _NROOTS_NATIVE):
         raise TypeError("high-precision nroots requires original native root interfaces")
 
 
-def _high_precision_real_nroots(source, digits, maxsteps):
-    """Complete all-real numerical roots using existing exact native checks.
+def _high_precision_nroots(source, digits, maxsteps):
+    """Complete numerical roots using existing exact native checks.
 
     No factorization, binary64 candidate, proximity ordering or numerical
-    imaginary-part cleanup participates in this selected lane. Each native
-    operation retains its existing fixed work/growth/refinement envelope;
-    this adapter does not claim a caller-owned cumulative native budget.
+    imaginary-part cleanup participates in this selected lane. All-real roots
+    retain their existing degree-64 isolation path. A nonreal root set of
+    degree at most four uses complete real/imaginary polynomial-system
+    verification followed by independently checked algebraic decimals.
+    Each native operation retains its fixed work/growth/refinement envelope;
+    the complex composition also charges the active request cumulatively.
+    This adapter does not claim one native budget across the older real-root
+    preflight and the new complex composition.
     """
     from .polytools import _IdealQuotientSnapshot, _rational_ideal_source
     from ..core import Dummy, _surface_binding_key
 
     if digits > 512:
-        raise NotImplementedError("high-precision all-real nroots supports at most 512 digits")
+        raise NotImplementedError("high-precision nroots supports at most 512 digits")
     if maxsteps != 50:
         raise NotImplementedError(
             "high-precision nroots accepts only the default maxsteps=50; "
             "exact native isolation and refinement use their own bounded limits"
         )
     _nroots_original_interfaces()
+    session = _core._active_callback_session()
     kind = type(source)
     domain = None
     if kind is _NrootsPoly or kind is _NrootsPurePoly:
@@ -656,6 +670,8 @@ def _high_precision_real_nroots(source, digits, maxsteps):
         # checks, so a mutable original cannot publish stale numerical roots.
         _core._charge_nested_if_active(1)
         _nroots_original_interfaces()
+        if _core._active_callback_session() is not session:
+            raise RuntimeError("high-precision nroots evaluation session changed")
         if any(type(node) is not owner for node, owner in classes):
             raise RuntimeError("high-precision nroots source class changed during evaluation")
         snapshot.unchanged()
@@ -687,10 +703,29 @@ def _high_precision_real_nroots(source, digits, maxsteps):
     unchanged()
     degree = len(coefficients) - 1
     if sum(multiplicity for _, _, multiplicity in roots) != degree:
-        raise NotImplementedError(
-            "high-precision nroots requires the complete polynomial root set to be real; "
-            "mixed or nonreal roots currently support at most 15 digits"
+        if degree > 4:
+            raise NotImplementedError(
+                "high-precision mixed or nonreal nroots supports degree at most four"
+            )
+        complex_roots = _core._native.complex_roots_decimal_native(coefficients, digits, session)
+        unchanged()
+        if sum(multiplicity for _, _, multiplicity in complex_roots) != degree:
+            raise RuntimeError("checked complex roots do not cover the original degree")
+        _core._charge_nested_if_active(
+            1 + sum(len(real) + len(imaginary) + multiplicity
+                    for real, imaginary, multiplicity in complex_roots)
         )
+        unchanged()
+        result = []
+        for real, imaginary, multiplicity in complex_roots:
+            if imaginary == "0":
+                value = _NROOTS_FLOAT(_core._format_decimal(real, digits), digits)
+            else:
+                value = _NROOTS_ASSEMBLE((real, imaginary), digits)
+            unchanged()
+            result.extend([value] * multiplicity)
+        unchanged()
+        return result
     result = []
     for index, (_, _, multiplicity) in enumerate(roots):
         if degree == 1:

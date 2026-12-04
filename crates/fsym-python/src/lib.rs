@@ -2530,6 +2530,10 @@ fn fsym_python(m: &Bound<'_, PyModule>) -> PyResult<()> {
         algebraic_roots::real_root_analysis_native,
         m
     )?)?;
+    m.add_function(wrap_pyfunction!(
+        algebraic_roots::complex_roots_decimal_native,
+        m
+    )?)?;
     m.add_class::<algebraic_roots::PyAlgebraicValue>()?;
     m.add_class::<algebraic_roots::PyAlgebraicExpressionValue>()?;
     m.add_function(wrap_pyfunction!(
@@ -2576,7 +2580,10 @@ fn fsym_python(m: &Bound<'_, PyModule>) -> PyResult<()> {
         ideal_operations::ideal_quotient_native,
         m
     )?)?;
-    m.add_function(wrap_pyfunction!(ideal_operations::ideal_saturation_by_ideal_native, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        ideal_operations::ideal_saturation_by_ideal_native,
+        m
+    )?)?;
     m.add_function(wrap_pyfunction!(
         ideal_operations::ideal_saturation_native,
         m

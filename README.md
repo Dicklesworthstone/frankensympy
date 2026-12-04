@@ -3346,7 +3346,8 @@ portable proof-kernel certificates.
 
 `fourier_transform(f, x, k)` uses the documented cycles-per-unit kernel
 `exp(-2*pi*I*k*x)`. Its bounded native catalog admits exact rational quadratic
-Gaussians `exp(-a*x**2 + b*x + c)` with `a > 0`, and affine absolute-value
+Gaussians `P(x)*exp(-a*x**2 + b*x + c)` with `a > 0` and a rational
+polynomial weight `P` of degree at most 16, and affine absolute-value
 exponentials `exp(c - a*Abs(b*x + d))` with `a > 0` and `b != 0`, together
 with finite sums and rational amplitudes. For example:
 
@@ -3358,7 +3359,16 @@ gaussian = fourier_transform(exp(-x**2), x, k)
 # Mathematically: sqrt(pi) * exp(-pi**2 * k**2)
 bilateral = fourier_transform(exp(-Abs(x)), x, k)
 # Mathematically: 2 / (1 + 4*pi**2 * k**2)
+weighted = fourier_transform(x**2 * exp(-x**2), x, k)
+# Mathematically: sqrt(pi) * (1/2 - pi**2*k**2) * exp(-pi**2*k**2)
 ```
+
+Polynomial weights are also admitted by `inverse_fourier_transform` with
+the corresponding positive-sign kernel. The generator builds Gaussian
+moments recursively; a separate finite pairing formula checks every
+polynomial coefficient before the result is returned. The degree bound
+applies to the weight, while the exponent remains quadratic. Unsupported
+weights and original source-domain violations remain unevaluated.
 
 Translations retain the exact phase `exp(-2*pi*I*center*k)`. The bridge
 preserves typed symbols and original source arguments, checks convergence
@@ -3774,10 +3784,11 @@ limits.
 
 ---
 
-## High precision real polynomial roots (development)
+## High precision polynomial roots (development)
 
 `nroots` and `Poly.nroots` now support 16–512 significant digits for bounded
-exact QQ/ZZ univariate polynomials whose complete root set is real.
+exact QQ/ZZ univariate polynomials. All-real root sets admit degree at most
+64; mixed and nonreal root sets admit degree at most four.
 
 ```python
 from sympy import Poly, Symbol, nroots
@@ -3786,6 +3797,9 @@ x = Symbol("x")
 roots = nroots(x**2 - 2, n=80)
 repeated = Poly((x - 1)**3 * (x + 2), x).nroots(n=60)
 assert len(repeated) == 4
+complex_pair = nroots(x**2 + 2, n=80)
+mixed = Poly((x - 2)**2 * (x**2 + 1), x).nroots(n=60)
+assert len(complex_pair) == 2 and len(mixed) == 4
 ```
 
 Native exact isolation establishes the complete real root count, ordering
@@ -3796,14 +3810,27 @@ rounding, including finite values outside binary64's range. Results retain
 their decimal text and requested precision; they are rounded approximations,
 not enclosing intervals or portable certificates.
 
-The lane admits degree at most 64 and coefficients of at most 4096 bits.
-Mixed or nonreal root sets refuse explicitly at these precisions rather than
-returning an incomplete real subset. The existing path for requests up to
+For a mixed or nonreal root set, the native lane splits the original
+polynomial into exact real and imaginary equations. An independently
+checked real univariate representation establishes the complete set of
+algebraic coordinate pairs. Separate derivative checks recover original
+multiplicities, whose sum must equal the polynomial degree. Real and
+imaginary components are then rounded from checked exact enclosures.
+Returned roots are displayed with real roots first, followed by the rounded
+real and imaginary components; this is not an exact algebraic ordering claim.
+
+Coefficients admit at most 4096 bits. Mixed or nonreal root sets above degree
+four refuse explicitly at these precisions, without returning an incomplete
+real subset. The existing path for requests up to
 15 digits remains available. High precision requests accept only the default
 `maxsteps=50`: the exact algorithm uses its existing bounded native work
 and refinement limits, rather than fifty numerical iterations. Nondefault
 `maxsteps` values refuse explicitly. Both `cleanup` settings preserve every
-root because the imaginary components are exactly zero.
+root. Imaginary components disappear only when exact algebraic checks prove
+they are zero; tiny nonzero components are retained. The complex composition's
+generation, independent checks, refinement and public lifting charge the
+captured request cumulatively. The existing real-root preflight retains its
+own native bounds. Resource exhaustion or cancellation remains terminal.
 
 The [numeric continuation record](artifacts/audit/2026-11-26-numeric-continuation-progress.json)
 records 60 passing focused cases against the genuine mathematical component

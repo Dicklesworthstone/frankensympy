@@ -325,6 +325,7 @@ jobs:
               "python/tests/test_public_evalf_budget.py",
               "python/tests/test_retained_decimal_arithmetic.py",
               "python/tests/test_nroots_high_precision_real.py",
+              "python/tests/test_nroots_high_precision_complex.py",
               "python/tests/test_complex_float_conversion.py",
               "python/tests/test_float_conversion_termination.py",
               "python/tests/test_surface.py::SurfaceTests::test_rsolve_and_complex_evalf",
@@ -380,7 +381,7 @@ jobs:
         run: cargo test --locked -p fsym-calculus --test reciprocal_function_programs --test tanh_programs --test tanh_legacy_artifacts --test inverse_derivative_programs --test inverse_derivative_legacy --test binder_differentiation -j1
       - name: Complete finite real rational systems
         run: |
-          cargo test --locked -p fsym-solvers --test real_rational --test rational_systems --test real_rur -j1
+          cargo test --locked -p fsym-solvers --test real_rational --test rational_systems --test real_rur --test complex_roots -j1
           cargo test --locked -p fsym-solvers --lib real_rational::tests -j1
           cargo test --locked -p frankensympy --test real_rational_session -j1
       - name: Complete principal rational-power inversion
@@ -469,7 +470,7 @@ jobs:
           cargo test --locked -p fsym-matrices --test rational_jordan -j1
           cargo test --locked -p fsym-proof-kernel --test sparse_determinant --test sparse_pseudoinverse --test sparse_least_squares_family --test structured_sparse -j1
           cargo test --locked -p fsym-matrices --test sparse_determinant --test sparse_pseudoinverse --test sparse_least_squares_family -j1
-          cargo test --locked -p fsym-calculus --test rational_laplace --test delayed_laplace --test distributional_laplace --test delayed_distributional_laplace --test rational_mellin --test forward_mellin --test fourier_catalog --test inverse_fourier -j1
+          cargo test --locked -p fsym-calculus --test rational_laplace --test delayed_laplace --test distributional_laplace --test delayed_distributional_laplace --test rational_mellin --test forward_mellin --test fourier_catalog --test inverse_fourier --test weighted_gaussian_fourier -j1
           cargo test --locked -p fsym-calculus --lib fourier::tests -j1
           cargo test --locked -p fsym-calculus --test exponential_summation --test geometric_summation --test rational_summation -j1
           cargo test --locked -p fsym-calculus --test binomial_summation -j1
@@ -601,6 +602,7 @@ jobs:
               "python/tests/test_hankel_transforms.py",
               "python/tests/test_fourier_transforms.py",
               "python/tests/test_inverse_fourier_transforms.py",
+              "python/tests/test_weighted_gaussian_fourier.py",
           ]))
           PY
       - name: Focused public mathematical regressions

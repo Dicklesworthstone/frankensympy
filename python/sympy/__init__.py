@@ -2129,7 +2129,13 @@ def nroots(f: Any, n: int = 15, maxsteps: int = 50, cleanup: bool = True) -> lis
     uses its native bounded work and refinement limits, not fifty numerical
     iterations. Nondefault maxsteps refuses explicitly. Both cleanup values
     preserve every root because all imaginary components are exactly zero.
-    Mixed or nonreal root sets remain outside this high-precision lane.
+    Mixed or nonreal root sets of degree at most four use complete exact
+    real/imaginary polynomial-system verification and independently checked
+    algebraic component rounding. Original multiplicities and exact zero
+    components are preserved. These results are displayed with real roots
+    first, then by their rounded real and imaginary components; this is not
+    an exact ordering contract for nonreal algebraic roots. Higher nonreal
+    degrees and exhausted exact-algebra envelopes refuse explicitly.
 
     Requests up to 15 digits retain the binary64 lane. It honors the
     iteration limit and raises the local ArithmeticError subclass
@@ -2148,9 +2154,9 @@ def nroots(f: Any, n: int = 15, maxsteps: int = 50, cleanup: bool = True) -> lis
     if type(cleanup) is not bool:
         raise TypeError("nroots cleanup must be a boolean")
     if n > 15:
-        from .polys.rootoftools import _high_precision_real_nroots
+        from .polys.rootoftools import _high_precision_nroots
 
-        return _high_precision_real_nroots(f, n, maxsteps)
+        return _high_precision_nroots(f, n, maxsteps)
 
     from .core import Half, NegativeOne, One, Zero
     from .polys import _finitefield
