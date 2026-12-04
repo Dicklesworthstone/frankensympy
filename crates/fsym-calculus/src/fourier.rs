@@ -790,6 +790,43 @@ fn gaussian_product_factors<'a, M: BudgetMeter>(
     Ok(())
 }
 
+/// Construct a centered moment as ordinary frequency monomials. Integer
+/// powers distribute over the phase product without any branch assumption;
+/// reducing I^n here avoids leaving held powers of a complex product for
+/// downstream general-purpose expansion to recognize.
+fn centered_gaussian_term<M: BudgetMeter>(
+    coefficient: &BigRational,
+    power: usize,
+    frequency: &Symbol,
+    work: &mut Work<'_, M>,
+) -> Result<Expr> {
+    let sign = match work.direction {
+        FourierDirection::Forward => -2,
+        FourierDirection::Inverse => 2,
+    };
+    let mut scale = work.pow(&BigRational::from(sign), power as i32)?;
+    if power % 4 >= 2 {
+        scale = work.mul(&scale, &BigRational::from(-1))?;
+    }
+    let coefficient = work.mul(coefficient, &scale)?;
+    let coefficient = work.scalar(&coefficient)?;
+    let pi = work.constant(Constant::Pi)?;
+    let frequency = work.symbol(frequency)?;
+    let (pi, frequency) = if power == 1 {
+        (pi, frequency)
+    } else {
+        (
+            work.power(pi, BigRational::from(power as i64))?,
+            work.power(frequency, BigRational::from(power as i64))?,
+        )
+    };
+    let mut factors = vec![coefficient, pi, frequency];
+    if !power.is_multiple_of(2) {
+        factors.push(work.constant(Constant::I)?);
+    }
+    work.product(factors)
+}
+
 /// Select only products with a genuine polynomial weight. Scalar-only
 /// products continue through the existing Gaussian/bilateral/Cauchy catalog.
 /// All original factors are parsed before zero coefficients may disappear.
@@ -847,6 +884,10 @@ fn weighted_gaussian<M: BudgetMeter>(
         .map_err(|_| FourierError::Refused("Gaussian output term allocation"))?;
     for (power, coefficient) in candidate.iter().enumerate() {
         if coefficient.is_zero() {
+            continue;
+        }
+        if power > 0 && coefficients[1].is_zero() {
+            terms.push(centered_gaussian_term(coefficient, power, frequency, work)?);
             continue;
         }
         let coefficient = work.scalar(coefficient)?;

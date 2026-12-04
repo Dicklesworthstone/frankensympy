@@ -58,7 +58,11 @@ fn first_four_moments_have_exact_cycles_normalization_and_kernel_sign() {
 #[test]
 fn every_admitted_degree_has_the_exact_centered_gaussian_mass() {
     // Variance 1/4 gives E[X^(2m)] = (2m-1)!!/4^m, while odd moments vanish.
-    let mass = parse("(pi/2)^(1/2)").unwrap();
+    // Both positive square roots are real, so this is exactly sqrt(pi/2).
+    // Use its separated radical form because at_zero has already simplified
+    // the returned mass, while expansion intentionally keeps fractional
+    // powers of products held.
+    let mass = parse("2^(1/2)*pi^(1/2)/2").unwrap();
     for degree in 0..=16 {
         let coefficient = if degree % 2 == 1 {
             BigRational::from(0)
