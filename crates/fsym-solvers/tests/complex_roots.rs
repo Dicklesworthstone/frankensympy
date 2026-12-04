@@ -174,6 +174,22 @@ fn quartic_roots_cover_all_four_signed_quadrants() {
 }
 
 #[test]
+fn repeated_quadratic_preserves_original_scale_and_multiplicity() {
+    // 3*(z-2)^2 has discriminant zero; Q=P'/2=3*z-6 keeps the source scale.
+    let original = coefficients(&[12, -12, 3]);
+    let result =
+        metered_complex_root_decimals(&original, 30, &mut Unbounded, &mut Unbounded).unwrap();
+    assert_eq!(result.coefficients(), original);
+    assert_eq!(result.roots().len(), 1);
+    let root = &result.roots()[0];
+    assert_eq!(root.multiplicity(), 2);
+    assert!(root.is_real());
+    assert_eq!(root.real().lower(), &q(2));
+    assert_eq!(root.real().upper(), &q(2));
+    assert_eq!(root.imaginary().decimal(), "0");
+}
+
+#[test]
 fn repeated_mixed_quartic_retains_original_not_real_scheme_multiplicity() {
     // (z-2)^2 (z^2+1) = z^4-4z^3+5z^2-4z+4.
     let result = solve(&[4, -4, 5, -4, 1], 30);
@@ -224,6 +240,19 @@ fn independent_composition_rejects_source_rebinding_and_omitted_roots() {
                 .is_err()
         );
     }
+    // Q=x^2+1 divides this P, but P has the additional root 2. The reverse
+    // divisibility check must reject it before any multiplicity-sum check.
+    assert!(matches!(
+        verify_complex_root_multiplicities(
+            &coefficients(&[-2, 1, -2, 1]),
+            representation,
+            &[1, 1],
+            &mut Unbounded,
+        ),
+        Err(ComplexRootError::InvalidCertificate(
+            "root source omits an original complex root"
+        ))
+    ));
     for wrong in [vec![], vec![2], vec![0, 2], vec![2, 2], vec![1, 1, 1]] {
         assert!(
             verify_complex_root_multiplicities(
@@ -286,10 +315,7 @@ fn constants_original_trailing_zeros_and_invalid_universes_are_explicit() {
     for values in [
         vec![],
         coefficients(&[1, 0, 0, 0, 0, 1]),
-        vec![
-            BigRational::from_integer(BigInt::from(1) << 4096usize),
-            q(1),
-        ],
+        vec![BigRational::from_integer(BigInt::from(1) << 4096u32), q(1)],
     ] {
         assert!(
             metered_complex_root_decimals(&values, 20, &mut Unbounded, &mut Unbounded).is_err()

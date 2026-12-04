@@ -3,8 +3,10 @@
 //! For a real polynomial P, Re(P(x+i*y)) = Im(P(x+i*y)) = 0 is an exact
 //! bijection between its complex roots and the real solutions of two rational
 //! equations. The existing independently checked real RUR supplies that entire
-//! real solution set. A separate Horner expansion binds both original equations
-//! to P; it does not trust the generator's binomial expansion. Original complex
+//! real solution set. A square-free candidate Q avoids repeated complex-system
+//! factors. Independent exact Q|P and P|Q^deg(P) checks establish equal zero
+//! sets, while a separate Horner expansion binds both equations to Q rather
+//! than trusting the generator's binomial expansion. Original complex
 //! derivatives establish multiplicities, independently of nilpotent multiplicity
 //! in the real-system representation. Each coordinate then uses the existing
 //! checked algebraic enclosure and decimal-rounding boundary.
@@ -23,7 +25,7 @@ use std::sync::Arc;
 use fsym_budget::{BudgetError, BudgetMeter, Dimension, MeterError};
 use fsym_core::real_roots::{MAX_REAL_ROOT_DIGITS, RealRootError, real_root_polynomial_zero};
 use fsym_core::{BigInt, BigRational, Expr, Symbol};
-use fsym_polys::{MultivariatePoly, PolyError};
+use fsym_polys::{MultivariatePoly, PolyError, UnivariatePoly, metered_square_free_decomposition};
 use num_traits::{One, Zero};
 use thiserror::Error;
 
@@ -237,6 +239,21 @@ impl<M: BudgetMeter> Work<'_, M> {
         Ok(left * right)
     }
 
+    fn subtract(&mut self, left: &BigRational, right: &BigRational) -> Result<BigRational> {
+        self.binary(left, right)?;
+        Ok(left - right)
+    }
+
+    fn divide(&mut self, left: &BigRational, right: &BigRational) -> Result<BigRational> {
+        if right.is_zero() {
+            return Err(ComplexRootError::InvalidCertificate(
+                "zero polynomial divisor",
+            ));
+        }
+        self.binary(left, right)?;
+        Ok(left / right)
+    }
+
     fn negate(&mut self, value: &BigRational) -> Result<BigRational> {
         self.scalar(value)?;
         Ok(-value)
@@ -296,6 +313,28 @@ impl<M: BudgetMeter> Work<'_, M> {
         Ok(result)
     }
 
+    fn division(&mut self, left: &[BigRational], right: &[BigRational]) -> Result<(Poly, Poly)> {
+        if right.is_empty() || right.last().is_some_and(Zero::is_zero) {
+            return Err(ComplexRootError::InvalidCertificate(
+                "zero polynomial divisor",
+            ));
+        }
+        let mut remainder = self.copy(left)?;
+        let mut quotient = self.zeros(left.len().saturating_sub(right.len()) + 1)?;
+        while remainder.len() >= right.len() && !remainder.iter().all(Zero::is_zero) {
+            let shift = remainder.len() - right.len();
+            let coefficient = self.divide(remainder.last().unwrap(), right.last().unwrap())?;
+            for (index, value) in right.iter().enumerate() {
+                let product = self.multiply(value, &coefficient)?;
+                remainder[index + shift] = self.subtract(&remainder[index + shift], &product)?;
+            }
+            quotient[shift] = coefficient;
+            trim(&mut remainder);
+        }
+        trim(&mut quotient);
+        Ok((quotient, remainder))
+    }
+
     fn scale(&mut self, values: &[BigRational], scalar: &BigRational) -> Result<Poly> {
         let mut result = self.zeros(values.len())?;
         for (target, value) in result.iter_mut().zip(values) {
@@ -322,6 +361,57 @@ fn input(values: &[BigRational], work: &mut Work<'_, impl BudgetMeter>) -> Resul
     trim(&mut result);
     if result.iter().all(Zero::is_zero) {
         return Err(ComplexRootError::ZeroPolynomial);
+    }
+    Ok(result)
+}
+
+/// Low-degree formulas or Yun propose a smaller root source; acceptance
+/// never trusts their square-freeness or factorization claims.
+/// The reference boundary separately checks exact divisibility both ways.
+fn propose_root_source(
+    values: &[BigRational],
+    work: &mut Work<'_, impl BudgetMeter>,
+) -> Result<Poly> {
+    if values.len() <= 2 {
+        return work.copy(values);
+    }
+    if values.len() == 3 {
+        // Avoid Yun's deliberately conservative coefficient-growth precharge
+        // for a quadratic: its exact discriminant decides repeated roots.
+        let square = work.multiply(&values[1], &values[1])?;
+        let product = work.multiply(&values[0], &values[2])?;
+        let product = work.multiply(&BigRational::from(4), &product)?;
+        if square != product {
+            return work.copy(values);
+        }
+        // Q=P'/2 has the original leading coefficient. Its support is still
+        // checked independently; this formula alone confers no acceptance.
+        let constant = work.divide(&values[1], &BigRational::from(2))?;
+        work.charge(2, 128)?;
+        work.scalar(&values[2])?;
+        return Ok(vec![constant, values[2].clone()]);
+    }
+    work.charge(1, 256)?;
+    let polynomial = UnivariatePoly::new(Symbol::new("_fsym_complex_source"), work.copy(values)?);
+    let proposal = metered_square_free_decomposition(&polynomial, work.meter)?;
+    if proposal.factors.is_empty() || proposal.factors.len() >= values.len() {
+        return Err(ComplexRootError::InvalidCertificate(
+            "root source factor count",
+        ));
+    }
+    let mut result = work.copy(&values[values.len() - 1..])?;
+    for factor in proposal.factors {
+        if factor.poly.coeffs.len() < 2
+            || factor.poly.coeffs.len() > values.len()
+            || factor.multiplicity == 0
+            || factor.multiplicity >= values.len()
+            || result.len() + factor.poly.coeffs.len() - 1 > values.len()
+        {
+            return Err(ComplexRootError::InvalidCertificate(
+                "root source factor shape",
+            ));
+        }
+        result = work.product(&result, &factor.poly.coeffs)?;
     }
     Ok(result)
 }
@@ -425,6 +515,7 @@ fn verify_source(
     work: &mut Work<'_, impl BudgetMeter>,
 ) -> Result<()> {
     if representation.variables().len() != 2
+        || representation.equations().len() != 2
         || representation.coordinates().len() != 2
         || representation.eliminant().len() > MAX_QUOTIENT_DEGREE + 1
         || representation
@@ -437,11 +528,49 @@ fn verify_source(
             "real representation dimensions",
         ));
     }
-    let expected = split_horner(values, representation.variables(), work)?;
+    // Recover Q from Re(Q(x+i*y)) at y=0, independently of the proposal.
+    let mut source = work.zeros(values.len())?;
+    for (powers, coefficient) in representation.equations()[0].terms() {
+        if powers.len() != 2 || powers[0] as usize >= values.len() {
+            return Err(ComplexRootError::InvalidCertificate("root source degree"));
+        }
+        if powers[1] == 0 {
+            work.scalar(coefficient)?;
+            source[powers[0] as usize] = coefficient.clone();
+        }
+    }
+    trim(&mut source);
+    if source.len() < 2 || source.last() != values.last() {
+        return Err(ComplexRootError::InvalidCertificate(
+            "root source degree or original leading coefficient",
+        ));
+    }
+    let expected = split_horner(&source, representation.variables(), work)?;
     if representation.equations() != expected {
         return Err(ComplexRootError::InvalidCertificate(
-            "real equations do not represent the original complex polynomial",
+            "real equations do not represent the recovered complex root source",
         ));
+    }
+    if source != values {
+        // Q | P and P | Q^deg(P) prove equal complex zero sets without
+        // trusting Yun, factor multiplicities, or a square-freeness claim.
+        // Check multiplication identities as well as division remainders.
+        let (quotient, remainder) = work.division(values, &source)?;
+        if !remainder.iter().all(Zero::is_zero) || work.product(&source, &quotient)? != values {
+            return Err(ComplexRootError::InvalidCertificate(
+                "root source does not divide the original polynomial",
+            ));
+        }
+        let mut power = work.copy(&source)?;
+        for _ in 1..values.len() - 1 {
+            power = work.product(&power, &source)?;
+        }
+        let (quotient, remainder) = work.division(&power, values)?;
+        if !remainder.iter().all(Zero::is_zero) || work.product(values, &quotient)? != power {
+            return Err(ComplexRootError::InvalidCertificate(
+                "root source omits an original complex root",
+            ));
+        }
     }
     work.meter.checkpoint()?;
     Ok(())
@@ -507,8 +636,10 @@ fn propose_multiplicities(
         }
         let mut next = work.zeros(derivative.len().saturating_sub(1).max(1))?;
         for (power, value) in derivative.iter().enumerate().skip(1) {
-            next[power - 1] =
-                work.multiply(value, &BigRational::from_integer(BigInt::from(power)))?;
+            next[power - 1] = work.multiply(
+                value,
+                &BigRational::from_integer(BigInt::from(power as u64)),
+            )?;
         }
         derivative = next;
     }
@@ -541,7 +672,7 @@ fn reference_derivative(
         for imaginary in 0..=degree {
             let coefficient = work.multiply(
                 value,
-                &BigRational::from_integer(BigInt::from(falling * choose)),
+                &BigRational::from_integer(BigInt::from((falling * choose) as u64)),
             )?;
             let monomial = work.product(&powers[0][degree - imaginary], &powers[1][imaginary])?;
             let term = work.scale(&monomial, &coefficient)?;
@@ -728,8 +859,14 @@ pub fn metered_complex_root_decimals(
         Symbol::new("_fsym_complex_real"),
         Symbol::new("_fsym_complex_imaginary"),
     ];
-    let sources = split_binomial(
+    let root_source = propose_root_source(
         &polynomial,
+        &mut Work {
+            meter: &mut generator,
+        },
+    )?;
+    let sources = split_binomial(
+        &root_source,
         &variables,
         &mut Work {
             meter: &mut generator,

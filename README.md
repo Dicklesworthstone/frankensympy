@@ -3810,11 +3810,14 @@ rounding, including finite values outside binary64's range. Results retain
 their decimal text and requested precision; they are rounded approximations,
 not enclosing intervals or portable certificates.
 
-For a mixed or nonreal root set, the native lane splits the original
-polynomial into exact real and imaginary equations. An independently
-checked real univariate representation establishes the complete set of
-algebraic coordinate pairs. Separate derivative checks recover original
-multiplicities, whose sum must equal the polynomial degree. Real and
+For a mixed or nonreal root set, the native lane first removes repeated
+factors from a candidate root source. Independent exact divisibility checks
+in both directions establish that the original and reduced polynomials
+have the same roots. It then splits that source into exact real and imaginary
+equations. An independently checked real univariate representation establishes
+the complete set of algebraic coordinate pairs. Separate derivative checks
+recover original multiplicities, whose sum must equal the original polynomial
+degree. Real and
 imaginary components are then rounded from checked exact enclosures.
 Returned roots are displayed with real roots first, followed by the rounded
 real and imaginary components; this is not an exact algebraic ordering claim.
