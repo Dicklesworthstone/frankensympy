@@ -12,8 +12,10 @@
 //! checked algebraic enclosure and decimal-rounding boundary.
 //!
 //! This is an in-process composition of existing receipts, not a portable new
-//! proof-kernel certificate. The degree-four bound keeps the quotient degree at
-//! most sixteen and every composed original derivative below degree sixty-four.
+//! proof-kernel certificate. Original degree is at most sixty-four, while the
+//! reduced root source remains degree at most four and the quotient degree at
+//! most sixteen. Modular composition keeps original derivatives bounded; a
+//! separate reference Taylor jet checks their exact vanishing orders.
 //! Shape recognition and all existing work/growth limits remain explicit errors.
 
 #![forbid(unsafe_code)]
@@ -23,10 +25,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use fsym_budget::{BudgetError, BudgetMeter, Dimension, MeterError};
-use fsym_core::real_roots::{MAX_REAL_ROOT_DIGITS, RealRootError, real_root_polynomial_zero};
+use fsym_core::real_roots::{
+    MAX_REAL_ROOT_DEGREE, MAX_REAL_ROOT_DIGITS, RealRootError, real_root_polynomial_zero,
+};
 use fsym_core::{BigInt, BigRational, Expr, Symbol};
 use fsym_polys::{MultivariatePoly, PolyError, UnivariatePoly, metered_square_free_decomposition};
-use num_traits::{One, Zero};
+use num_traits::Zero;
 use thiserror::Error;
 
 use crate::SolverError;
@@ -35,7 +39,10 @@ use crate::real_equation::{
 };
 use crate::real_rur::{VerifiedRealRurSystem, metered_solve_real_rur_system};
 
+/// Maximum degree of the reduced source used to construct the real RUR.
 pub const MAX_COMPLEX_ROOT_DEGREE: usize = 4;
+/// Maximum original degree; repeated factors do not enlarge the RUR envelope.
+pub const MAX_COMPLEX_ROOT_INPUT_DEGREE: usize = MAX_REAL_ROOT_DEGREE;
 pub const MAX_COMPLEX_ROOT_INPUT_BITS: u64 = 4096;
 pub const MAX_COMPLEX_ROOT_DIGITS: u32 = MAX_REAL_ROOT_DIGITS;
 const MAX_QUOTIENT_DEGREE: usize = MAX_COMPLEX_ROOT_DEGREE * MAX_COMPLEX_ROOT_DEGREE;
@@ -55,6 +62,8 @@ pub enum ComplexRootError {
     InvalidPrecision,
     #[error("complex-root resource limit exceeded: {0}")]
     ResourceLimit(&'static str),
+    #[error("nonreal polynomial roots require a reduced root source of degree at most four")]
+    UnsupportedDistinctDegree,
     #[error("complex-root representation could not be established within its bounded search")]
     UnsupportedRepresentation,
     #[error("invalid complex-root composition: {0}")]
@@ -345,10 +354,97 @@ impl<M: BudgetMeter> Work<'_, M> {
     }
 }
 
+/// Independent reference reduction uses one coefficient shift at a time,
+/// rather than the generator's dense product and long division. Its largest
+/// temporary has modulus.len() coefficients, including for degree-64 P.
+fn reference_shift(
+    remainder: &[BigRational],
+    modulus: &[BigRational],
+    work: &mut Work<'_, impl BudgetMeter>,
+) -> Result<Poly> {
+    if modulus.len() < 2
+        || modulus.len() > MAX_COMPLEX_ROOT_INPUT_DEGREE + 1
+        || modulus.last().is_some_and(Zero::is_zero)
+        || remainder.is_empty()
+        || remainder.len() >= modulus.len()
+    {
+        return Err(ComplexRootError::InvalidCertificate(
+            "reference polynomial modulus or remainder",
+        ));
+    }
+    let mut shifted = work.zeros(remainder.len() + 1)?;
+    for (index, value) in remainder.iter().enumerate() {
+        work.scalar(value)?;
+        shifted[index + 1] = value.clone();
+    }
+    if shifted.len() == modulus.len() && !shifted.last().unwrap().is_zero() {
+        let leading = work.divide(shifted.last().unwrap(), modulus.last().unwrap())?;
+        for (target, coefficient) in shifted.iter_mut().zip(modulus) {
+            let correction = work.multiply(&leading, coefficient)?;
+            *target = work.subtract(target, &correction)?;
+        }
+    }
+    trim(&mut shifted);
+    Ok(shifted)
+}
+
+fn reference_remainder(
+    values: &[BigRational],
+    modulus: &[BigRational],
+    work: &mut Work<'_, impl BudgetMeter>,
+) -> Result<Poly> {
+    if modulus.len() < 2
+        || modulus.len() > MAX_COMPLEX_ROOT_INPUT_DEGREE + 1
+        || modulus.last().is_some_and(Zero::is_zero)
+    {
+        return Err(ComplexRootError::InvalidCertificate(
+            "reference polynomial modulus",
+        ));
+    }
+    if values.is_empty() || values.len() > MAX_COMPLEX_ROOT_INPUT_DEGREE + 1 {
+        return Err(ComplexRootError::ResourceLimit(
+            "reference polynomial coefficient count",
+        ));
+    }
+    if values.len() < modulus.len() {
+        return work.copy(values);
+    }
+    let mut remainder = work.zeros(1)?;
+    for coefficient in values.iter().rev() {
+        remainder = reference_shift(&remainder, modulus, work)?;
+        remainder[0] = work.add(&remainder[0], coefficient)?;
+    }
+    trim(&mut remainder);
+    Ok(remainder)
+}
+
+fn reference_modular_product(
+    left: &[BigRational],
+    right: &[BigRational],
+    modulus: &[BigRational],
+    work: &mut Work<'_, impl BudgetMeter>,
+) -> Result<Poly> {
+    if right.is_empty() || right.len() > MAX_COMPLEX_ROOT_INPUT_DEGREE + 1 {
+        return Err(ComplexRootError::ResourceLimit(
+            "reference polynomial coefficient count",
+        ));
+    }
+    let left = reference_remainder(left, modulus, work)?;
+    let mut result = work.zeros(1)?;
+    for coefficient in right.iter().rev() {
+        let shifted = reference_shift(&result, modulus, work)?;
+        let scaled = work.scale(&left, coefficient)?;
+        result = work.sum(&shifted, &scaled, false)?;
+    }
+    Ok(result)
+}
+
 fn input(values: &[BigRational], work: &mut Work<'_, impl BudgetMeter>) -> Result<Poly> {
     work.meter.checkpoint()?;
-    if values.is_empty() || values.len() > MAX_COMPLEX_ROOT_DEGREE + 1 {
-        return Err(ComplexRootError::ResourceLimit("input degree exceeds four"));
+    if values.is_empty() || values.len() > MAX_COMPLEX_ROOT_INPUT_DEGREE + 1 {
+        return Err(ComplexRootError::ResourceLimit(
+            "input degree exceeds sixty-four",
+        ));
     }
     for value in values {
         if bits(value) > MAX_COMPLEX_ROOT_INPUT_BITS {
@@ -365,8 +461,8 @@ fn input(values: &[BigRational], work: &mut Work<'_, impl BudgetMeter>) -> Resul
     Ok(result)
 }
 
-/// Low-degree formulas or Yun propose a smaller root source; acceptance
-/// never trusts their square-freeness or factorization claims.
+/// Low-degree formulas, Yun, or Euclidean reduction propose a smaller source;
+/// acceptance never trusts their square-freeness or factorization claims.
 /// The reference boundary separately checks exact divisibility both ways.
 fn propose_root_source(
     values: &[BigRational],
@@ -390,6 +486,46 @@ fn propose_root_source(
         work.charge(2, 128)?;
         work.scalar(&values[2])?;
         return Ok(vec![constant, values[2].clone()]);
+    }
+    if values.len() > MAX_COMPLEX_ROOT_DEGREE + 1 {
+        // A directly metered remainder sequence avoids Yun's conservative
+        // whole-batch growth precharge for a high-multiplicity source. This
+        // only proposes Q=P/gcd(P,P'); independent support and multiplicity
+        // checks below grant acceptance. Normalize each nonzero remainder to
+        // limit coefficient swell without changing its root set.
+        let mut derivative = work.zeros(values.len() - 1)?;
+        for (power, value) in values.iter().enumerate().skip(1) {
+            derivative[power - 1] = work.multiply(
+                value,
+                &BigRational::from_integer(BigInt::from(power as u64)),
+            )?;
+        }
+        let mut left = work.copy(values)?;
+        let mut right = derivative;
+        while !right.iter().all(Zero::is_zero) {
+            let (_, mut remainder) = work.division(&left, &right)?;
+            if !remainder.iter().all(Zero::is_zero) {
+                work.scalar(remainder.last().unwrap())?;
+                let leading = remainder.last().unwrap().clone();
+                for coefficient in &mut remainder {
+                    *coefficient = work.divide(coefficient, &leading)?;
+                }
+            }
+            left = right;
+            right = remainder;
+        }
+        work.scalar(left.last().unwrap())?;
+        let leading = left.last().unwrap().clone();
+        for coefficient in &mut left {
+            *coefficient = work.divide(coefficient, &leading)?;
+        }
+        let (source, remainder) = work.division(values, &left)?;
+        if !remainder.iter().all(Zero::is_zero) {
+            return Err(ComplexRootError::InvalidCertificate(
+                "root source GCD remainder",
+            ));
+        }
+        return Ok(source);
     }
     work.charge(1, 256)?;
     let polynomial = UnivariatePoly::new(Symbol::new("_fsym_complex_source"), work.copy(values)?);
@@ -517,7 +653,9 @@ fn verify_source(
     if representation.variables().len() != 2
         || representation.equations().len() != 2
         || representation.coordinates().len() != 2
+        || representation.eliminant().len() < 2
         || representation.eliminant().len() > MAX_QUOTIENT_DEGREE + 1
+        || representation.eliminant().last().is_some_and(Zero::is_zero)
         || representation
             .coordinates()
             .iter()
@@ -540,7 +678,10 @@ fn verify_source(
         }
     }
     trim(&mut source);
-    if source.len() < 2 || source.last() != values.last() {
+    if source.len() < 2
+        || source.len() > MAX_COMPLEX_ROOT_DEGREE + 1
+        || source.last() != values.last()
+    {
         return Err(ComplexRootError::InvalidCertificate(
             "root source degree or original leading coefficient",
         ));
@@ -554,19 +695,20 @@ fn verify_source(
     if source != values {
         // Q | P and P | Q^deg(P) prove equal complex zero sets without
         // trusting Yun, factor multiplicities, or a square-freeness claim.
-        // Check multiplication identities as well as division remainders.
+        // Retain the full forward multiplication identity. For the reverse
+        // inclusion, the separate reference reducer computes Q^deg(P) mod P
+        // without materializing a polynomial as large as degree 256.
         let (quotient, remainder) = work.division(values, &source)?;
         if !remainder.iter().all(Zero::is_zero) || work.product(&source, &quotient)? != values {
             return Err(ComplexRootError::InvalidCertificate(
                 "root source does not divide the original polynomial",
             ));
         }
-        let mut power = work.copy(&source)?;
+        let mut power = reference_remainder(&source, values, work)?;
         for _ in 1..values.len() - 1 {
-            power = work.product(&power, &source)?;
+            power = reference_modular_product(&power, &source, values, work)?;
         }
-        let (quotient, remainder) = work.division(&power, values)?;
-        if !remainder.iter().all(Zero::is_zero) || work.product(values, &quotient)? != power {
+        if !power.iter().all(Zero::is_zero) {
             return Err(ComplexRootError::InvalidCertificate(
                 "root source omits an original complex root",
             ));
@@ -579,16 +721,24 @@ fn verify_source(
 fn compose_horner(
     values: &[BigRational],
     coordinates: &[Poly],
+    modulus: &[BigRational],
     work: &mut Work<'_, impl BudgetMeter>,
 ) -> Result<[Poly; 2]> {
     let mut real = vec![BigRational::zero()];
     let mut imaginary = vec![BigRational::zero()];
     work.charge(2, 128)?;
     for value in values.iter().rev() {
+        // The accepted RUR's parameter satisfies modulus=0. Reducing each
+        // product preserves its value at every parameter root while keeping
+        // degree below sixteen regardless of original multiplicity.
         let rr = work.product(&real, &coordinates[0])?;
         let ii = work.product(&imaginary, &coordinates[1])?;
         let ri = work.product(&real, &coordinates[1])?;
         let ir = work.product(&imaginary, &coordinates[0])?;
+        let rr = work.division(&rr, modulus)?.1;
+        let ii = work.division(&ii, modulus)?.1;
+        let ri = work.division(&ri, modulus)?.1;
+        let ir = work.division(&ir, modulus)?.1;
         real = work.sum(&rr, &ii, true)?;
         real[0] = work.add(&real[0], value)?;
         imaginary = work.sum(&ri, &ir, false)?;
@@ -620,7 +770,12 @@ fn propose_multiplicities(
     let mut result = vec![0; count];
     let mut derivative = work.copy(values)?;
     for order in 0..=degree {
-        let parts = compose_horner(&derivative, representation.coordinates(), work)?;
+        let parts = compose_horner(
+            &derivative,
+            representation.coordinates(),
+            representation.eliminant(),
+            work,
+        )?;
         for (index, multiplicity) in result.iter_mut().enumerate() {
             if *multiplicity == 0 && !vanish(&parts, representation, index, work)? {
                 if order == 0 {
@@ -646,44 +801,43 @@ fn propose_multiplicities(
     Ok(result)
 }
 
-fn reference_derivative(
+/// Coefficients of P(z+t), so entry k is P^(k)(z)/k!. Over QQ(i),
+/// division by the nonzero integer k! preserves the vanishing order exactly.
+/// Descending updates preserve the previous jet, and the separate streaming
+/// reducer avoids sharing the generator's product/division algorithm.
+fn reference_taylor_jet(
     values: &[BigRational],
     order: usize,
     coordinates: &[Poly],
+    modulus: &[BigRational],
     work: &mut Work<'_, impl BudgetMeter>,
-) -> Result<[Poly; 2]> {
-    let degree = values.len() - 1;
-    let mut powers = [
-        vec![vec![BigRational::one()]],
-        vec![vec![BigRational::one()]],
-    ];
-    work.charge(2, (degree as u64 + 1) * 128)?;
-    for axis in 0..2 {
-        for power in 1..=degree - order {
-            let next = work.product(&powers[axis][power - 1], &coordinates[axis])?;
-            powers[axis].push(next);
-        }
+) -> Result<Vec<[Poly; 2]>> {
+    if order >= values.len() || coordinates.len() != 2 {
+        return Err(ComplexRootError::InvalidCertificate("derivative jet shape"));
     }
-    let mut result = [vec![BigRational::zero()], vec![BigRational::zero()]];
-    for (original_degree, value) in values.iter().enumerate().skip(order) {
-        let degree = original_degree - order;
-        let falling = (degree + 1..=original_degree).product::<usize>();
-        let mut choose = 1usize;
-        for imaginary in 0..=degree {
-            let coefficient = work.multiply(
-                value,
-                &BigRational::from_integer(BigInt::from((falling * choose) as u64)),
-            )?;
-            let monomial = work.product(&powers[0][degree - imaginary], &powers[1][imaginary])?;
-            let term = work.scale(&monomial, &coefficient)?;
-            let axis = imaginary % 2;
-            result[axis] = work.sum(&result[axis], &term, imaginary % 4 >= 2)?;
-            if imaginary < degree {
-                choose = choose * (degree - imaginary) / (imaginary + 1);
+    work.charge(order as u64 + 1, (order as u64 + 1) * 64)?;
+    let mut jet = Vec::with_capacity(order + 1);
+    for _ in 0..=order {
+        jet.push([work.zeros(1)?, work.zeros(1)?]);
+    }
+    for (processed, coefficient) in values.iter().rev().enumerate() {
+        for index in (0..=order.min(processed)).rev() {
+            let rr = reference_modular_product(&jet[index][0], &coordinates[0], modulus, work)?;
+            let ii = reference_modular_product(&jet[index][1], &coordinates[1], modulus, work)?;
+            let ri = reference_modular_product(&jet[index][0], &coordinates[1], modulus, work)?;
+            let ir = reference_modular_product(&jet[index][1], &coordinates[0], modulus, work)?;
+            let mut real = work.sum(&rr, &ii, true)?;
+            let mut imaginary = work.sum(&ri, &ir, false)?;
+            if index == 0 {
+                real[0] = work.add(&real[0], coefficient)?;
+            } else {
+                real = work.sum(&real, &jet[index - 1][0], false)?;
+                imaginary = work.sum(&imaginary, &jet[index - 1][1], false)?;
             }
+            jet[index] = [real, imaginary];
         }
     }
-    Ok(result)
+    Ok(jet)
 }
 
 /// Independently check the original complex source and every proposed
@@ -711,12 +865,17 @@ pub fn verify_complex_root_multiplicities(
             "incomplete or invalid original multiplicities",
         ));
     }
-    for order in 0..=degree {
-        let parts =
-            reference_derivative(&polynomial, order, representation.coordinates(), &mut work)?;
+    let jet = reference_taylor_jet(
+        &polynomial,
+        multiplicities.iter().copied().max().unwrap_or(0),
+        representation.coordinates(),
+        representation.eliminant(),
+        &mut work,
+    )?;
+    for (order, parts) in jet.iter().enumerate() {
         for (index, &multiplicity) in multiplicities.iter().enumerate() {
             if order <= multiplicity
-                && vanish(&parts, representation, index, &mut work)? != (order < multiplicity)
+                && vanish(parts, representation, index, &mut work)? != (order < multiplicity)
             {
                 return Err(ComplexRootError::InvalidCertificate(
                     "original derivative does not establish the proposed multiplicity",
@@ -808,8 +967,9 @@ fn decimal_value(text: &str, work: &mut Work<'_, impl BudgetMeter>) -> Result<Bi
 /// Produce the complete root set of a nonzero rational polynomial, with
 /// original multiplicities and correctly rounded component decimals.
 ///
-/// Coefficients are ascending. Degree <=4, coefficient height <=4096 bits,
-/// precision 1..=512, and all preexisting RUR/algebraic limits apply. Every
+/// Coefficients are ascending. Original degree <=64 and reduced root-source
+/// degree <=4, coefficient height <=4096 bits, precision 1..=512, and all
+/// preexisting RUR/algebraic limits apply. Every
 /// phase uses cumulative separate caller meters. Failure returns no partial
 /// list, and no binary64 approximation or numerical cleanup is used.
 pub fn metered_complex_root_decimals(
@@ -865,6 +1025,14 @@ pub fn metered_complex_root_decimals(
             meter: &mut generator,
         },
     )?;
+    if root_source.len() < 2 {
+        return Err(ComplexRootError::InvalidCertificate(
+            "nonconstant polynomial has an empty reduced root source",
+        ));
+    }
+    if root_source.len() > MAX_COMPLEX_ROOT_DEGREE + 1 {
+        return Err(ComplexRootError::UnsupportedDistinctDegree);
+    }
     let sources = split_binomial(
         &root_source,
         &variables,
