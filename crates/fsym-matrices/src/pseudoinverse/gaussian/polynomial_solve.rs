@@ -1,9 +1,10 @@
-//! Exact constant-coefficient systems with polynomial right-hand sides.
+//! Bounded exact polynomial linear systems and independently checked witnesses.
 //!
-//! A proposed left inverse and polynomial solution are checked against the
-//! original sources. L A = I establishes uniqueness; an independent
-//! coefficient-dot calculation checks X = L B and A X = B. No numerical
-//! sampling, symbolic simplifier, or generator rank flag grants acceptance.
+//! The constant-coefficient lane checks L A = I, X = L B and A X = B. Separate
+//! child modules handle triangular polynomial systems and square systems with
+//! constant-unit full pivoting. All acceptance uses original sources and exact
+//! coefficient identities. No numerical sampling, symbolic simplifier, or
+//! generator rank flag grants acceptance.
 //!
 //! This is a bounded in-process reference check over Q(i)[x_1, ..., x_k],
 //! not a portable proof-kernel certificate. Symbols are formal commuting
@@ -11,6 +12,7 @@
 
 mod affine;
 mod triangular;
+mod unit_pivot;
 pub use affine::{PolynomialAffineCandidate, VerifiedPolynomialAffineSolution};
 
 use super::{
@@ -35,10 +37,13 @@ const MAX_DEGREE: u32 = 64;
 type Monomial = Vec<u32>;
 type Polynomial = BTreeMap<Monomial, Gaussian>;
 
-/// Untrusted witness for a unique polynomial solution of constant Q(i) A.
+/// Untrusted witness for a unique polynomial linear-system solution.
 ///
 /// The left inverse may differ from the Moore-Penrose inverse. Acceptance
 /// checks its exact identity and every original polynomial coefficient.
+/// The constant-coefficient and polynomial unit-pivot APIs have separate
+/// source admission and verification contracts; the witness itself grants
+/// neither one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PolynomialLinearSystemCandidate {
     pub left_inverse: Matrix,

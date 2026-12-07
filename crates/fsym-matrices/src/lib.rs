@@ -2031,7 +2031,8 @@ impl Matrix {
         Ok(cert)
     }
 
-    /// Solves a constant exact-rational or Gaussian-rational system $A \cdot X = B$ uniquely.
+    /// Solves an exact-rational, Gaussian-rational or bounded polynomial system
+    /// $A \cdot X = B$ uniquely.
     ///
     /// Rectangular systems use independently checked complete affine outcomes
     /// for every right-hand side. That lane admits at most 128 equations,
@@ -2039,6 +2040,9 @@ impl Matrix {
     /// Square systems retain the established row-reduction lane and its bounds.
     /// Polynomial right-hand sides over Q(i) use the bounded coefficient-wise
     /// reference checker, with at most 32 axes and eight typed coordinates.
+    /// Square polynomial coefficient matrices use constant-unit full pivoting
+    /// and an independently checked left inverse; unresolved symbolic pivots
+    /// are refused instead of assuming a parameter is nonzero.
     pub fn solve(&self, b: &Matrix) -> Result<Matrix, MatrixError> {
         self.validate_shape()?;
         b.validate_shape()?;
@@ -2048,6 +2052,11 @@ impl Matrix {
             .chain(&b.data)
             .any(|entry| !matches!(entry, Expr::Integer(_) | Expr::Rational(_)))
         {
+            if !self.has_gaussian_rational_syntax_with_meter(&mut fsym_budget::Unbounded)?
+                && self.has_polynomial_rhs_syntax_with_meter(&mut fsym_budget::Unbounded)?
+            {
+                return self.metered_polynomial_unit_solve(b, &mut fsym_budget::Unbounded);
+            }
             if !b.has_gaussian_rational_syntax_with_meter(&mut fsym_budget::Unbounded)?
                 && b.has_polynomial_rhs_syntax_with_meter(&mut fsym_budget::Unbounded)?
                 && self.has_gaussian_rational_syntax_with_meter(&mut fsym_budget::Unbounded)?
