@@ -617,9 +617,11 @@ def _high_precision_nroots(source, digits, maxsteps):
 
     No factorization, binary64 candidate, proximity ordering or numerical
     imaginary-part cleanup participates in this selected lane. All-real roots
-    retain their existing degree-64 isolation path. A nonreal root set of
-    degree at most four uses complete real/imaginary polynomial-system
-    verification followed by independently checked algebraic decimals.
+    retain their existing degree-64 isolation path. A nonreal polynomial of
+    original degree at most 64 and square-free degree at most four uses complete
+    real/imaginary polynomial-system verification followed by independently
+    checked algebraic decimals. Repeated factors do not enlarge that system;
+    their multiplicities are checked against the original polynomial.
     Each native operation retains its fixed work/growth/refinement envelope;
     the complex composition also charges the active request cumulatively.
     This adapter does not claim one native budget across the older real-root
@@ -703,10 +705,6 @@ def _high_precision_nroots(source, digits, maxsteps):
     unchanged()
     degree = len(coefficients) - 1
     if sum(multiplicity for _, _, multiplicity in roots) != degree:
-        if degree > 4:
-            raise NotImplementedError(
-                "high-precision mixed or nonreal nroots supports degree at most four"
-            )
         complex_roots = _core._native.complex_roots_decimal_native(coefficients, digits, session)
         unchanged()
         if sum(multiplicity for _, _, multiplicity in complex_roots) != degree:

@@ -11,7 +11,7 @@ use fsym_core::real_roots::{
 };
 use fsym_core::{BigRational, Expr};
 use num_traits::{Signed, Zero};
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyNotImplementedError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyList;
 
@@ -144,24 +144,35 @@ pub fn complex_roots_decimal_native(
     digits: u32,
     session: Option<PyRef<'_, PySupervisedCallbackSession>>,
 ) -> PyResult<Vec<(String, String, usize)>> {
-    use fsym_solvers::complex_roots::{MAX_COMPLEX_ROOT_DEGREE, metered_complex_root_decimals};
+    use fsym_solvers::complex_roots::{
+        ComplexRootError, MAX_COMPLEX_ROOT_INPUT_DEGREE, metered_complex_root_decimals,
+    };
 
     let mut generator = QueryMeter::complex(py, session.as_deref());
     let mut verifier = QueryMeter::complex(py, session.as_deref());
     let output = (|| {
         generator.checkpoint().map_err(crate::to_value_error)?;
-        if values.is_empty() || values.len() > MAX_COMPLEX_ROOT_DEGREE + 1 {
+        if values.is_empty() || values.len() > MAX_COMPLEX_ROOT_INPUT_DEGREE + 1 {
             return Err(PyValueError::new_err(
-                "high-precision complex roots support degree at most four",
+                "high-precision complex roots support original degree at most 64",
             ));
         }
         // The bounded literal reader admits at most 4096 bits per component.
         // Reserve those copies before extracting Python-owned expressions.
         charge(&mut generator, values.len() + 1, (values.len() + 1) * 2048)?;
         let coefficients = super::coefficients(values)?;
-        let checked =
-            metered_complex_root_decimals(&coefficients, digits, &mut generator, &mut verifier)
-                .map_err(crate::to_value_error)?;
+        let checked = metered_complex_root_decimals(
+            &coefficients,
+            digits,
+            &mut generator,
+            &mut verifier,
+        )
+        .map_err(|error| match error {
+            ComplexRootError::UnsupportedDistinctDegree => PyNotImplementedError::new_err(
+                "high-precision mixed or nonreal nroots supports square-free degree at most four",
+            ),
+            other => crate::to_value_error(other),
+        })?;
         let bytes = checked.roots().iter().try_fold(0usize, |total, root| {
             total
                 .checked_add(root.real().decimal().len())

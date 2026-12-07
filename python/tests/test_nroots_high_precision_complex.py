@@ -66,6 +66,77 @@ def test_repeated_nonreal_roots_are_not_lost_by_radical_reduction():
     assert [components(root) for root in result] == [negative, negative, positive, positive]
 
 
+@pytest.mark.parametrize("multiplicity", [3, 5, 8])
+@pytest.mark.parametrize("method", [False, True])
+def test_high_original_degree_reuses_the_complete_quadratic_root_source(multiplicity, method):
+    x = s.Symbol("high_degree_repeated_nonreal_root")
+    source = s.Poly((x*x+2)**multiplicity, x)
+    result = source.nroots(n=35) if method else s.nroots(source, n=35)
+    with localcontext() as context:
+        context.prec = 35
+        magnitude = Decimal(2).sqrt()
+    assert len(result) == 2*multiplicity
+    assert [components(root) for root in result] == (
+        [(Decimal(0), magnitude.copy_negate())]*multiplicity
+        + [(Decimal(0), magnitude)]*multiplicity
+    )
+    assert all(root.as_real_imag()[1].dps == 35 for root in result)
+
+
+@pytest.mark.parametrize("method", [False, True])
+def test_degree_64_repeated_nonreal_roots_retain_all_multiplicities(method):
+    x = s.Symbol("degree_64_repeated_nonreal_root")
+    source = (x*x+1)**32
+    result = s.Poly(source, x).nroots(n=30) if method else s.nroots(source, n=30)
+    assert len(result) == 64
+    assert [components(root) for root in result] == (
+        [(Decimal(0), Decimal(-1))]*32
+        + [(Decimal(0), Decimal(1))]*32
+    )
+    for root in result:
+        real, imaginary = root.as_real_imag()
+        assert real is s.S.Zero
+        assert type(imaginary) is _ExactDecimalFloat
+        assert imaginary.dps == 30
+
+
+def test_high_degree_mixed_roots_keep_each_original_multiplicity():
+    x = s.Dummy("high_degree_mixed_roots")
+    result = s.nroots((x-2)**5 * (x*x+1)**3, n=40, cleanup=False)
+    assert [components(root) for root in result] == (
+        [(Decimal(2), Decimal(0))]*5
+        + [(Decimal(0), Decimal(-1))]*3
+        + [(Decimal(0), Decimal(1))]*3
+    )
+
+
+def test_repeated_quartic_keeps_all_four_distinct_complex_roots():
+    x = s.Symbol("high_degree_quartic_roots")
+    result = s.nroots((x**4+1)**2, n=40)
+    with localcontext() as context:
+        context.prec = 70
+        magnitude = rounded(Decimal(2).sqrt()/2, 40)
+    negative = magnitude.copy_negate()
+    assert [components(root) for root in result] == [
+        pair for pair in ((negative, negative), (negative, magnitude),
+                          (magnitude, negative), (magnitude, magnitude))
+        for _ in range(2)
+    ]
+
+
+def test_repeated_nonmonic_polynomial_rounds_original_rational_components():
+    x = s.Symbol("high_degree_nonmonic_roots")
+    result = s.PurePoly(((3*x-2)**2+5)**3, x).nroots(n=50)
+    with localcontext() as context:
+        context.prec = 80
+        real, imaginary = Decimal(2)/3, Decimal(5).sqrt()/3
+    expected_real, expected_imaginary = rounded(real, 50), rounded(imaginary, 50)
+    assert [components(root) for root in result] == (
+        [(expected_real, expected_imaginary.copy_negate())]*3
+        + [(expected_real, expected_imaginary)]*3
+    )
+
+
 def test_shifted_scaled_quadratic_preserves_both_nonzero_components():
     x = s.Symbol("shifted_nonreal_root")
     result = s.PurePoly((3*x-2)**2+5, x).nroots(n=50)
@@ -197,10 +268,16 @@ def test_native_composition_charges_the_original_cumulative_request():
             _native.complex_roots_decimal_native(coefficients, 30, session)
 
 
-@pytest.mark.parametrize("coefficients", [[], [0], [1, 0, 0, 0, 0, 1]])
+@pytest.mark.parametrize("coefficients", [[], [0], [1] + [0]*64 + [1]])
 def test_native_complex_input_bounds_refuse_incomplete_or_unbounded_requests(coefficients):
     source = [_native_expr(s.Integer(value)) for value in coefficients]
     with pytest.raises(ValueError):
+        _native.complex_roots_decimal_native(source, 30)
+
+
+def test_native_complex_distinct_degree_refusal_keeps_its_own_error_type():
+    source = [_native_expr(s.Integer(value)) for value in (1, 0, 0, 0, 0, 1)]
+    with pytest.raises(NotImplementedError, match="square-free degree at most four"):
         _native.complex_roots_decimal_native(source, 30)
 
 

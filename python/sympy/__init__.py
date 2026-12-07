@@ -2129,12 +2129,13 @@ def nroots(f: Any, n: int = 15, maxsteps: int = 50, cleanup: bool = True) -> lis
     uses its native bounded work and refinement limits, not fifty numerical
     iterations. Nondefault maxsteps refuses explicitly. Both cleanup values
     preserve every root because all imaginary components are exactly zero.
-    Mixed or nonreal root sets of degree at most four use complete exact
-    real/imaginary polynomial-system verification and independently checked
-    algebraic component rounding. Original multiplicities and exact zero
+    Mixed or nonreal polynomials of original degree at most 64 and square-free
+    degree at most four use complete exact real/imaginary polynomial-system
+    verification and independently checked algebraic component rounding.
+    Original multiplicities and exact zero
     components are preserved. These results are displayed with real roots
     first, then by their rounded real and imaginary components; this is not
-    an exact ordering contract for nonreal algebraic roots. Higher nonreal
+    an exact ordering contract for nonreal algebraic roots. Higher square-free
     degrees and exhausted exact-algebra envelopes refuse explicitly.
 
     Requests up to 15 digits retain the binary64 lane. It honors the
