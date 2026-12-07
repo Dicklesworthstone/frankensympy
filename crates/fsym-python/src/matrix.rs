@@ -2068,8 +2068,8 @@ impl PyMatrix {
         Ok(Self { inner: m })
     }
 
-    /// Solves `self * X = B` exactly and uniquely, including Q(i) coefficients
-    /// with bounded polynomial right-hand sides.
+    /// Solves `self * X = B` exactly and uniquely, including bounded polynomial
+    /// coefficients with constant-unit pivots and polynomial right-hand sides.
     /// A complex least-squares projection is never an exact solution.
     #[pyo3(signature = (b, *, session=None))]
     pub fn solve(
@@ -2083,6 +2083,17 @@ impl PyMatrix {
             meter.checkpoint().map_err(to_value_error)?;
             let solution = if session.is_none() {
                 self.inner.solve(&b.inner)
+            } else if !self
+                .inner
+                .has_gaussian_rational_syntax_with_meter(&mut meter)
+                .map_err(matrix_err)?
+                && self
+                    .inner
+                    .has_polynomial_rhs_syntax_with_meter(&mut meter)
+                    .map_err(matrix_err)?
+            {
+                self.inner
+                    .metered_polynomial_unit_solve(&b.inner, &mut meter)
             } else if !b
                 .inner
                 .has_gaussian_rational_syntax_with_meter(&mut meter)

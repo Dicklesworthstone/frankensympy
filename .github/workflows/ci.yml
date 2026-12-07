@@ -130,7 +130,7 @@ jobs:
           cache-on-failure: true
       - run: python -m pip install --disable-pip-version-check pytest==8.4.2
       - name: Complete affine systems with polynomial right-hand sides
-        run: cargo test --locked -p fsym-matrices --test polynomial_linsolve --test polynomial_affine --test polynomial_rhs_solve --test gaussian_rref -j1
+        run: cargo test --locked -p fsym-matrices --test polynomial_linsolve --test polynomial_affine --test polynomial_rhs_solve --test polynomial_unit_solve --test gaussian_rref -j1
       - name: Checked improper integrals and structured determinants
         run: |
           cargo test --locked -p fsym-calculus --test mellin_integrals --test certified_quadrature --test absolute_integral -j1
@@ -191,7 +191,7 @@ jobs:
               "python/tests/test_numeric_hybrid_callbacks.py",
           ]))
           PY
-      - name: Mixed matrix arithmetic and polynomial linear-system regressions
+      - name: Public polynomial matrix and complex-root regressions
         if: ${{ !cancelled() && steps.public_extension.outcome == 'success' }}
         run: |
           python - <<'PY'
@@ -223,6 +223,9 @@ jobs:
               "python/tests/test_mixed_matrix_products.py",
               "python/tests/test_matrix_polynomial_affine.py",
               "python/tests/test_linsolve_polynomial_affine.py",
+              "python/tests/test_matrix_polynomial_coefficients.py",
+              "python/tests/test_nroots_high_precision_real.py",
+              "python/tests/test_nroots_high_precision_complex.py",
           ]))
           PY
       - name: Public exact algebra, calculus and numerical solver regressions
@@ -256,6 +259,7 @@ jobs:
               "python/tests/test_forward_mellin.py",
               "python/tests/test_exact_absolute_integrals.py",
               "python/tests/test_matrix_polynomial_rhs.py",
+              "python/tests/test_matrix_polynomial_coefficients.py",
               "python/tests/test_matrix_polynomial_affine.py",
               "python/tests/test_linsolve_polynomial_affine.py",
               "python/tests/test_matrix_complex_row_reduction.py",
@@ -585,6 +589,7 @@ jobs:
               "python/tests/test_matrix_complex_least_squares_family.py",
               "python/tests/test_matrix_complex_exact_solve.py",
               "python/tests/test_matrix_polynomial_rhs.py",
+              "python/tests/test_matrix_polynomial_coefficients.py",
               "python/tests/test_matrix_polynomial_affine.py",
               "python/tests/test_linsolve_polynomial_affine.py",
               "python/tests/test_matrix_complex_row_reduction.py",

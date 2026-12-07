@@ -690,9 +690,10 @@ def gaussian_triangular_solve(matrix, rhs, lower, session, inputs):
 def solve_exact(matrix, rhs, *, lu=False):
     """Return the unique exact solution of both retained original sources.
 
-    The Q(i) and polynomial-RHS lanes check a left inverse and the full
-    original residual. Polynomial coefficients remain exact throughout.
-    Failure is terminal, including inconsistency and request exhaustion.
+    The Q(i) and polynomial lanes check a left inverse and the full original
+    residual. Square polynomial coefficient matrices require a constant-unit
+    pivot path; conditional symbolic divisions are refused. Failure is
+    terminal, including inconsistency and request exhaustion.
     """
     original_matrix, original_rhs = matrix, rhs
     if not any(parent is _source.Matrix or parent is _source.SparseMatrix
@@ -700,35 +701,45 @@ def solve_exact(matrix, rhs, *, lu=False):
         raise TypeError("solve requires a built-in Matrix right-hand side")
     left_ingress = _ingress_snapshot(matrix, "exact linear solve")
     right_ingress = _ingress_snapshot(rhs, "exact linear solve")
-    _charge_nested_if_active()
-    _check_ingress(left_ingress)
-    _check_ingress(right_ingress)
+    left_scalars, right_scalars = (lambda: None), (lambda: None)
+    left_work, right_work = 0, 0
+    if (left_ingress is not None and right_ingress is not None
+            and (_needs_gaussian(matrix) or _needs_gaussian(rhs))):
+        # Retain both original scalar forests before any reentrant charge.
+        # Literal-rational calls keep their larger established source bounds.
+        left_scalars, left_work = _capture_scalar_ingress(left_ingress, "exact linear solve")
+        right_scalars, right_work = _capture_scalar_ingress(right_ingress, "exact linear solve")
     session = _active_callback_session()
+
+    def ingress_unchanged():
+        if _active_callback_session() is not session:
+            raise RuntimeError("exact linear solve request changed during evaluation")
+        _check_ingress(left_ingress)
+        _check_ingress(right_ingress)
+        left_scalars()
+        right_scalars()
+
+    _charge_nested_if_active(1 + left_work + right_work)
+    ingress_unchanged()
     matrix, matrix_owner_unchanged = _legacy_rational_view(matrix, 7, "exact linear solve")
     rhs, rhs_owner_unchanged = _legacy_rational_view(rhs, 7, "exact linear solve")
+    ingress_unchanged()
     gaussian = session is not None or _needs_gaussian(matrix) or _needs_gaussian(rhs)
+    polynomial_coefficients = gaussian and _polynomial_rhs(matrix, session, ingress=left_ingress)
+    ingress_unchanged()
     polynomial = gaussian and _polynomial_rhs(rhs, session, ingress=right_ingress)
+    ingress_unchanged()
     if gaussian and (original_matrix is not matrix or original_rhs is not rhs):
         raise NotImplementedError("custom matrix subclasses require a supervised override lane")
-    if polynomial and any(type(matrix) is cls for cls in _SPARSE_CLASSES):
-        # Preserve the established sparse refusal for symbolic coefficient
-        # matrices. This borrowed grammar selection precedes admission; a
-        # budget/cancellation failure is propagated without catching it.
-        _interfaces(7, "exact linear solve", _source.SparseMatrix)
-        _check_ingress(left_ingress)
-        coefficient_source = left_ingress[2][0]
-        supported = (coefficient_source is not None
-                     and _SPARSE_METHODS[4](coefficient_source, session=session))
-        _check_ingress(left_ingress)
-        if not supported:
-            raise NotImplementedError(
-                "sparse polynomial RHS solving requires exact rational or Gaussian-rational coefficients")
     left, (rows, columns), left_unchanged = _capture(
         matrix, session, 7, "exact linear solve", allow_sparse=True, force_gaussian=gaussian,
-        ingress=left_ingress)
+        polynomial_rhs=polynomial_coefficients, ingress=left_ingress,
+        source_guard=ingress_unchanged)
+    ingress_unchanged()
     right, (rhs_rows, rhs_columns), right_unchanged = _capture(
         rhs, session, 7, "exact linear solve", allow_sparse=True, force_gaussian=gaussian,
-        polynomial_rhs=polynomial, ingress=right_ingress)
+        polynomial_rhs=polynomial, ingress=right_ingress, source_guard=ingress_unchanged)
+    ingress_unchanged()
     if rows != rhs_rows:
         raise ValueError("The matrices have incompatible number of rows")
     if rows != columns:
@@ -744,6 +755,7 @@ def solve_exact(matrix, rhs, *, lu=False):
             raise ValueError("Matrix det == 0; not invertible.")
 
     def unchanged():
+        ingress_unchanged()
         matrix_owner_unchanged()
         rhs_owner_unchanged()
         left_unchanged()

@@ -1269,6 +1269,8 @@ class SparseMatrix(MatrixBase):
         Literal-rational sources retain the sparse elimination lane. Built-in
         complex coefficient/RHS matrices use the bounded exact checker through
         32 axes, preserving the pinned result class and original source owners.
+        Polynomial coefficients use checked constant-unit pivoting through
+        the same bounded source path, without conditional parameter divisions.
         """
         from ._pseudoinverse import _needs_gaussian, _polynomial_rhs, solve_exact
         from ._row_reduction import _selected
@@ -1277,6 +1279,7 @@ class SparseMatrix(MatrixBase):
                 and any(type(b) is cls for cls in
                         (Matrix, ImmutableDenseMatrix, SparseMatrix, ImmutableSparseMatrix))
                 and (_selected(self) or _selected(b)
+                     or _needs_gaussian(self) and _polynomial_rhs(self, _active_callback_session())
                      or _needs_gaussian(b) and _polynomial_rhs(b, _active_callback_session()))):
             return solve_exact(self, b)
         # SparseMatrix.solve and LUsolve have different rectangular contracts
@@ -1397,6 +1400,7 @@ class SparseMatrix(MatrixBase):
         from ._row_reduction import _selected
 
         if (_selected(self) or _selected(b)
+                or _needs_gaussian(self) and _polynomial_rhs(self, _active_callback_session())
                 or _needs_gaussian(b) and _polynomial_rhs(b, _active_callback_session())):
             return solve_exact(self, b, lu=True)
         left = _rational_source_snapshot(self, context="sparse LUsolve")
