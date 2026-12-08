@@ -6290,12 +6290,10 @@ def _diff_custom_node(node: Basic, symbol: Symbol) -> Expr:
                     input_exprs=(node,),
                 )
                 if df_i is None:
-                    if type(arg) not in (Symbol, Dummy):
-                        # No valid partial derivative coordinate was supplied.
-                        # Retain the complete source derivative; a composite
-                        # argument is not an independent symbolic variable.
-                        return Derivative(node, symbol, evaluate=False)
-                    df_i = Derivative(node, arg, evaluate=False)
+                    # Differentiating the applied source with respect to arg
+                    # also varies every other slot that depends on arg. It
+                    # cannot stand in for an unknown slot partial in the sum.
+                    return Derivative(node, symbol, evaluate=False)
                 elif not isinstance(df_i, Basic):
                     df_i = sympify(df_i)
                 terms.append(d_arg * df_i)

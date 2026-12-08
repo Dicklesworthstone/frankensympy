@@ -220,6 +220,28 @@ def test_unresolved_partial_at_a_composite_argument_remains_a_whole_source_deriv
     assert result.variables == (x,)
 
 
+@pytest.mark.parametrize("missing", [1, 2])
+@pytest.mark.parametrize("repeat", [True, False])
+def test_unresolved_slot_partial_does_not_double_count_shared_coordinates(missing, repeat):
+    x, y = s.symbols("x y")
+
+    class PartlyKnown(Function):
+        def fdiff(self, argindex=1):
+            return None if argindex == missing else s.Integer(3)
+
+    source = PartlyKnown(x, x if repeat else x + y)
+    jacobian = s.Matrix([source]).jacobian([x, y])
+    dx = jacobian[0, 0]
+    assert type(dx) is s.Derivative and dx.expr is source and dx.variables == (x,)
+    if repeat:
+        assert jacobian[0, 1] == 0
+    elif missing == 1:
+        assert jacobian[0, 1] == 3
+    else:
+        dy = jacobian[0, 1]
+        assert type(dy) is s.Derivative and dy.expr is source and dy.variables == (y,)
+
+
 def test_variable_exponent_at_zero_keeps_the_original_singular_source():
     x = s.Symbol("x")
 
