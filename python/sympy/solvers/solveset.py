@@ -28,7 +28,7 @@ from typing import Any
 from ..core import Add, Dummy, I, Integer, Mul, Pow, Rational, Symbol, expand, pi, sympify
 
 _TRIG = ("sin", "cos", "tan", "cot", "sec", "csc")
-_IMAGINARY_PERIOD = ("exp", "sinh", "cosh", "tanh")
+_IMAGINARY_PERIOD = ("exp", "sinh", "cosh", "tanh", "csch", "sech", "coth")
 
 
 def _name(e: Any) -> str:
@@ -262,7 +262,7 @@ def _invert(f: Any, x: Any, real: bool) -> Any:
     g = inner[0]
     name = _name(g)
     power = not real and type(g) is Pow and x not in g.args[0].free_symbols
-    if not power and name not in ("sin", "cos", "tan", *_IMAGINARY_PERIOD):
+    if not power and name not in (*_TRIG, *_IMAGINARY_PERIOD):
         return None
     if real and name in _IMAGINARY_PERIOD:
         return None
@@ -282,6 +282,26 @@ def _invert(f: Any, x: Any, real: bool) -> Any:
 
     if real and c.is_real is not True:
         return _EMPTY_SET if c.is_real is False else _conditional(f, x, real)
+    if name in ("sec", "csc", "sech", "csch", "cot", "coth"):
+        if _has_approximate_atoms(f) or c.is_finite is not True:
+            return _conditional(f, x, real)
+        if name == "cot":
+            # cot(z) = -tan(z - pi/2), also at cotangent's zeros.
+            name, b, c = "tan", b - pi / 2, -c
+        elif name == "coth":
+            # coth(z) = tanh(z - I*pi/2); no division by the target.
+            name, b = "tanh", b - I * pi / 2
+        else:
+            # A reciprocal cannot vanish at a finite argument.  A nonzero
+            # finite target ensures that roots of the denominator equation
+            # cannot themselves be poles of the original function.
+            zero = _zero_status(c)
+            if zero is True:
+                return _EMPTY_SET
+            if zero is None:
+                return _conditional(f, x, real)
+            name = {"sec": "cos", "csc": "sin", "sech": "cosh", "csch": "sinh"}[name]
+            c = 1 / c
     if (power or name in ("sinh", "cosh", "tanh")) and _has_approximate_atoms(f):
         return _conditional(f, x, real)
     if power or name == "exp":

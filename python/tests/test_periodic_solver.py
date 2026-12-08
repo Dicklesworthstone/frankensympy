@@ -123,6 +123,54 @@ class PeriodicSolverExactAdmission(unittest.TestCase):
             self.assertEqual(s.expand(branch.lamda(1) - branch.lamda(0)), s.pi)
         self.assertEqual(s.solveset(s.sin(self.x) - 2, self.x, domain=s.S.Reals), s.S.EmptySet)
 
+    def test_affine_reciprocal_equations_keep_all_periodic_branches(self):
+        x = self.x
+        for function, target, phases, period, domain in (
+            (s.csc, 2, [s.pi/6, 5*s.pi/6], 2*s.pi, s.S.Reals),
+            (s.sec, 2, [s.pi/3, -s.pi/3], 2*s.pi, s.S.Reals),
+            (s.cot, 0, [s.pi/2], s.pi, s.S.Reals),
+            (s.sech, 1, [0], 2*s.I*s.pi, s.S.Complexes),
+            (s.csch, 1, [s.asinh(1), s.I*s.pi - s.asinh(1)], 2*s.I*s.pi, s.S.Complexes),
+            (s.coth, 0, [s.I*s.pi/2], s.I*s.pi, s.S.Complexes),
+        ):
+            with self.subTest(function=function):
+                result = s.solveset(function(2*x - 1) - target, x, domain)
+                # A general source-definedness guard can wrap a proven
+                # family for these meromorphic functions.
+                base = result.base_set if isinstance(result, s.ConditionSet) else result
+                branches = families(base)
+                self.assertEqual(len(branches), len(phases))
+                self.assertEqual(
+                    {s.expand(2*branch.lamda(0) - 1) for branch in branches},
+                    {s.expand(phase) for phase in phases},
+                )
+                for branch in branches:
+                    self.assertEqual(s.expand(2*(branch.lamda(3) - branch.lamda(0)) - 3*period), 0)
+
+    def test_reciprocal_periodic_omissions_and_real_range(self):
+        x = self.x
+        for function, targets, domain in (
+            (s.sec, (0, s.Rational(1, 2)), s.S.Reals),
+            (s.csc, (0, -s.Rational(1, 2)), s.S.Reals),
+            (s.sech, (0,), s.S.Complexes),
+            (s.csch, (0,), s.S.Complexes),
+            (s.cot, (s.I, -s.I), s.S.Complexes),
+            (s.coth, (-1, 1), s.S.Complexes),
+        ):
+            for target in targets:
+                with self.subTest(function=function, target=target):
+                    self.assertEqual(s.solveset(function(2*x-1) - target, x, domain), s.S.EmptySet)
+
+    def test_reciprocal_inversion_keeps_uncertain_parameter_conditions(self):
+        x = self.x
+        a = s.Symbol("a", real=True)
+        for source, domain in ((s.csc(2*x-1) - a, s.S.Reals),
+                               (a*s.sech(x) - 1, s.S.Complexes)):
+            with self.subTest(source=source):
+                result = s.solveset(source, x, domain)
+                self.assertIsInstance(result, s.ConditionSet)
+                self.assertEqual(result.condition, s.Eq(source, 0, evaluate=False))
+
     def test_exact_non_root_of_unity_solutions_need_no_numeric_probe(self):
         expression = s.sin(self.x) + s.cos(self.x) - s.Rational(1, 2)
         with patch.object(periodic, "_probe", return_value=None):
