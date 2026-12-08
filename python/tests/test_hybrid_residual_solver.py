@@ -621,6 +621,34 @@ def test_automatic_rows_keep_source_domains_and_require_custom_row_overrides():
     assert calls == []
 
 
+def test_sparse_mixed_rows_keep_verified_partials_beyond_the_dense_limit():
+    axes = tuple(s.Symbol(f"hybrid_sparse_{i}") for i in range(64))
+    law = s.Function("hybrid_sparse_law")
+    residuals = [law(axes[0], axes[-1]), *([0] * 64), axes[1]**2]
+    calls = []
+    overrides = {i: {} for i in range(65)}
+    overrides[0] = {63: -1, 0: 2}
+    program = compile_hybrid_residual_system(
+        residuals, axes, jacobian=overrides,
+        callbacks={law: lambda a, b: calls.append((a, b)) or 2*a-b},
+    )
+    overrides[0].clear()
+    assert not calls
+    assert program.jacobian_row_evidence == ("user_supplied",) * 65 + ("verified_symbolic",)
+    assert program.jacobian_pattern == ((0, 0), (0, 63), (65, 1))
+    values, entries = program.evaluate_sparse(*range(64), budget=budget())
+    assert values == [-63, *([0] * 64), 1]
+    assert entries == [2, -1, 2]
+    assert calls == [(0, 63)]
+
+
+@pytest.mark.parametrize("row", [{True: 1}, {-1: 1}, {2: 1}, {0: [1]}, {1: s.Matrix([[1]])}])
+def test_sparse_mixed_rows_refuse_invalid_coordinates_and_nonscalar_values(row):
+    x, y = s.symbols("hybrid_sparse_x hybrid_sparse_y")
+    with pytest.raises((ValueError, TypeError)):
+        compile_hybrid_residual_system([x+y], (x, y), jacobian={0: row}, callbacks={})
+
+
 def test_mixed_jacobian_solves_with_the_native_residual_and_one_callback_override():
     x, y = s.symbols("hybrid_solve_row_x hybrid_solve_row_y")
     law = s.Function("hybrid_solve_row_law")

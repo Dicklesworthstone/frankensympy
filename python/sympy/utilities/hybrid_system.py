@@ -83,9 +83,8 @@ def _source_vectors(residuals, jacobian, columns):
     from ..solvers.numerical import _MAX_SYSTEM_RESIDUALS
 
     cls = type(residuals)
-    residual_is_matrix = any(cls is kind for kind in (
-        Matrix, ImmutableDenseMatrix, SparseMatrix, ImmutableSparseMatrix,
-    ))
+    matrix_types = (Matrix, ImmutableDenseMatrix, SparseMatrix, ImmutableSparseMatrix)
+    residual_is_matrix = any(cls is kind for kind in matrix_types)
     captured_residuals = _output_snapshot(residuals)
     if residual_is_matrix:
         if len(captured_residuals) == 1:
@@ -107,23 +106,42 @@ def _source_vectors(residuals, jacobian, columns):
         supplied = {}
         if jacobian is not None:
             size = len(jacobian)
-            if size > rows or rows + size * columns > _MAX_OUTPUTS:
+            if size > rows:
                 raise ValueError("hybrid Jacobian overrides exceed the stored output limit")
             items = tuple(islice(dict.items(jacobian), size + 1))
             if len(items) != size or len(jacobian) != size:
                 raise ValueError("hybrid Jacobian overrides changed during their snapshot")
+            stored = rows
             for index, row in items:
                 if type(index) is not int or not 0 <= index < rows:
                     raise ValueError("hybrid Jacobian override must use an in-range integer row")
-                if not _is_sequence(row) or len(row) != columns:
-                    raise TypeError("each hybrid Jacobian override requires one entry per variable")
-                frozen = _output_snapshot(row)
-                if len(frozen) != columns or any(_is_sequence(value) for value in frozen):
+                sparse = type(row) is dict
+                if not sparse and (not _is_sequence(row) or len(row) != columns):
+                    raise TypeError("each dense hybrid Jacobian override requires one entry per variable")
+                count = len(row)
+                stored += count
+                if stored > _MAX_OUTPUTS:
+                    raise ValueError("hybrid Jacobian overrides exceed the stored output limit")
+                if sparse:
+                    coordinates = tuple(islice(dict.items(row), count + 1))
+                    if len(coordinates) != count or len(row) != count:
+                        raise ValueError("hybrid Jacobian row changed during its snapshot")
+                    if any(type(c) is not int or not 0 <= c < columns for c, _ in coordinates):
+                        raise ValueError("sparse hybrid Jacobian columns must be in-range integers")
+                    entries = tuple(sorted(coordinates))
+                else:
+                    entries = tuple(enumerate(islice(row, count + 1)))
+                # Only row containers are mutable inputs here. Reject nested
+                # containers before any matrix snapshot or scalar lowering.
+                if len(entries) != count or any(
+                    _is_sequence(v) or any(type(v) is kind for kind in matrix_types)
+                    for _, v in entries
+                ):
                     raise TypeError("hybrid Jacobian override entries must be scalar")
-                supplied[index] = tuple(frozen)
+                supplied[index] = entries
         automatic = tuple(index for index in range(rows) if index not in supplied)
         entries = (((r, c), value) for r in sorted(supplied)
-                   for c, value in enumerate(supplied[r]))
+                   for c, value in supplied[r])
         return values, entries, automatic
     if type(jacobian) is SparseMatrix or type(jacobian) is ImmutableSparseMatrix:
         m, n, entries = _numeric_matrix_snapshot(jacobian, sparse_coordinates=True)
@@ -862,6 +880,10 @@ def compile_hybrid_residual_system(residuals, args, *, jacobian=None, callbacks)
     Omit ``jacobian`` to generate and independently check all supported native
     symbolic partials. For mixed systems pass an exact dict mapping zero-based
     residual indices to complete derivative rows in flattened variable order.
+    A row may also be an exact dict mapping zero-based column indices to
+    derivatives. Omitted columns are caller-declared zeros, and an empty dict
+    supplies a zero row. Sparse overrides count only their stored entries
+    toward the output limit.
     Every row containing a Python callback needs an override. Other rows use
     the native sparse Jacobian verifier, including its original-domain checks
     and specialized derivative bytecode. Unsupported native derivations raise.
