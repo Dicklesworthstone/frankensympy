@@ -22,6 +22,46 @@ pub struct SparseMatrix {
     entries: BTreeMap<(usize, usize), Expr>,
 }
 
+impl Matrix {
+    // The exact determinant admission pass has checked every original value,
+    // the square shape, and both bandwidths before reaching this conversion.
+    pub(super) fn banded_rational_det(
+        &self,
+        lower: usize,
+        upper: usize,
+        meter: &mut impl fsym_budget::BudgetMeter,
+    ) -> Result<Expr, MatrixError> {
+        use crate::{determinant_entry_parts, determinant_meter_error};
+        use fsym_budget::Dimension;
+
+        let one = fsym_core::BigInt::one();
+        let mut sparse = SparseMatrix::zeros(self.rows, self.cols);
+        for row in 0..self.rows {
+            let start = row.saturating_sub(lower);
+            let end = (row + upper + 1).min(self.cols);
+            meter.checkpoint().map_err(determinant_meter_error)?;
+            meter
+                .charge(Dimension::ComputeSteps, (end - start) as u64)
+                .map_err(determinant_meter_error)?;
+            for col in start..end {
+                let entry = &self.data[row * self.cols + col];
+                let (p, q) = determinant_entry_parts(entry, &one)?;
+                if !p.is_zero() {
+                    let bytes = 256 + 8 * (p.limb_count() + q.limb_count());
+                    meter
+                        .charge_batch(&[
+                            (Dimension::MemoryBytes, bytes),
+                            (Dimension::AllocationCount, 3),
+                        ])
+                        .map_err(determinant_meter_error)?;
+                    sparse.entries.insert((row, col), entry.clone());
+                }
+            }
+        }
+        sparse.metered_rational_det(meter)
+    }
+}
+
 #[derive(Serialize)]
 struct SparseMatrixWireRef<'a> {
     schema_version: u32,

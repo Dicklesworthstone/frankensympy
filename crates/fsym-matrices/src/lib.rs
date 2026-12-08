@@ -1003,7 +1003,9 @@ impl Matrix {
     /// factors. If these contiguous blocks exceed the work limit, strongly
     /// connected components expose smaller blocks hidden by the input ordering.
     /// Each diagonal block uses the same Bareiss kernel, with the
-    /// operation bound applied to the sum of the block costs.
+    /// operation bound applied to the sum of the block costs. If those
+    /// blocks still exceed the bound, a sufficiently narrow original band
+    /// is evaluated by sparse pivoted LU with a checked decomposition.
     /// Row least-common denominators produce an integer matrix; every Bareiss
     /// quotient must divide exactly, and the final determinant is divided by
     /// the product of the row scales. Arithmetic uses the metered integer
@@ -1043,6 +1045,7 @@ impl Matrix {
             ])
             .map_err(determinant_meter_error)?;
         let mut reach = vec![(0usize, 0usize); n];
+        let (mut lower_bandwidth, mut upper_bandwidth) = (0, 0);
         for (index, entry) in self.data.iter().enumerate() {
             meter.checkpoint().map_err(determinant_meter_error)?;
             meter
@@ -1059,8 +1062,10 @@ impl Matrix {
             if !numerator.is_zero() {
                 let (row, col) = (index / n, index % n);
                 if row < col {
+                    upper_bandwidth = upper_bandwidth.max(col - row);
                     reach[row].0 = reach[row].0.max(col);
                 } else if col < row {
+                    lower_bandwidth = lower_bandwidth.max(row - col);
                     reach[col].1 = reach[col].1.max(row);
                 }
             }
@@ -1093,6 +1098,13 @@ impl Matrix {
                 start = end;
             }
             if refined_operations > MAX_EXACT_DETERMINANT_OPS {
+                // A pivot in the lower band may widen the upper factor by
+                // that lower bandwidth. Use the combined width for routing;
+                // the LU kernel meters actual fill and verifies P*A = L*U.
+                let width = 1 + lower_bandwidth + upper_bandwidth;
+                if 4 * n as u128 * (width as u128).pow(2) <= MAX_EXACT_DETERMINANT_OPS {
+                    return self.banded_rational_det(lower_bandwidth, upper_bandwidth, meter);
+                }
                 return Err(MatrixError::ResourceLimit(format!(
                     "exact determinant exceeds the operation limit of {MAX_EXACT_DETERMINANT_OPS}"
                 )));
@@ -3823,10 +3835,73 @@ mod tests {
         symbolic_large.data[8] = Expr::symbol("x");
         assert_eq!(symbolic_large.det().unwrap(), Expr::symbol("x"));
         symbolic_large.data[72] = Expr::symbol("x");
+        // The exact univariate interpolation lane admits this nontriangular
+        // source: its nontrivial principal block is [[x,x],[x,1]].
+        let x = Symbol::new("x");
+        let poly = UnivariatePoly::from_expr(&symbolic_large.det().unwrap(), &x).unwrap();
+        assert_eq!(
+            poly,
+            UnivariatePoly::new(
+                x,
+                [0, 1, -1]
+                    .map(|k| BigRational::from_integer(k.into()))
+                    .into()
+            )
+        );
+        symbolic_large.data[72] = Expr::symbol("y");
         assert!(matches!(
             symbolic_large.det(),
             Err(MatrixError::ResourceLimit(_))
         ));
+    }
+
+    #[test]
+    fn dense_banded_determinant_crosses_bareiss_cap_with_checked_sparse_lu() {
+        let n = 136usize;
+        let mut matrix = Matrix::zeros(n, n).unwrap();
+        // A=L*U, both unit triangular with two adjacent bands of ones.
+        // L[1,0]=0 makes the later row exchange require a genuine LU pivot.
+        for r in 0..n {
+            for c in r.saturating_sub(2)..(r + 3).min(n) {
+                let count = (r.max(c).saturating_sub(2)..=r.min(c))
+                    .filter(|&k| (r, k) != (1, 0))
+                    .count();
+                matrix.data[r * n + c] = if r == 0 {
+                    Expr::rational(-(count as i64), 2).unwrap()
+                } else {
+                    num(count as i64)
+                };
+            }
+        }
+        for c in 0..n {
+            matrix.data.swap(c, n + c);
+        }
+        let mut measured = DeterminantMeter::default();
+        let half = Expr::rational(1, 2).unwrap();
+        assert_eq!(matrix.metered_det(&mut measured).unwrap(), half);
+        assert_eq!(matrix.transpose().det().unwrap(), half);
+        let mut limits = fsym_budget::BudgetLimits {
+            dimensions: measured.charges,
+            verifier_pool: 0,
+        };
+        limits.dimensions[fsym_budget::Dimension::ComputeSteps.index()] -= 1;
+        assert!(matches!(
+            matrix.metered_det(&mut fsym_budget::Budget::new(limits)),
+            Err(MatrixError::ResourceLimit(_))
+        ));
+        let mut cancelled = DeterminantMeter {
+            cancel_at: Some(measured.checkpoints),
+            ..Default::default()
+        };
+        assert_eq!(
+            matrix.metered_det(&mut cancelled),
+            Err(MatrixError::Cancelled)
+        );
+
+        for c in 0..n {
+            matrix.data[(n - 1) * n + c] = matrix.data[(n - 2) * n + c].clone();
+        }
+        assert_eq!(matrix.det().unwrap(), num(0));
     }
 
     #[test]
