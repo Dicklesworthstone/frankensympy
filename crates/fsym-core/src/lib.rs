@@ -1029,15 +1029,17 @@ impl Expr {
     /// supported single-argument set (`sin`, `cos`, `tan`, `exp`, `log`,
     /// `ln`, `sqrt`).
     ///
-    /// Exact literals and bounded rational sources retain their signs and
-    /// integer exponent parity before conversion. Compound classification is
+    /// Exact literals and bounded rational sources, including nonnegative
+    /// perfect rational powers, retain their signs and integer exponent parity
+    /// before conversion. Compound classification is
     /// bounded to 1024 nodes, depth 64 and 4096-bit coefficients; exhaustion
     /// and unclassified negative-base exponents refuse. Logarithms, square
     /// roots and rational powers recover bounded exact magnitudes that would
-    /// otherwise convert to zero or infinity before evaluation. Recovery
-    /// requires rational sources within the same envelope. Ordinary finite
-    /// magnitudes and other transcendental evaluations remain approximate,
-    /// without a certified domain enclosure.
+    /// otherwise convert to zero or infinity before evaluation. Logarithms
+    /// and powers also preserve exact rational displacements near one before
+    /// rounding can erase or amplify them. Recovery requires rational sources
+    /// within the same envelope. Transcendental results remain approximate,
+    /// without a certified domain enclosure or correct-rounding guarantee.
     pub fn evalf(&self) -> Result<f64, CoreError> {
         match self {
             Expr::Integer(n) => n.to_f64().ok_or_else(|| {

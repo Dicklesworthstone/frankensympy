@@ -5,8 +5,11 @@
 //! compound rational sources use a bounded exact lane before approximation.
 //! Extreme exact magnitudes are scaled before logarithms, square roots and
 //! rational powers, so an intermediate zero or infinity does not replace a
-//! representable result. Ordinary finite magnitudes keep the binary64 lane.
+//! representable result. Near-one rational magnitudes retain their exact displacement before
+//! logarithms or amplified powers; other finite magnitudes keep the binary64 lane.
 //! This is not a certified enclosure or a supervised evaluation API.
+
+mod near_one;
 
 use crate::{BigInt, BigRational, Constant, CoreError, Expr};
 use fsym_bigint::{
@@ -148,9 +151,38 @@ impl RationalFold {
             Expr::Pow(base, exponent) => {
                 let base = self.value(base, depth + 1)?;
                 let exponent = self.value(exponent, depth + 1)?;
-                if !exponent.is_integer() {
-                    return Err(FoldError::NotRational);
+                // Fully inspected unit/zero sources need no machine-sized exponent.
+                // Retain the convenience convention 0**0 == 1, but never fold 0**negative.
+                if base.is_one() {
+                    return Ok(base);
                 }
+                if base.is_zero() {
+                    return if exponent.numer().is_negative() {
+                        Err(FoldError::NotRational)
+                    } else if exponent.is_zero() {
+                        Ok(BigRational::one())
+                    } else {
+                        Ok(base)
+                    };
+                }
+                let base = if exponent.is_integer() {
+                    base
+                } else {
+                    // The rational primitive has real odd-root semantics; a symbolic power
+                    // uses the principal complex branch. Only nonnegative sources may use
+                    // the exact-root lane here. Both original operands were inspected above,
+                    // so this cannot erase an undefined child behind a zero or unit power.
+                    if base.numer().is_negative() {
+                        return Err(FoldError::NotRational);
+                    }
+                    // Every source coefficient fits MAX_FOLD_BITS. A nonunit exact
+                    // degree-th power needs at least degree + 1 bits, so a denominator
+                    // beyond u32 cannot yield a rational root of these bounded sources.
+                    let degree = exponent.denom().to_u32().ok_or(FoldError::NotRational)?;
+                    base.metered_exact_nth_root(degree, &mut self.meter)
+                        .map_err(|_| FoldError::Limit)?
+                        .ok_or(FoldError::NotRational)?
+                };
                 let exponent = exponent.numer().to_i32().ok_or(FoldError::Limit)?;
                 if base
                     .height()
@@ -160,11 +192,6 @@ impl RationalFold {
                     > MAX_FOLD_BITS
                 {
                     return Err(FoldError::Limit);
-                }
-                // This convenience evaluator deliberately retains 0**0 == 1.
-                // Negative powers of zero still refuse exact folding.
-                if base.is_zero() && exponent < 0 {
-                    return Err(FoldError::NotRational);
                 }
                 base.metered_pow(exponent, &mut self.meter)
                     .map_err(|_| FoldError::Limit)?
@@ -181,15 +208,10 @@ impl RationalFold {
                             "sin" | "tan" if argument.is_zero() => BigRational::zero(),
                             "cos" | "exp" if argument.is_zero() => BigRational::one(),
                             "log" | "ln" if argument.is_one() => BigRational::zero(),
-                            "sqrt" => {
-                                // A bounded exact-square check, never floating
-                                // recognition of a nearly integral square root.
-                                let bits = argument.height().max_bits().max(1);
-                                self.meter
-                                    .charge(Dimension::ComputeSteps, bits * bits)
-                                    .map_err(|_| FoldError::Limit)?;
-                                argument.exact_sqrt().ok_or(FoldError::NotRational)?
-                            }
+                            "sqrt" => argument
+                                .metered_exact_sqrt(&mut self.meter)
+                                .map_err(|_| FoldError::Limit)?
+                                .ok_or(FoldError::NotRational)?,
                             _ => return Err(FoldError::NotRational),
                         }
                     }
@@ -334,6 +356,9 @@ pub(crate) fn square_root(expression: &Expr, input: &Input) -> Result<f64, CoreE
 }
 
 pub(crate) fn logarithm(expression: &Expr, input: &Input) -> Result<f64, CoreError> {
+    if let Some(value) = near_one::logarithm(expression, input)? {
+        return Ok(value);
+    }
     if !input.needs_magnitude_recovery() {
         return Ok(input.value.ln());
     }
@@ -487,8 +512,13 @@ pub(crate) fn power(base_source: &Expr, exponent_source: &Expr) -> Result<f64, C
                 "a negative base to a noninteger power is not real-valued".into(),
             ));
         }
-        let magnitude = recovered_power_magnitude(base_source, exponent_source, &base, &exponent)?
-            .unwrap_or_else(|| base.value.abs().powf(exponent.value));
+        let magnitude =
+            if let Some(value) = near_one::power(base_source, exponent_source, &base, &exponent)? {
+                value
+            } else {
+                recovered_power_magnitude(base_source, exponent_source, &base, &exponent)?
+                    .unwrap_or_else(|| base.value.abs().powf(exponent.value))
+            };
         return Ok(if exact.odd { -magnitude } else { magnitude });
     }
     if base
@@ -508,6 +538,9 @@ pub(crate) fn power(base_source: &Expr, exponent_source: &Expr) -> Result<f64, C
                 "cannot establish the exact exponent sign of a zero-base power".into(),
             ));
         }
+    }
+    if let Some(value) = near_one::power(base_source, exponent_source, &base, &exponent)? {
+        return Ok(value);
     }
     Ok(
         recovered_power_magnitude(base_source, exponent_source, &base, &exponent)?

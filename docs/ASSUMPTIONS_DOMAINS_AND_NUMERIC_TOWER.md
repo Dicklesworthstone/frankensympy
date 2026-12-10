@@ -241,9 +241,54 @@ interval. `to_f64_bounds` is the explicitly unbounded convenience form. These
 APIs describe arithmetic conversion of one rational; they do not independently
 verify the expression, domain, branch, or certificate that produced it.
 
+`BigRational::exact_nth_root(degree)` returns a rational root only when both
+reduced coefficients have exact integer roots. Even degrees select the
+nonnegative root; odd degrees preserve the numerator's sign. Degree zero,
+negative even roots and irrational roots return `None`. The resulting
+coefficients remain coprime with a positive denominator, so construction does
+not need another GCD. `exact_sqrt` retains the degree-two contract.
+`metered_exact_nth_root` and `metered_exact_sqrt` govern both coefficient roots
+on the caller's cumulative meter, with cancellation before domain decisions
+and final publication. Operational failure publishes no partial root. These
+are exact real-root primitives: an odd root of a negative rational does not
+authorize a principal-complex power rewrite or a proof-kernel claim.
+
 ### 9.3 Floating requirements
 
 Compatibility floats reproduce the selected SymPy/mpmath-facing profile. Native certified floats use explicit precision and rounding mode. The types must be distinct so an uncertified approximation cannot inhabit a certified-ball payload.
+
+### 9.4 Bounded exact sources for approximate evaluation
+
+The binary64 `Expr::evalf` convenience evaluator uses bounded rational source
+folding to retain exact sign, integrality and parity. Perfect rational powers
+of nonnegative bases may participate through the governed root primitives;
+fractional powers of negative bases retain their existing real-domain refusal.
+Every original child must be inspected before an identity can establish an
+exact value.
+
+For exact rational magnitudes near one, logarithms preserve the exact
+displacement `delta = q - 1` before using binary64 `log1p`. Powers multiply
+that displacement by the exact rational exponent before either is rounded,
+then approximate `exp((delta * exponent) * log1p(delta) / delta)`. The correction
+is one when the displacement underflows. For tiny nonzero displacements whose
+intermediate coefficients fit the same bound, the evaluator first forms the
+quadratic logarithm approximation `P - P * delta / 2` exactly, where
+`P = delta * exponent`; this reduces premature overflow from rounding the
+correction. The omitted logarithm tail is bounded by
+`abs(P) * delta^2 / (3 * (1 - abs(delta)))`.
+This retains finite results even
+when the base rounds to one and its exponent rounds to infinity. Explicit
+infinite exponents use the exact side of one; negative bases still require an
+exact integer exponent and retain its exact parity.
+
+Recovery shares one rational-fold phase across its sources and arithmetic.
+Admitted rational coefficients are bounded to 4096 bits, source traversal to
+1024 nodes and depth 64; compute, memory and allocation retain their existing
+limits. A refusal after recovery begins is terminal. Trivial powers retain
+the convenience evaluator's conventions.
+These operations remain binary64 approximations without an enclosure or a
+correct-rounding promise; they do not establish compatibility-profile closure
+or replace the separately governed certified numerical APIs.
 
 ## 10. Numeric tower
 
