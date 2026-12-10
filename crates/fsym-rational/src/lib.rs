@@ -15,8 +15,8 @@
 use fsym_bigint::{
     BigInt, MeteredShiftError, NonZeroBigInt, gcd, metered_add as metered_bigint_add,
     metered_cmp as metered_bigint_cmp, metered_div_rem_nonzero, metered_gcd, metered_multiply,
-    metered_pow as metered_bigint_pow, metered_shift_left,
-    metered_subtract as metered_bigint_subtract,
+    metered_nth_root_floor, metered_pow as metered_bigint_pow, metered_shift_left,
+    metered_subtract as metered_bigint_subtract, nth_root_floor,
 };
 use fsym_budget::{BudgetMeter, Dimension, MeterError, Unbounded};
 use num_traits::{Num, One, Signed, ToPrimitive, Zero};
@@ -394,21 +394,76 @@ impl BigRational {
         Ok(bounds.map(|(lo, hi)| (f32::from_bits(lo as u32), f32::from_bits(hi as u32))))
     }
 
-    /// If this rational is non-negative and both its numerator and denominator are perfect squares,
-    /// returns the exact positive square root. Otherwise returns `None`.
+    /// Returns the exact nonnegative square root when it is rational, or `None` otherwise.
     pub fn exact_sqrt(&self) -> Option<Self> {
-        if self.is_negative() {
+        self.exact_nth_root(2)
+    }
+
+    /// Returns an exact real `degree`th root when it is rational.
+    ///
+    /// Even degrees select the nonnegative root; odd degrees preserve the source sign.
+    /// Degree zero, negative sources with an even degree, and irrational roots return `None`.
+    /// In particular, the real cube root of `-8` is `-2`: this is real-root arithmetic, not
+    /// a rule for principal complex powers. Callers must retain their own branch policy.
+    ///
+    /// A reduced rational has a rational root precisely when its numerator and denominator
+    /// have the corresponding exact integer roots. Those roots remain coprime with a positive
+    /// denominator, so no second GCD normalization or floating-point recognition is needed.
+    /// This convenience lane is unbounded; owned requests should use
+    /// [`Self::metered_exact_nth_root`].
+    pub fn exact_nth_root(&self, degree: u32) -> Option<Self> {
+        let (numerator, true) = nth_root_floor(self.numer(), degree)? else {
             return None;
+        };
+        let (denominator, true) = nth_root_floor(self.denom(), degree)? else {
+            return None;
+        };
+        Some(Self(num_rational::Ratio::new_raw(numerator, denominator)))
+    }
+
+    /// Cancellation-first exact nonnegative rational square root.
+    ///
+    /// Shares the complete resource and publication contract of
+    /// [`Self::metered_exact_nth_root`]. A negative or nonsquare source returns `Ok(None)`;
+    /// cancellation and exhausted resources remain distinct typed failures.
+    pub fn metered_exact_sqrt<M: BudgetMeter>(
+        &self,
+        meter: &mut M,
+    ) -> Result<Option<Self>, RationalArithmeticError> {
+        self.metered_exact_nth_root(2, meter)
+    }
+
+    /// Finds an exact real rational root under the caller's cumulative meter.
+    ///
+    /// The integer root kernels govern search, exactness checks and coefficient storage.
+    /// Numerator and denominator work share one allowance; refusal never retries with an
+    /// unmetered lane. Cancellation is checked before domain classification and after the
+    /// complete result (or `None`) exists, immediately before publication. No partial root is
+    /// published if denominator work fails. Canonical input guarantees canonical output
+    /// without an additional unmetered GCD.
+    ///
+    /// `Ok(None)` has the same real-root meaning as [`Self::exact_nth_root`]. It does not
+    /// authorize replacing principal complex powers of negative values by real odd roots,
+    /// and it grants no proof-kernel evidence or compatibility-profile claim.
+    pub fn metered_exact_nth_root<M: BudgetMeter>(
+        &self,
+        degree: u32,
+        meter: &mut M,
+    ) -> Result<Option<Self>, RationalArithmeticError> {
+        meter.checkpoint()?;
+        if degree == 0 || (self.is_negative() && degree.is_multiple_of(2)) {
+            return rational_metered_finish(None, meter);
         }
-        let num = self.numer();
-        let den = self.denom();
-        let s_num = num.sqrt()?;
-        let s_den = den.sqrt()?;
-        if &s_num * &s_num == *num && &s_den * &s_den == *den {
-            Some(Self::new(s_num, s_den))
-        } else {
-            None
-        }
+        let Some((numerator, true)) = metered_nth_root_floor(self.numer(), degree, meter)? else {
+            return rational_metered_finish(None, meter);
+        };
+        let Some((denominator, true)) = metered_nth_root_floor(self.denom(), degree, meter)? else {
+            return rational_metered_finish(None, meter);
+        };
+        rational_metered_finish(
+            Some(Self(num_rational::Ratio::new_raw(numerator, denominator))),
+            meter,
+        )
     }
 
     /// Returns the reciprocal.
