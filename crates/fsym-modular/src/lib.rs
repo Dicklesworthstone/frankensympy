@@ -3392,12 +3392,12 @@ mod tests {
         );
         // PRIME-TABLE-DIRECT-PUSH: the former one-header charge/direct Vec::push path reports a
         // smaller transcript and performs its reallocation after the final checkpoint.
-        // Candidates 8 through 11 perform thirteen one-limb Newton comparisons and seven
+        // Candidates 8 through 11 perform nine one-limb Newton comparisons and seven
         // one-limb prime-versus-root comparisons. Both governed owners charge sign, length, and
         // digit work with four safe points, so restoring either opaque comparator changes this
         // transcript.
-        assert_eq!(measured.dimensions, [1_485, 1_280, 194, 0, 0, 0]);
-        assert_eq!(measured.checkpoints, 1_677);
+        assert_eq!(measured.dimensions, [1_151, 1_184, 174, 0, 0, 0]);
+        assert_eq!(measured.checkpoints, 1_339);
         assert_eq!(stream.emitted_capacity, 8);
         assert_eq!(stream.emitted.len(), 5);
         assert_eq!(stream.emitted.last(), Some(&BigInt::from(11)));
@@ -3585,15 +3585,15 @@ mod tests {
                 meter,
             )
         });
-        // sqrt(50) performs five one-limb Newton comparisons. The governed comparator charges
+        // sqrt(50) performs two one-limb Newton comparisons. The governed comparator charges
         // sign, length, and digit work with four safe points, so an opaque one-step/two-checkpoint
-        // comparison would reduce each reconstruction transcript by ten checkpoints. The
+        // comparison would reduce each reconstruction transcript by four checkpoints. The
         // nonzero-refusal case also performs three governed one-limb reconstruction-bound
         // comparisons, contributing six more checkpoints than the former modular wrapper.
-        assert_terminal_checkpoint(Some((BigInt::zero(), BigInt::one())), 605, |meter| {
+        assert_terminal_checkpoint(Some((BigInt::zero(), BigInt::one())), 307, |meter| {
             metered_rational_reconstruct(&BigInt::zero(), &BigInt::from(101), meter)
         });
-        assert_terminal_checkpoint(None, 686, |meter| {
+        assert_terminal_checkpoint(None, 388, |meter| {
             metered_rational_reconstruct(&BigInt::from(8), &BigInt::from(101), meter)
         });
         assert_terminal_checkpoint(true, 603, |meter| {

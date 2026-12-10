@@ -1590,7 +1590,9 @@ pub fn metered_pow<M: BudgetMeter>(
 /// scalar add/divide lanes it consumes.
 ///
 /// Negative inputs publish `None`; zero publishes `Some(0)`. A final checkpoint occurs after the
-/// exact root exists and before publication.
+/// exact root exists and before publication. Newton iteration starts at the strict upper bound
+/// `2^ceil(bits(value)/2)`, rather than at the radicand: its size is already within one bit of the
+/// root, so large inputs do not spend a linear number of iterations merely halving the seed.
 pub fn metered_sqrt_floor<M: BudgetMeter>(
     value: &BigInt,
     meter: &mut M,
@@ -1602,19 +1604,10 @@ pub fn metered_sqrt_floor<M: BudgetMeter>(
     if value.is_zero() {
         return metered_finish(Some(BigInt::zero()), meter);
     }
-    meter.charge_batch(&[
-        (
-            Dimension::MemoryBytes,
-            value
-                .limb_count()
-                .max(1)
-                .saturating_add(1)
-                .saturating_mul(8),
-        ),
-        (Dimension::AllocationCount, 2),
-    ])?;
-    meter.checkpoint()?;
-    let mut current = value.clone();
+    if value.is_one() {
+        return metered_finish(Some(BigInt::one()), meter);
+    }
+    let mut current = metered_power_of_two(value.bits().div_ceil(2), meter)?;
     let two = BigInt::from(2i64);
     meter.checkpoint()?;
     let two_divisor = NonZeroBigInt::new(&two).expect("the constant two is nonzero");
@@ -1749,17 +1742,7 @@ fn metered_positive_nth_root_floor<M: BudgetMeter>(
     debug_assert!(u64::from(degree) < magnitude.bits());
 
     let upper_bits = magnitude.bits().div_ceil(u64::from(degree));
-    let mut high = if let Ok(exponent) = u32::try_from(upper_bits) {
-        metered_pow(&BigInt::from(2i64), exponent, meter)?
-    } else {
-        let mut bound = BigInt::one();
-        for _ in 0..upper_bits {
-            meter.checkpoint()?;
-            meter.charge(Dimension::ComputeSteps, 1)?;
-            bound = metered_add(&bound, &bound, meter)?;
-        }
-        bound
-    };
+    let mut high = metered_power_of_two(upper_bits, meter)?;
     let mut low = BigInt::one();
     let two = BigInt::from(2i64);
     let two_divisor = NonZeroBigInt::new(&two).expect("the constant two is nonzero");
@@ -1778,6 +1761,24 @@ fn metered_positive_nth_root_floor<M: BudgetMeter>(
             std::cmp::Ordering::Greater => high = midpoint,
         }
     }
+}
+
+/// Construct a root-search bound through governed arithmetic. The fallback retains the full
+/// integer bit-count domain without truncating an exponent to the public `u32` power interface.
+fn metered_power_of_two<M: BudgetMeter>(
+    exponent: u64,
+    meter: &mut M,
+) -> Result<BigInt, MeterError> {
+    if let Ok(exponent) = u32::try_from(exponent) {
+        return metered_pow(&BigInt::from(2i64), exponent, meter);
+    }
+    let mut bound = BigInt::one();
+    for _ in 0..exponent {
+        meter.checkpoint()?;
+        meter.charge(Dimension::ComputeSteps, 1)?;
+        bound = metered_add(&bound, &bound, meter)?;
+    }
+    Ok(bound)
 }
 
 fn metered_compare_power_to_limit<M: BudgetMeter>(
@@ -4511,13 +4512,13 @@ mod tests {
             metered_sqrt_floor(&long_prefix_radicand, &mut measured),
             Ok(sqrt_floor(&long_prefix_radicand))
         );
-        // The 64-bit sum/division outputs perform 277 native repacks:
-        // 5,200 bytes, 277 allocations, and two safe points per repack.
+        // The seed and seven Newton iterations perform 27 native repacks on 64-bit
+        // targets: 432 bytes, 27 allocations, and two safe points per repack.
         // The 32-bit substrate adopts the u32 buffers without repacking.
         let (expected_dimensions, expected_checkpoints) = if cfg!(target_pointer_width = "64") {
-            ([94_217, 20_288, 1_225, 0, 0, 0], 95_635)
+            ([6_285, 1_688, 133, 0, 0, 0], 6_443)
         } else {
-            ([94_217, 15_088, 948, 0, 0, 0], 95_081)
+            ([6_285, 1_256, 106, 0, 0, 0], 6_389)
         };
         assert_eq!(measured.dimensions, expected_dimensions);
         assert_eq!(measured.checkpoints, expected_checkpoints);
@@ -4794,7 +4795,7 @@ mod tests {
         );
         assert_eq!(
             (miss.dimensions, miss.checkpoints),
-            ([2672, 2060, 376, 0, 0, 0], 3070)
+            ([2479, 1996, 363, 0, 0, 0], 2869)
         );
 
         let mut cap_12 = CountingMeter::default();
@@ -4965,7 +4966,7 @@ mod tests {
         );
         assert_eq!(
             (degree_two_meter.dimensions, degree_two_meter.checkpoints),
-            ([365, 256, 49, 0, 0, 0], 415)
+            ([195, 176, 33, 0, 0, 0], 234)
         );
         for dimension in [
             Dimension::ComputeSteps,
