@@ -29,6 +29,8 @@ struct Exact {
     sign: Ordering,
     integer: bool,
     odd: bool,
+    height: u64,
+    fractional_power: Option<(i32, u32)>,
 }
 
 pub(crate) struct Input {
@@ -62,7 +64,12 @@ impl Input {
     }
 }
 
-fn classify(numerator: &BigInt, integer: bool, value: Option<f64>) -> Result<Input, CoreError> {
+fn classify(
+    numerator: &BigInt,
+    denominator: Option<&BigInt>,
+    value: Option<f64>,
+) -> Result<Input, CoreError> {
+    let integer = denominator.is_none_or(|value| value.is_one());
     let sign = if numerator.is_zero() {
         Ordering::Equal
     } else if numerator.is_negative() {
@@ -78,6 +85,14 @@ fn classify(numerator: &BigInt, integer: bool, value: Option<f64>) -> Result<Inp
             sign,
             integer,
             odd: integer && !(numerator & &BigInt::one()).is_zero(),
+            height: numerator.bits().max(denominator.map_or(1, BigInt::bits)),
+            fractional_power: if integer {
+                None
+            } else {
+                numerator
+                    .to_i32()
+                    .zip(denominator.and_then(ToPrimitive::to_u32))
+            },
         }),
     })
 }
@@ -237,11 +252,11 @@ impl RationalFold {
             .map_err(|_| FoldError::Limit)
     }
 
-    fn approximate_aggregate(&mut self, expression: &Expr) -> Result<Option<f64>, CoreError> {
+    fn approximate(&mut self, expression: &Expr) -> Result<Option<f64>, FoldError> {
         let value = match self.value(expression, 0) {
             Ok(value) => value,
             Err(FoldError::NotRational) => return Ok(None),
-            Err(FoldError::Limit) => return Err(aggregate_limit()),
+            Err(FoldError::Limit) => return Err(FoldError::Limit),
         };
         // The complete original source is exact and defined. Round only its
         // final value, charging conversion to the same ledger as the fold.
@@ -249,9 +264,13 @@ impl RationalFold {
         // underflow and true overflow. No failed phase gets a new allowance.
         value
             .metered_to_f64(&mut self.meter)
-            .map_err(|_| aggregate_limit())?
+            .map_err(|_| FoldError::Limit)?
             .map(Some)
-            .ok_or_else(aggregate_limit)
+            .ok_or(FoldError::Limit)
+    }
+
+    fn approximate_aggregate(&mut self, expression: &Expr) -> Result<Option<f64>, CoreError> {
+        self.approximate(expression).map_err(|_| aggregate_limit())
     }
 
     fn recovery_source(&mut self, expression: &Expr) -> Result<BigRational, CoreError> {
@@ -267,6 +286,41 @@ impl RationalFold {
 /// `None` means a source outside the exact rational subset, never an exhausted lane.
 pub(crate) fn exact_aggregate(expression: &Expr) -> Result<Option<f64>, CoreError> {
     RationalFold::new().approximate_aggregate(expression)
+}
+
+fn exact_power(
+    expression: &Expr,
+    base: &Input,
+    exponent: &Input,
+) -> Result<Option<f64>, CoreError> {
+    let (Some(base), Some(exponent)) = (&base.exact, &exponent.exact) else {
+        return Ok(None);
+    };
+    let Some((numerator, degree)) = exponent.fractional_power else {
+        // Keep the existing integer-exponent lane, including borrowed parity
+        // classification for exponents much larger than the fold envelope.
+        return Ok(None);
+    };
+    if base.sign != Ordering::Greater
+        || base.height > MAX_FOLD_BITS
+        || base
+            .height
+            .div_ceil(u64::from(degree))
+            .checked_mul(u64::from(numerator.unsigned_abs()))
+            .is_none_or(|bits| bits > MAX_FOLD_BITS)
+    {
+        return Ok(None);
+    }
+    // For an exact degree-th root, each coefficient has at most ceil(h/degree)
+    // bits. This metadata-only admission does not narrow the ordinary power
+    // path for large numerators/degrees or excessive predicted output growth.
+    // Once selected, inspect the full original Pow and convert on one ledger;
+    // an operational refusal cannot retry the approximate path.
+    RationalFold::new().approximate(expression).map_err(|_| {
+        CoreError::InvalidOperation(
+            "exact power evaluation exceeds the bounded rational evaluation limits".into(),
+        )
+    })
 }
 
 fn aggregate_limit() -> CoreError {
@@ -501,14 +555,14 @@ pub(crate) fn input(expression: &Expr) -> Result<Input, CoreError> {
     // Large literal integers need no exact arithmetic or copied coefficient
     // buffer to establish parity, even beyond the compound-fold bit envelope.
     match expression {
-        Expr::Integer(value) => return classify(value, true, value.to_f64()),
+        Expr::Integer(value) => return classify(value, None, value.to_f64()),
         Expr::Rational(value) => {
-            return classify(value.numer(), value.is_integer(), value.to_f64());
+            return classify(value.numer(), Some(value.denom()), value.to_f64());
         }
         _ => {}
     }
     match RationalFold::new().value(expression, 0) {
-        Ok(value) => return classify(value.numer(), value.is_integer(), value.to_f64()),
+        Ok(value) => return classify(value.numer(), Some(value.denom()), value.to_f64()),
         Err(FoldError::Limit) => {
             return Err(CoreError::InvalidOperation(
                 "exact source classification exceeds the bounded rational evaluation limits".into(),
@@ -522,7 +576,11 @@ pub(crate) fn input(expression: &Expr) -> Result<Input, CoreError> {
     })
 }
 
-pub(crate) fn power(base_source: &Expr, exponent_source: &Expr) -> Result<f64, CoreError> {
+pub(crate) fn power(
+    expression: &Expr,
+    base_source: &Expr,
+    exponent_source: &Expr,
+) -> Result<f64, CoreError> {
     let base = input(base_source)?;
     let exponent = input(exponent_source)?;
     // Keep the convenience evaluator's explicit NaN/powf conventions. Exact
@@ -568,6 +626,9 @@ pub(crate) fn power(base_source: &Expr, exponent_source: &Expr) -> Result<f64, C
                 "cannot establish the exact exponent sign of a zero-base power".into(),
             ));
         }
+    }
+    if let Some(value) = exact_power(expression, &base, &exponent)? {
+        return Ok(value);
     }
     if let Some(value) = near_one::power(base_source, exponent_source, &base, &exponent)? {
         return Ok(value);

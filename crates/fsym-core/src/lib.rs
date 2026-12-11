@@ -1035,7 +1035,10 @@ impl Expr {
     /// bounded to 1024 nodes, depth 64 and 4096-bit coefficients; exhaustion
     /// and unclassified negative-base exponents refuse. Fully exact rational
     /// sums and products use the same bounds and round their final value once,
-    /// avoiding intermediate cancellation, overflow and underflow. Logarithms, square
+    /// avoiding intermediate cancellation, overflow and underflow. Admitted
+    /// positive-base perfect fractional powers also round the final exact
+    /// rational once; larger exponents keep the ordinary approximate path.
+    /// Logarithms, square
     /// roots and rational powers recover bounded exact magnitudes that would
     /// otherwise convert to zero or infinity before evaluation. Logarithms
     /// and powers also preserve exact rational displacements near one before
@@ -1082,7 +1085,7 @@ impl Expr {
                 }
                 Ok(acc)
             }
-            Expr::Pow(b, e) => evalf::power(b, e),
+            Expr::Pow(b, e) => evalf::power(self, b, e),
             Expr::Function(name, args) => {
                 let x = match args.as_slice() {
                     [arg] => Some(evalf::input(arg)?),

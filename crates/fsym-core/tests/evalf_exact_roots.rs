@@ -222,3 +222,168 @@ fn large_degree_shortcuts_keep_principal_branches_and_original_obligations() {
         ));
     }
 }
+
+#[test]
+fn standalone_perfect_integer_roots_round_the_exact_result() {
+    for (base, numerator, denominator, expected) in [
+        (64, 1, 3, 4.0_f64),
+        (125, 1, 3, 5.0),
+        (125, 2, 3, 25.0),
+        (64, -2, 3, 0.0625),
+        (729, 1, 6, 3.0),
+    ] {
+        let actual = power(Expr::from_i64(base), numerator, denominator)
+            .evalf()
+            .unwrap();
+        assert_eq!(actual.to_bits(), expected.to_bits());
+    }
+}
+
+#[test]
+fn standalone_perfect_rational_roots_match_their_known_exact_values() {
+    for (numerator, denominator, degree, root_numerator, root_denominator) in [
+        (64, 729, 3, 4, 9),
+        (125, 64, 3, 5, 4),
+        (81, 16, 4, 3, 2),
+        (128, 2187, 7, 2, 3),
+    ] {
+        let source = power(Expr::rational(numerator, denominator).unwrap(), 1, degree);
+        let expected = Expr::rational(root_numerator, root_denominator)
+            .unwrap()
+            .evalf()
+            .unwrap();
+        assert_eq!(source.evalf().unwrap().to_bits(), expected.to_bits());
+    }
+    let root = BigInt::from(2).pow(54) + 1_i64;
+    let source = power(Expr::Integer(root.pow(3)), 1, 3);
+    assert_eq!(
+        source.evalf().unwrap().to_bits(),
+        2.0_f64.powi(54).to_bits()
+    );
+}
+
+#[test]
+fn exact_fractional_powers_preserve_compound_bases_and_exponents() {
+    let large = BigInt::from(10).pow(100);
+    let base = Expr::Add(vec![
+        Expr::Integer(large.clone()),
+        Expr::from_i64(64),
+        Expr::Integer(-large),
+    ]);
+    let exponent = Expr::Add(vec![
+        Expr::rational(1, 6).unwrap(),
+        Expr::rational(1, 6).unwrap(),
+    ]);
+    assert_eq!(base.pow(exponent).evalf(), Ok(4.0));
+    assert_eq!(
+        power(power(Expr::from_i64(15625), 1, 3), 1, 2).evalf(),
+        Ok(5.0)
+    );
+}
+
+#[test]
+fn exact_fractional_power_rounding_handles_root_midpoints_near_one() {
+    let denominator = BigInt::from(2).pow(200);
+    for odd in [1_i64, 3] {
+        for offset in [-1_i64, 0, 1] {
+            let numerator = &denominator + BigInt::from(odd) * BigInt::from(2).pow(147) + offset;
+            let base = Expr::Rational(BigRational::new(numerator.pow(3), denominator.pow(3)));
+            let source = power(base, 1, 3);
+            // The exact root is 1 + odd*2^-53 + offset*2^-200. At the
+            // midpoint, an even last significand bit selects the adjacent float.
+            let next = match (odd, offset) {
+                (1, -1 | 0) => 0,
+                (1, 1) | (3, -1) => 1,
+                (3, 0 | 1) => 2,
+                _ => unreachable!(),
+            };
+            assert_eq!(source.evalf().unwrap().to_bits(), 1.0_f64.to_bits() + next);
+        }
+    }
+}
+
+#[test]
+fn exact_power_selection_preserves_oversized_and_integer_exponent_paths() {
+    for bits in [54, 4097] {
+        let even = BigInt::from(2).pow(bits);
+        for offset in [0_i64, 1] {
+            for sign in [-1_i64, 1] {
+                let exponent = Expr::Integer((&even + offset) * BigInt::from(sign));
+                assert_eq!(
+                    Expr::from_i64(-1).pow(exponent).evalf(),
+                    Ok(if offset == 0 { 1.0 } else { -1.0 })
+                );
+            }
+        }
+    }
+    let large_numerator = BigInt::from(2).pow(100) + 1_i64;
+    for sign in [-1_i64, 1] {
+        let exponent = Expr::Rational(BigRational::new(
+            &large_numerator * BigInt::from(sign),
+            BigInt::from(3),
+        ));
+        assert_eq!(
+            Expr::from_i64(64).pow(exponent).evalf(),
+            Ok(if sign > 0 { f64::INFINITY } else { 0.0 })
+        );
+        // The exact result would need more than 4096 coefficient bits. This
+        // metadata-only nonselection must preserve the ordinary saturation.
+        assert_eq!(
+            power(Expr::from_i64(4), 4097 * sign, 2).evalf(),
+            Ok(if sign > 0 { f64::INFINITY } else { 0.0 })
+        );
+    }
+    let exponent = Expr::Rational(BigRational::new(BigInt::from(1), BigInt::from(2).pow(100)));
+    assert_eq!(Expr::from_i64(64).pow(exponent).evalf(), Ok(1.0));
+    let scale = BigInt::from(10).pow(100);
+    let base = Expr::Rational(BigRational::new(&scale + 1_i64, scale.clone()));
+    let exponent = Expr::Rational(BigRational::new(scale, BigInt::from(3)));
+    let actual = base.pow(exponent).evalf().unwrap();
+    assert!((actual / (1.0_f64 / 3.0).exp() - 1.0).abs() < 4.0e-15);
+}
+
+#[test]
+fn inexact_and_negative_fractional_powers_keep_existing_branch_behavior() {
+    for base in [Expr::from_i64(2), Expr::rational(4, 3).unwrap()] {
+        let expected = base.evalf().unwrap().powf(1.0 / 3.0);
+        assert_eq!(
+            power(base, 1, 3).evalf().unwrap().to_bits(),
+            expected.to_bits()
+        );
+    }
+    for base in [-8, -27, -64] {
+        assert!(matches!(
+            power(Expr::from_i64(base), 1, 3).evalf(),
+            Err(CoreError::InvalidOperation(message)) if message.contains("not real-valued")
+        ));
+    }
+    for invalid in [Expr::symbol("unbound"), power(Expr::from_i64(-1), 1, 2)] {
+        let base = Expr::Add(vec![
+            Expr::from_i64(64),
+            Expr::Mul(vec![Expr::from_i64(0), invalid]),
+        ]);
+        assert!(power(base, 1, 3).evalf().is_err());
+    }
+}
+
+#[test]
+fn selected_exact_power_work_cannot_retry_with_fresh_source_limits() {
+    let mut zero = Expr::from_i64(0);
+    for _ in 0..5 {
+        zero = Expr::Function("log".into(), vec![Expr::Function("exp".into(), vec![zero])]);
+    }
+    let mut base_terms = vec![zero.clone(); 90];
+    base_terms.push(Expr::from_i64(64));
+    let base = Expr::Add(base_terms);
+    let mut exponent_terms = vec![zero; 4];
+    exponent_terms.push(Expr::rational(1, 3).unwrap());
+    let exponent = Expr::Add(exponent_terms);
+    // The sources have 992 and 46 nodes respectively. Both fit separately,
+    // but their complete Pow has 1039 nodes and exceeds the same 1024-node cap.
+    assert_eq!(base.evalf(), Ok(64.0));
+    assert_eq!(exponent.evalf(), Ok(1.0 / 3.0));
+    assert!(matches!(
+        base.pow(exponent).evalf(),
+        Err(CoreError::InvalidOperation(message)) if message.contains("exact power") && message.contains("limits")
+    ));
+}
