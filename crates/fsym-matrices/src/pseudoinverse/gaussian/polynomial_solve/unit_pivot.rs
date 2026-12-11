@@ -212,7 +212,7 @@ pub(super) fn matrix_product(
     )?;
     if left.cols != right.rows || left.generators != right.generators {
         return Err(MatrixError::ArithmeticInvariantViolation(
-            "polynomial adjugate product changed its shape or typed ring".into(),
+            "polynomial adjugate product changed its shape or typed ring",
         ));
     }
     let mut entries = work.vector(left.rows * right.cols)?;

@@ -1,16 +1,18 @@
-//! Bounded exact polynomial linear systems and independently checked witnesses.
+//! Bounded exact polynomial linear systems, inverses and integer powers.
 //!
 //! The constant-coefficient lane checks L A = I, X = L B and A X = B. Separate
-//! child modules handle triangular polynomial systems and square systems with
-//! constant-unit full pivoting. All acceptance uses original sources and exact
-//! coefficient identities. No numerical sampling, symbolic simplifier, or
-//! generator rank flag grants acceptance.
+//! child modules handle triangular systems, constant-determinant inverses and
+//! integer powers. Fast constant-unit pivoting has a bounded adjugate fallback;
+//! powers require an independent coefficient-dot replay. All acceptance uses
+//! original sources and exact coefficient identities. No numerical sampling,
+//! symbolic simplifier, or generator rank flag grants acceptance.
 //!
 //! This is a bounded in-process reference check over Q(i)[x_1, ..., x_k],
 //! not a portable proof-kernel certificate. Symbols are formal commuting
 //! coordinates, keyed by their complete typed identity.
 
 mod affine;
+mod power;
 mod triangular;
 mod unit_pivot;
 pub use affine::{PolynomialAffineCandidate, VerifiedPolynomialAffineSolution};
@@ -41,7 +43,7 @@ type Polynomial = BTreeMap<Monomial, Gaussian>;
 ///
 /// The left inverse may differ from the Moore-Penrose inverse. Acceptance
 /// checks its exact identity and every original polynomial coefficient.
-/// The constant-coefficient and polynomial unit-pivot APIs have separate
+/// The constant-coefficient and polynomial unit-system APIs have separate
 /// source admission and verification contracts; the witness itself grants
 /// neither one.
 #[derive(Debug, Clone, PartialEq, Eq)]
