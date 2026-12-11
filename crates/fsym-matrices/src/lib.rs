@@ -1432,7 +1432,8 @@ impl Matrix {
 
     /// Multiplicative inverse by exact row reduction for rational matrices.
     /// Closed Gaussian-rational sources use independent two-sided checks;
-    /// symbolic matrices retain the bounded adjugate path.
+    /// bounded polynomial sources use an independently checked inverse witness.
+    /// Other symbolic matrices retain the bounded adjugate path.
     ///
     /// Singularity must be decided exactly. Symbolic determinants are
     /// refused because an unconditional inverse would be invalid when the
@@ -1458,6 +1459,9 @@ impl Matrix {
         }
         if self.has_gaussian_rational_syntax_with_meter(&mut fsym_budget::Unbounded)? {
             return self.metered_gaussian_inverse(&mut fsym_budget::Unbounded);
+        }
+        if self.has_polynomial_rhs_syntax_with_meter(&mut fsym_budget::Unbounded)? {
+            return self.metered_polynomial_unit_inverse(&mut fsym_budget::Unbounded);
         }
         let det = self.det()?;
         match Self::numeric(&det) {
@@ -2053,8 +2057,9 @@ impl Matrix {
     /// Polynomial right-hand sides over Q(i) use the bounded coefficient-wise
     /// reference checker, with at most 32 axes and eight typed coordinates.
     /// Square polynomial coefficient matrices use constant-unit full pivoting
-    /// and an independently checked left inverse; unresolved symbolic pivots
-    /// are refused instead of assuming a parameter is nonzero.
+    /// with a bounded adjugate fallback for nonzero constant determinants.
+    /// An independent left-inverse and residual check accepts the solution;
+    /// no parameter-dependent denominator is assumed nonzero.
     pub fn solve(&self, b: &Matrix) -> Result<Matrix, MatrixError> {
         self.validate_shape()?;
         b.validate_shape()?;

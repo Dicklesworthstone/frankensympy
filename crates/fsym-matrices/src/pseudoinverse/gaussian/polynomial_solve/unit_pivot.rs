@@ -1,16 +1,17 @@
-//! Square polynomial systems with deterministic constant-unit full pivoting.
+//! Square polynomial systems with constant-unit pivots and an adjugate lane.
 //!
 //! Row and column swaps expose nonzero Q(i) pivots without assuming a symbolic
-//! denominator is nonzero. The generator retains its row transform and column
-//! permutation; a separate coefficient-dot lane checks L A = I and A X = B
-//! against freshly read original sources. No pivot-search result grants
-//! acceptance. Not every invertible polynomial matrix has such a pivot path.
+//! denominator is nonzero. When no such pivot remains, a division-free
+//! characteristic recurrence admits a constant nonzero determinant. The
+//! generator retains a polynomial inverse; a separate coefficient-dot lane
+//! checks L A = I and A X = B against freshly read original sources. Neither
+//! pivot selection nor the characteristic recurrence grants acceptance.
 
 use super::super::lu::quotient;
 use super::{
-    BigRational, BudgetMeter, Gaussian, MAX_DEGREE, MAX_TOTAL_TERMS, Matrix, MatrixError, Monomial,
-    Polynomial, PolynomialLinearSystemCandidate, PolynomialMatrix, Result, Work, accumulate,
-    add_into, axes, copy_coefficient, copy_symbols, limit, monomial, one, product,
+    BigRational, BudgetMeter, Expr, Gaussian, MAX_DEGREE, MAX_TOTAL_TERMS, Matrix, MatrixError,
+    Monomial, Polynomial, PolynomialLinearSystemCandidate, PolynomialMatrix, Result, Work,
+    accumulate, add_into, axes, copy_coefficient, copy_symbols, limit, monomial, one, product,
     same_coefficient, scan, total_terms, zero, zero_monomial,
 };
 use num_traits::{One, Zero};
@@ -48,7 +49,7 @@ fn sources(
     Ok((a, b))
 }
 
-fn identity(
+pub(super) fn identity(
     source: &PolynomialMatrix,
     work: &mut Work<'_, impl BudgetMeter>,
 ) -> Result<PolynomialMatrix> {
@@ -69,6 +70,27 @@ fn identity(
         generators: copy_symbols(source.generators.iter(), work)?,
         entries,
     })
+}
+
+pub(super) fn identity_rhs(
+    matrix: &Matrix,
+    work: &mut Work<'_, impl BudgetMeter>,
+) -> Result<Matrix> {
+    matrix.validate_shape()?;
+    axes(matrix.rows, matrix.cols, work)?;
+    if matrix.rows != matrix.cols {
+        return Err(MatrixError::NotSquare(matrix.rows, matrix.cols));
+    }
+    let mut entries = work.vector(matrix.rows * matrix.rows)?;
+    for row in 0..matrix.rows {
+        for column in 0..matrix.rows {
+            work.tick(1)?;
+            work.storage(128)?;
+            entries.push(Expr::from_i64(i64::from(row == column)));
+        }
+    }
+    work.tick(1)?;
+    Matrix::new(matrix.rows, matrix.rows, entries)
 }
 
 fn pivot(
@@ -173,7 +195,122 @@ fn restore_unknown_order(
     Ok(matrix)
 }
 
-fn generate(
+/// Generator scatter products. Acceptance retains the independent coefficient
+/// universe/dot-product implementation below instead of reusing this routine.
+pub(super) fn matrix_product(
+    left: &PolynomialMatrix,
+    right: &PolynomialMatrix,
+    work: &mut Work<'_, impl BudgetMeter>,
+) -> Result<PolynomialMatrix> {
+    work.tick(
+        left.generators
+            .iter()
+            .chain(&right.generators)
+            .map(|symbol| symbol.name.len() as u64 + 33)
+            .sum::<u64>()
+            + 1,
+    )?;
+    if left.cols != right.rows || left.generators != right.generators {
+        return Err(MatrixError::ArithmeticInvariantViolation(
+            "polynomial adjugate product changed its shape or typed ring".into(),
+        ));
+    }
+    let mut entries = work.vector(left.rows * right.cols)?;
+    let mut count = 0usize;
+    for row in 0..left.rows {
+        for column in 0..right.cols {
+            let mut value = Polynomial::new();
+            for inner in 0..left.cols {
+                let term = product(left.get(row, inner), right.get(inner, column), work)?;
+                add_into(&mut value, &term, work)?;
+            }
+            total_terms(&mut count, value.len())?;
+            entries.push(value);
+        }
+    }
+    work.tick(1)?;
+    Ok(PolynomialMatrix {
+        rows: left.rows,
+        cols: right.cols,
+        generators: copy_symbols(left.generators.iter(), work)?,
+        entries,
+    })
+}
+
+/// Faddeev--LeVerrier over Q(i)[x]: B_0=I, c_k=-tr(A B_(k-1))/k,
+/// B_k=A B_(k-1)+c_k I. Its only intermediate divisions are by positive
+/// integers. If c_n is a nonzero constant, -B_(n-1)/c_n is a polynomial
+/// inverse. A nonconstant determinant never authorizes symbolic division.
+fn adjugate_inverse(
+    source: &PolynomialMatrix,
+    work: &mut Work<'_, impl BudgetMeter>,
+) -> Result<PolynomialMatrix> {
+    let mut previous = identity(source, work)?;
+    let constant = zero_monomial(source.generators.len(), work)?;
+    for step in 1..=source.rows {
+        let mut next = matrix_product(source, &previous, work)?;
+        let mut coefficient = Polynomial::new();
+        for row in 0..source.rows {
+            add_into(&mut coefficient, next.get(row, row), work)?;
+        }
+        work.storage(128)?;
+        let divisor = (
+            BigRational::from_integer((step as i64).into()),
+            BigRational::zero(),
+        );
+        for value in coefficient.values_mut() {
+            let negative = (work.negate(&value.0)?, work.negate(&value.1)?);
+            *value = quotient(&negative, &divisor, work)?;
+        }
+        if step == source.rows {
+            work.tick(constant.len() as u64 + 1)?;
+            if coefficient.is_empty() {
+                return Err(MatrixError::SingularMatrix);
+            }
+            let value = coefficient
+                .get(&constant)
+                .filter(|_| coefficient.len() == 1)
+                .ok_or(MatrixError::SymbolicZeroUndetermined)?;
+            let negative = (work.negate(&value.0)?, work.negate(&value.1)?);
+            for row in 0..previous.rows {
+                divide_row(&mut previous, row, &negative, work)?;
+            }
+            work.tick(1)?;
+            return Ok(previous);
+        }
+        let mut count = next.entries.iter().map(Polynomial::len).sum::<usize>();
+        for row in 0..source.rows {
+            let entry = &mut next.entries[row * next.cols + row];
+            count -= entry.len();
+            add_into(entry, &coefficient, work)?;
+            total_terms(&mut count, entry.len())?;
+        }
+        previous = next;
+    }
+    // The empty square matrix has the empty identity as its inverse.
+    work.tick(1)?;
+    Ok(previous)
+}
+
+fn adjugate_candidate(
+    matrix: &Matrix,
+    rhs: &Matrix,
+    work: &mut Work<'_, impl BudgetMeter>,
+) -> Result<PolynomialLinearSystemCandidate> {
+    // Re-read the original pair, not a partly reduced/permuted system. All
+    // failed pivot-search work stays in the same caller and intrinsic ledger.
+    let (a, b) = sources(matrix, rhs, work)?;
+    let inverse = adjugate_inverse(&a, work)?;
+    let solution = matrix_product(&inverse, &b, work)?.into_matrix(work)?;
+    let left_inverse = inverse.into_matrix(work)?;
+    work.tick(1)?;
+    Ok(PolynomialLinearSystemCandidate {
+        left_inverse,
+        solution,
+    })
+}
+
+pub(super) fn generate(
     matrix: &Matrix,
     rhs: &Matrix,
     work: &mut Work<'_, impl BudgetMeter>,
@@ -188,7 +325,16 @@ fn generate(
     let mut b_count = b.entries.iter().map(Polynomial::len).sum::<usize>();
     let mut transform_count = a.rows;
     for step in 0..a.rows {
-        let (row, column, divisor) = pivot(&a, step, &constant, work)?;
+        let (row, column, divisor) = match pivot(&a, step, &constant, work) {
+            Ok(pivot) => pivot,
+            Err(MatrixError::SymbolicZeroUndetermined) => {
+                // Only a structural absence of constant pivots selects this
+                // lane. Domain, allocation, budget and cancellation failures
+                // are terminal and cannot start another algorithm.
+                return adjugate_candidate(matrix, rhs, work);
+            }
+            Err(error) => return Err(error),
+        };
         if row != step {
             swap_rows(&mut a, row, step, work)?;
             swap_rows(&mut b, row, step, work)?;
@@ -233,7 +379,7 @@ fn generate(
 }
 
 #[derive(Clone, Copy)]
-enum Expected<'a> {
+pub(super) enum Expected<'a> {
     Identity,
     Matrix(&'a PolynomialMatrix),
 }
@@ -259,7 +405,7 @@ fn insert_power(
 /// Reference coefficient-dot evaluation. Unlike the generator's scatter
 /// multiplication, the verifier first enumerates a complete exponent universe
 /// and then independently computes each requested coefficient by lookup.
-fn reference_product(
+pub(super) fn reference_product(
     left: &PolynomialMatrix,
     right: &PolynomialMatrix,
     expected: Expected<'_>,
@@ -370,7 +516,7 @@ fn reference_product(
     Ok(true)
 }
 
-fn verify(
+pub(super) fn verify(
     matrix: &Matrix,
     rhs: &Matrix,
     candidate: &PolynomialLinearSystemCandidate,
@@ -403,7 +549,8 @@ fn verify(
 
 impl Matrix {
     /// Generate an untrusted square polynomial-system witness by constant-unit
-    /// row and column pivoting. The returned candidate is not yet accepted.
+    /// pivoting or a division-free characteristic recurrence. The returned
+    /// candidate is not yet accepted.
     pub fn polynomial_unit_linear_system_candidate_with_meter(
         &self,
         rhs: &Self,
@@ -428,10 +575,11 @@ impl Matrix {
     /// Solve a square system over Q(i)[x_1, ..., x_k] without symbolic division.
     ///
     /// Deterministic row/column pivoting selects the first nonzero constant
-    /// pivot in row-major order, without backtracking to another sequence. A
-    /// remaining nonconstant pivot block refuses even when the matrix might
-    /// be invertible by a different polynomial algorithm. No generic
-    /// nonsingularity or specialization conditions are assumed.
+    /// pivot in row-major order. A remaining nonconstant pivot block selects
+    /// a division-free characteristic recurrence on the original matrix,
+    /// retaining all previous work charges. Only a nonzero constant
+    /// determinant admits a polynomial inverse; nonconstant determinants
+    /// refuse. No generic nonsingularity or specialization is assumed.
     ///
     /// Original sources, generation, independent coefficient-dot verification
     /// and publication share one 20M-step/256MiB intrinsic ledger and the
@@ -447,6 +595,18 @@ impl Matrix {
         let mut work = Work::new(meter);
         let candidate = generate(self, rhs, &mut work)?;
         verify(self, rhs, &candidate, &mut work)?;
+        work.tick(1)?;
+        Ok(candidate.solution)
+    }
+
+    /// Invert an admitted polynomial matrix with a constant nonzero
+    /// determinant. Identity construction, generation, exact verification
+    /// against the original source and publication share one bounded ledger.
+    pub fn metered_polynomial_unit_inverse(&self, meter: &mut impl BudgetMeter) -> Result<Self> {
+        let mut work = Work::new(meter);
+        let rhs = identity_rhs(self, &mut work)?;
+        let candidate = generate(self, &rhs, &mut work)?;
+        verify(self, &rhs, &candidate, &mut work)?;
         work.tick(1)?;
         Ok(candidate.solution)
     }

@@ -100,14 +100,19 @@ def test_no_unit_pivot_does_not_assume_a_parameter_is_nonzero(cls, method):
         getattr(cls([[x, 1], [0, x]]), method)(cls([[1], [0]]))
 
 
-@native_only
-def test_invertible_matrix_without_a_unit_pivot_path_is_an_explicit_refusal():
-    x = Symbol("unit_incomplete_generator")
-    # det(A)=-1, but no original entry is constant. This generator does not
-    # claim polynomial-gcd row operations or all unimodular matrices.
-    a = Matrix([[x+1, x], [x, x-1]])
-    with pytest.raises(ValueError, match="zero|pivot|undetermined"):
-        a.solve(Matrix([[1], [0]]))
+@pytest.mark.parametrize("left", CLASSES)
+@pytest.mark.parametrize("right", CLASSES)
+@pytest.mark.parametrize("method", METHODS)
+def test_constant_determinant_without_any_constant_pivot_is_solved(left, right, method):
+    x = Symbol("unit_adjugate_generator")
+    # det(A)=-1, even though no original entry is constant. Neither result
+    # needs a parameter-dependent denominator or an assumption about x.
+    a, b = left([[x+1, x], [x, x-1]]), right([[1, 2], [0, 3]])
+    result = getattr(a, method)(b)
+    expected_class = right if method == "LUsolve" or left is SparseMatrix else left
+    assert type(result) is expected_class
+    assert_exact(result, Matrix([[1-x, 2+x], [x, -x-3]]))
+    assert_exact(a*result, b)
 
 
 @native_only
