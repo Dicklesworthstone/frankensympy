@@ -129,6 +129,8 @@ jobs:
         with:
           cache-on-failure: true
       - run: python -m pip install --disable-pip-version-check pytest==8.4.2
+      - name: Governed integer roots and exact rational arithmetic
+        run: cargo test --locked -p fsym-bigint -p fsym-modular -p fsym-rational -j1
       - name: Complete affine systems with polynomial right-hand sides
         run: cargo test --locked -p fsym-matrices --test polynomial_linsolve --test polynomial_affine --test polynomial_rhs_solve --test polynomial_unit_solve --test gaussian_rref -j1
       - name: Checked improper integrals and structured determinants
@@ -189,6 +191,7 @@ jobs:
               "python/tests/test_callback_effects_and_ownership.py",
               "python/tests/test_callback_ownership_lookup.py",
               "python/tests/test_numeric_hybrid_callbacks.py",
+              "python/tests/test_integer_roots.py",
           ]))
           PY
       - name: Public polynomial matrix and complex-root regressions

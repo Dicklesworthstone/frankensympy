@@ -97,16 +97,22 @@ def primitive_root(p: Any, smallest: bool = True):
 
 
 def integer_nthroot(y: Any, n: Any):
-    """Return (root, exact) where root = floor(y**(1/n)) and exact is a boolean."""
-    y_int = int(y)
-    n_int = int(n)
+    """Return the exact floor root and whether its n-th power equals y.
+
+    Integer sources through 65536 bits use bounded native arithmetic. Large
+    positive degrees use the exact magnitude bound without constructing a
+    power. Exhausted work raises RuntimeError; active request work is cumulative.
+    """
+    session = _active_callback_session()
+    if session is not None:
+        session.charge_nested_steps_atomic(0)
+    y_int = _modular_integer(y)
+    n_int = _modular_integer(n)
     if y_int < 0:
-        raise ValueError("y must be non-negative")
+        raise ValueError("y must be nonnegative")
     if n_int <= 0:
         raise ValueError("n must be positive")
-    root = _native.integer_nth_root_fn(y_int, n_int)
-    exact = (root ** n_int == y_int)
-    return root, exact
+    return _native.integer_nth_root_fn(y_int, n_int, session=session)
 
 
 def primefactors(n: Any) -> list[int]:
@@ -260,21 +266,19 @@ def primerange(a: Any, b: Any = None):
 
 
 def perfect_power(n: Any):
-    """Return (a, b) such that a**b == n with b > 1, or False if n is not a perfect power."""
-    n = int(n)
-    if n in (0, 1):
-        return False
-    sgn = -1 if n < 0 else 1
-    abs_n = abs(n)
-    import math
-    max_b = int(math.log2(abs_n))
-    for b in range(max_b, 1, -1):
-        if sgn == -1 and b % 2 == 0:
-            continue
-        a, exact = integer_nthroot(abs_n, b)
-        if exact and a > 1:
-            return (a * sgn, b)
-    return False
+    """Return the greatest integer power (a, b), or False if none exists.
+
+    This integer lane admits exact built-in and SymPy integers through 65536
+    bits. Negative values require an odd exponent; zero and ±1 return False.
+    Complete native search shares one bounded request across candidate degrees.
+    Work exhaustion raises RuntimeError rather than a false non-power result.
+    """
+    session = _active_callback_session()
+    if session is not None:
+        session.charge_nested_steps_atomic(0)
+    n = _modular_integer(n)
+    result = _native.perfect_power_fn(n, session=session)
+    return False if result is None else result
 
 
 def sqrt_mod(a: Any, p: Any, all_roots: bool = False):

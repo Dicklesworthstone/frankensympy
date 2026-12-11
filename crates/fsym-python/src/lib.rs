@@ -2071,12 +2071,6 @@ fn is_primitive_root_fn(g: u64, p: u64) -> PyResult<bool> {
     fsym_ntheory::is_primitive_root(g, p).map_err(ntheory::group_error)
 }
 
-/// Integer floor of k-th root of n.
-#[pyfunction]
-fn integer_nth_root_fn(n: u64, k: u32) -> PyResult<u64> {
-    fsym_ntheory::integer_nth_root(n, k).map_err(to_value_error)
-}
-
 /// Modular inverse of a modulo m using extended GCD.
 #[pyfunction]
 fn mod_inverse_fn(a_str: &str, m_str: &str) -> PyResult<String> {
@@ -2125,6 +2119,7 @@ mod forward_mellin;
 mod fourier;
 pub mod geometry;
 mod ideal_operations;
+mod integer_roots;
 mod lambert;
 pub mod logic;
 pub mod matrix;
@@ -2628,7 +2623,8 @@ fn fsym_python(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(ntheory::is_nth_power_residue_fn, m)?)?;
     m.add_function(wrap_pyfunction!(ntheory::modular_nth_roots_fn, m)?)?;
     m.add_function(wrap_pyfunction!(ntheory::modular_nth_root_fn, m)?)?;
-    m.add_function(wrap_pyfunction!(integer_nth_root_fn, m)?)?;
+    m.add_function(wrap_pyfunction!(integer_roots::integer_nth_root_fn, m)?)?;
+    m.add_function(wrap_pyfunction!(integer_roots::perfect_power_fn, m)?)?;
     m.add_function(wrap_pyfunction!(mod_inverse_fn, m)?)?;
     m.add_function(wrap_pyfunction!(crt_fn, m)?)?;
     m.add_function(wrap_pyfunction!(evalf_expr, m)?)?;

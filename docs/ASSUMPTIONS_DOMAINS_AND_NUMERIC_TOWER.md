@@ -301,6 +301,54 @@ These operations remain binary64 approximations without an enclosure or a
 correct-rounding promise; they do not establish compatibility-profile closure
 or replace the separately governed certified numerical APIs.
 
+### 9.5 Public arbitrary-precision integer roots
+
+`integer_nthroot(y, n)` returns the built-in integer floor root and a Boolean
+exactness flag for nonnegative integer `y` and positive integer `n`.
+`perfect_power(y)` returns the integer base and greatest exponent greater than
+one, or `False` after a complete search finds no decomposition. Negative
+perfect powers require an odd exponent; zero and both unit integers return
+`False`.
+
+```python
+from sympy import integer_nthroot, perfect_power
+
+assert integer_nthroot(2**128 - 1, 2) == (2**64 - 1, False)
+assert integer_nthroot(10**5000, 5000) == (10, True)
+assert integer_nthroot(2, 1 << 100_000) == (1, False)
+assert perfect_power(3**100) == (3, 100)
+assert perfect_power(-(2**120)) == (-256, 15)
+```
+
+The public boundary admits exact built-in integers and the supported exact
+SymPy integer atoms. Booleans, floats, strings, noninteger rationals and custom
+integer subclasses refuse without truncation or invoking custom conversion or
+printing hooks. The shell normalizes supported SymPy integer atoms to built-in
+integers before the native request; that existing conversion is outside this
+request's counters. The private native boundary admits only exact built-in
+integers. At that boundary, signed binary transit avoids CPython's decimal
+digit conversion limit and integer sources are limited to 65536 magnitude
+bits. A larger positive built-in degree is handled by its exact sign and bit
+length without copying it or constructing its power.
+
+One native request shares 64 million compute steps, 128 MiB cumulative
+allocation bytes and one million allocations across input transit, candidate
+roots and result publication. Binary transit includes conservative buffer and
+object reservations; these counters do not measure RSS. An active supervised
+callback session is captured once and receives cumulative nested-compute
+charges. Local dimensions are preflighted together before a caller charge;
+signal checks and caller ownership/cancellation checks precede arithmetic and
+publication. Resource refusal is an error, never an absent perfect power or a
+Python arithmetic retry. A native work-limit or cancellation failure makes the captured
+request terminal and preserves its original exception.
+
+This is the one-argument integer lane of `perfect_power`. Rational
+decompositions and upstream optional search parameters remain unsupported.
+The implementation does not promote a compatibility profile or a symbolic
+proof claim. Native boundary tests are in
+`crates/fsym-python/src/integer_roots/tests.rs`; public integration tests are
+in `python/tests/test_integer_roots.py`.
+
 ## 10. Numeric tower
 
 The semantic numeric tower distinguishes at least:
