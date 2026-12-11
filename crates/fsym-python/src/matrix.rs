@@ -1542,6 +1542,35 @@ impl PyMatrix {
         }
     }
 
+    /// Checked integer powers over bounded Q(i) polynomial matrices.
+    /// Negative exponents require a polynomial inverse with constant nonzero
+    /// determinant; every phase shares the original request ledger.
+    #[pyo3(signature = (exponent, *, session=None))]
+    pub fn polynomial_power(
+        &self,
+        py: Python<'_>,
+        exponent: i64,
+        session: Option<PyRef<'_, PySupervisedCallbackSession>>,
+    ) -> PyResult<Self> {
+        let mut meter = InertiaRequestMeter::new(py, session.as_deref());
+        let result = (|| {
+            meter.checkpoint().map_err(to_value_error)?;
+            let power = self
+                .inner
+                .metered_polynomial_power(exponent, &mut meter)
+                .map_err(matrix_err)?;
+            meter
+                .charge(Dimension::ComputeSteps, 1)
+                .map_err(to_value_error)?;
+            meter.checkpoint().map_err(to_value_error)?;
+            Ok(Self { inner: power })
+        })();
+        match meter.failure {
+            Some(error) => Err(error),
+            None => result,
+        }
+    }
+
     /// Bound the closed Q(i) syntax before choosing an inverse lane.
     /// False selects the existing symbolic path before any exact algorithm;
     /// admission, budget and cancellation errors are never converted to false.
@@ -1562,7 +1591,8 @@ impl PyMatrix {
         }
     }
 
-    /// Matrix inverse: A^-1, with both exact products checked over Q(i).
+    /// Matrix inverse: A^-1, with exact products checked over Q(i), or over
+    /// bounded Q(i) polynomials when the determinant is a nonzero constant.
     #[pyo3(signature = (*, session=None))]
     pub fn inv(
         &self,
@@ -1574,6 +1604,16 @@ impl PyMatrix {
             meter.checkpoint().map_err(to_value_error)?;
             let inverse = if session.is_none() {
                 self.inner.inverse()
+            } else if !self
+                .inner
+                .has_gaussian_rational_syntax_with_meter(&mut meter)
+                .map_err(matrix_err)?
+                && self
+                    .inner
+                    .has_polynomial_rhs_syntax_with_meter(&mut meter)
+                    .map_err(matrix_err)?
+            {
+                self.inner.metered_polynomial_unit_inverse(&mut meter)
             } else {
                 self.inner.metered_gaussian_inverse(&mut meter)
             }
@@ -2069,7 +2109,7 @@ impl PyMatrix {
     }
 
     /// Solves `self * X = B` exactly and uniquely, including bounded polynomial
-    /// coefficients with constant-unit pivots and polynomial right-hand sides.
+    /// coefficients with nonzero constant determinant and polynomial RHS data.
     /// A complex least-squares projection is never an exact solution.
     #[pyo3(signature = (b, *, session=None))]
     pub fn solve(

@@ -1,10 +1,11 @@
 """Original-source integer powers for bounded exact dense and sparse matrices.
 
-The native Q(i) lane checks the proposed power with an independent replay.
-Negative exponents also require a two-sided inverse. Sparse sources are bounded
-before a dense view is allocated; this is not a large sparse power algorithm.
-Standalone dense symbolic and large literal-rational powers retain their
-existing preselected implementation and make no Gaussian checker claim.
+The native Q(i) and polynomial lanes check powers with an independent replay.
+Negative exponents also require an inverse checked against the original source.
+Polynomial negative powers require nonzero constant determinant. Sparse sources
+are bounded before a dense view is allocated; this is not a large sparse power algorithm.
+Standalone dense symbolic negative powers and large literal-rational powers
+retain their existing preselected implementation and evidence contract.
 """
 
 from ..core import _active_callback_session, _charge_nested_if_active
@@ -13,6 +14,7 @@ from . import _pseudoinverse as _exact
 
 _CONTEXT = "exact matrix integer power"
 _OPERATION = 20
+_POLYNOMIAL_OPERATION = 26
 _SOURCE = _exact._source
 _NUMERATOR = _SOURCE._DICT.__get__(_SOURCE._NATIVE_EXPR)["exact_numerator"]
 _INTEGER_TYPES = (_SOURCE.Integer, _SOURCE.Zero, _SOURCE.One, _SOURCE.NegativeOne)
@@ -92,12 +94,27 @@ def _legacy_dense_power(matrix, exponent):
 
 def power(matrix, exponent):
     """Compute A**n, retaining the coefficient class and every original owner."""
-    _charge_nested_if_active()
+    session = _active_callback_session()
+    ingress = _exact._ingress_snapshot(matrix, _CONTEXT)
+    scalar_unchanged, scalar_work = (lambda: None), 0
+    if ingress is not None and _exact._needs_gaussian(matrix):
+        scalar_unchanged, scalar_work = _exact._capture_scalar_ingress(ingress, _CONTEXT)
+
+    def ingress_unchanged():
+        if _active_callback_session() is not session:
+            raise RuntimeError("matrix power request changed during evaluation")
+        _exact._check_ingress(ingress)
+        scalar_unchanged()
+        exponent.unchanged()
+
     _exponent_interfaces()
     exponent = _Exponent(exponent)
-    session = exponent.session
+    ingress_unchanged()
+    _charge_nested_if_active(1 + scalar_work)
+    ingress_unchanged()
     original = matrix
     matrix, owner_unchanged = _exact._legacy_rational_view(matrix, _OPERATION, _CONTEXT)
+    ingress_unchanged()
     dense = any(parent is _SOURCE.Matrix for parent in _SOURCE._MRO.__get__(type(matrix)))
     if not dense and matrix is not original:
         raise NotImplementedError("custom sparse matrix subclasses require a supervised override lane")
@@ -108,6 +125,7 @@ def power(matrix, exponent):
     state = tuple(slot.__get__(matrix, base) for slot in _SOURCE._SLOTS[base])
     stored, stored_shape, surface, generation = state
     literal = False
+    polynomial = False
     legacy = stored is None and dense and session is None
     if not legacy:
         if type(stored) is not native_type:
@@ -119,23 +137,37 @@ def power(matrix, exponent):
             raise ValueError("matrix power has an invalid source snapshot")
         literal = not _exact._needs_gaussian(matrix)
         legacy = session is None and dense and literal and max(shape) > 32
-        if session is None and not literal:
+        if not literal:
             syntax = _exact._METHODS[9] if dense else _exact._SPARSE_METHODS[4]
-            selected = syntax(stored, session=None)
+            selected = syntax(stored, session=session)
             owner_unchanged()
+            ingress_unchanged()
             _SOURCE._unchanged(matrix, base, state, surface)
             if not selected:
-                if not dense:
-                    raise NotImplementedError("sparse integer powers require closed exact Q(i) cells")
-                legacy = True
+                # Preserve the existing standalone dense fraction-field
+                # behavior before entering a polynomial-only negative lane.
+                if session is None and dense and exponent.value < 0:
+                    legacy = True
+                else:
+                    polynomial = _exact._polynomial_rhs(matrix, session, ingress=ingress)
+                    ingress_unchanged()
+                    if not polynomial:
+                        if session is not None or not dense:
+                            raise NotImplementedError(
+                                "checked integer powers require closed exact Q(i) or commuting polynomial cells")
+                        legacy = True
 
     source_unchanged = lambda: _SOURCE._unchanged(matrix, base, state, surface)
+    operation = _POLYNOMIAL_OPERATION if polynomial else _OPERATION
     if not legacy or literal:
         native, shape, source_unchanged = _exact._capture(
-            matrix, session, _OPERATION, _CONTEXT,
-            allow_sparse=True, force_gaussian=not legacy)
+            matrix, session, operation, _CONTEXT,
+            allow_sparse=True, force_gaussian=not legacy, polynomial_rhs=polynomial,
+            ingress=ingress if matrix is original else None,
+            source_guard=ingress_unchanged)
 
     def unchanged():
+        ingress_unchanged()
         owner_unchanged()
         source_unchanged()
         exponent.unchanged()
@@ -146,7 +178,7 @@ def power(matrix, exponent):
     else:
         if not -(1 << 63) <= exponent.value < (1 << 63):
             raise ValueError("checked matrix power exponent must fit signed 64 bits")
-        result = _exact._METHODS[_OPERATION](native, exponent.value, session=session)
+        result = _exact._METHODS[operation](native, exponent.value, session=session)
         unchanged()
         if exponent.value == 1:
             # SymPy preserves identity here, after original-source admission.
@@ -159,4 +191,5 @@ def power(matrix, exponent):
             result = _publish(result, shape, type(original), unchanged, _CONTEXT)
     unchanged()
     _charge_nested_if_active()
+    unchanged()
     return result

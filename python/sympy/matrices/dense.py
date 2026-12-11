@@ -1807,8 +1807,8 @@ class Matrix(MatrixBase):
         rational lane supports at most 128 axes. Closed Gaussian-rational
         systems use a checked left inverse and original residual, with at
         most 32 rows, unknowns, and right-hand sides.
-        Square polynomial coefficient matrices use constant-unit full pivoting
-        within those bounds; a symbolic pivot is never assumed nonzero.
+        Square polynomial coefficient matrices require a nonzero constant
+        determinant within those bounds; a symbolic pivot is never assumed nonzero.
         """
         return self._solve_unique(b, lu=False)
 
@@ -1818,7 +1818,7 @@ class Matrix(MatrixBase):
         return solve_exact(self, b, lu=lu)
 
     def LUsolve(self, b):
-        """Solve exact Q(i) systems or bounded square polynomial unit-pivot systems."""
+        """Solve exact Q(i) or polynomial systems with nonzero constant determinant."""
         return self._solve_unique(b, lu=True)
 
     def gauss_jordan_solve(self, B, freevar=False):

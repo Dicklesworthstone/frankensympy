@@ -2,14 +2,14 @@
 
 Ordinary fixtures use closed forms independent of matrix multiplication and
 run unchanged against isolated SymPy1.14.0. Native-only cases check the bounded
-Q(i) admission, original owners, interface pins and cumulative request ledger.
+Q(i) and polynomial admission, original owners, interface pins and request ledger.
 """
 
 import pytest
 
 from sympy import (
-    Add, Float, I, ImmutableMatrix, ImmutableSparseMatrix, Integer, Matrix,
-    Mul, Pow, Rational, SparseMatrix, Symbol,
+    Add, Dummy, Float, I, ImmutableMatrix, ImmutableSparseMatrix, Integer, Matrix,
+    Mul, Pow, Rational, SparseMatrix, Symbol, symbols,
 )
 
 
@@ -340,3 +340,211 @@ def test_new_sparse_subclass_lane_refuses_before_computation():
 
     with pytest.raises(NotImplementedError, match="custom sparse matrix subclasses"):
         CustomSparse([[2]])**2
+
+
+@pytest.mark.parametrize("cls", CLASSES)
+@pytest.mark.parametrize("exponent", [-5, -1, 0, 1, 2, 11])
+def test_polynomial_unit_powers_without_any_constant_entry(cls, exponent):
+    x, y = symbols("power_unit_x power_unit_y")
+    p = x+y**2
+    # A = I+p*N with N**2=0, so A**n = I+n*p*N for every integer n.
+    source = cls([[1+p, -p], [p, 1-p]])
+    result = source**exponent
+    assert type(result) is cls
+    assert (result is source) is (exponent == 1)
+    assert_exact(result, Matrix([[1+exponent*p, -exponent*p],
+                                 [exponent*p, 1-exponent*p]]))
+    assert_exact(source, Matrix([[1+p, -p], [p, 1-p]]))
+
+
+@pytest.mark.parametrize("cls", CLASSES)
+@pytest.mark.parametrize("exponent", [-3, -1, 0, 2, 7])
+def test_gaussian_constant_determinant_polynomial_powers(cls, exponent):
+    x = Symbol("power_gaussian_unit_x")
+    c = 1+I
+    scalar, multiple = c**exponent, exponent*c**(exponent-1)*x
+    source = cls([[c+x, -x], [x, c-x]])
+    assert_exact(source**exponent,
+                 Matrix([[scalar+multiple, -multiple], [multiple, scalar-multiple]]))
+
+
+@pytest.mark.parametrize("cls", CLASSES)
+@pytest.mark.parametrize("exponent", [0, 1, 2, 5])
+def test_nonnegative_polynomial_powers_do_not_require_constant_determinant(cls, exponent):
+    x = Symbol("power_nonunit_x")
+    source = cls([[x, 1], [0, x]])
+    off_diagonal = 0 if exponent == 0 else exponent*x**(exponent-1)
+    assert_exact(source**exponent,
+                 Matrix([[x**exponent, off_diagonal], [0, x**exponent]]))
+    nilpotent = cls([[0, x], [0, 0]])
+    assert_exact(nilpotent**2, Matrix.zeros(2))
+
+
+@native_only
+@pytest.mark.parametrize("cls", CLASSES)
+@pytest.mark.parametrize("exponent", [-5, 0, 1, 7])
+def test_supervised_polynomial_powers_keep_original_typed_symbol_owners(cls, exponent):
+    from sympy.core import supervised_callback_session
+
+    x = Symbol("power_typed_x", positive=True)
+    y = Symbol("power_typed_x", negative=True)
+    first, second = Dummy("power_typed_x"), Dummy("power_typed_x")
+    p = x+y+first*second
+    source = cls([[1+p, -p], [p, 1-p]])
+    with supervised_callback_session(max_nested_steps=AMPLE_STEPS):
+        result = source**exponent
+    assert type(result) is cls
+    assert_exact(result, Matrix([[1+exponent*p, -exponent*p],
+                                 [exponent*p, 1-exponent*p]]))
+    if exponent:
+        owners = result.free_symbols
+        assert len(owners) == 4
+        assert all(any(owner is original for owner in owners)
+                   for original in (x, y, first, second))
+
+
+@native_only
+@pytest.mark.parametrize("cls", CLASSES)
+def test_supervised_nonconstant_determinants_refuse_only_negative_powers(cls):
+    from sympy.core import supervised_callback_session
+
+    x = Symbol("power_conditional_x")
+    source = cls([[x]])
+    with supervised_callback_session(max_nested_steps=AMPLE_STEPS):
+        squared = source**2
+        with pytest.raises(ValueError, match="zero|pivot|undetermined"):
+            source**-1
+    assert_exact(squared, Matrix([[x**2]]))
+    # The established standalone dense symbolic inverse contract is separate.
+    assert_exact(Matrix([[x]])**-2, Matrix([[x**-2]]))
+
+
+@native_only
+@pytest.mark.parametrize("cls", [Matrix, SparseMatrix])
+@pytest.mark.parametrize("exponent", [0, 1, 3])
+def test_polynomial_power_reads_undefined_original_children_even_at_zero(cls, exponent):
+    from sympy.core import supervised_callback_session
+
+    x = Symbol("power_polynomial_held_x")
+    hidden = Mul(0, Pow(x, -1, evaluate=False), evaluate=False)
+    source = cls([[Add(x, hidden, evaluate=False)]])
+    with supervised_callback_session(max_nested_steps=AMPLE_STEPS):
+        with pytest.raises((ValueError, NotImplementedError)):
+            source**exponent
+
+
+@native_only
+@pytest.mark.parametrize("cls", [Matrix, SparseMatrix])
+@pytest.mark.parametrize("native_storage", [False, True])
+def test_first_power_charge_cannot_rebase_original_parameter_assumptions(
+        cls, native_storage, monkeypatch):
+    from sympy.matrices import _power
+
+    x = Symbol("power_initial_owner")
+    source = cls([[1+x, -x], [x, 1-x]])
+    if native_storage:
+        object.__setattr__(source, "_surface", None)
+    charge = _power._charge_nested_if_active
+    calls = []
+
+    def mutate(*args, **kwargs):
+        result = charge(*args, **kwargs)
+        calls.append(True)
+        if len(calls) == 1:
+            monkeypatch.setitem(x._assumptions, "positive", True)
+        return result
+
+    monkeypatch.setattr(_power, "_charge_nested_if_active", mutate)
+    with pytest.raises(RuntimeError, match="mutated"):
+        source**2
+    assert calls == [True]
+
+
+@native_only
+def test_first_power_charge_cannot_replace_the_supplied_integer_exponent(monkeypatch):
+    from sympy.matrices import _power
+
+    x = Symbol("power_initial_exponent_x")
+    source, exponent = SparseMatrix([[1+x, -x], [x, 1-x]]), Integer(17)
+    charge = _power._charge_nested_if_active
+    calls = []
+
+    def mutate(*args, **kwargs):
+        result = charge(*args, **kwargs)
+        calls.append(True)
+        if len(calls) == 1:
+            monkeypatch.setattr(exponent, "_value", Integer(19)._value)
+        return result
+
+    monkeypatch.setattr(_power, "_charge_nested_if_active", mutate)
+    with pytest.raises(RuntimeError, match="exponent mutated"):
+        source**exponent
+    assert calls == [True]
+
+
+@native_only
+@pytest.mark.parametrize("interface", [
+    "polynomial_power", "has_polynomial_rhs_syntax", "validate_polynomial_rhs_source", "to_sparse",
+])
+def test_polynomial_power_interface_pins_are_checked_before_execution(interface, monkeypatch):
+    x = Symbol("power_pinned_x")
+    source = SparseMatrix([[1+x, -x], [x, 1-x]])
+    native_type = type(Matrix([[1]])._native_storage)
+    called = []
+
+    def replacement(*args, **kwargs):
+        called.append(True)
+        raise AssertionError("replaced polynomial interface executed")
+
+    monkeypatch.setattr(native_type, interface, replacement)
+    with pytest.raises(NotImplementedError, match="original.*native interfaces"):
+        source**2
+    assert called == []
+
+
+@native_only
+@pytest.mark.parametrize("cls", [Matrix, SparseMatrix])
+@pytest.mark.parametrize("exponent", [-3, 0, 7])
+def test_polynomial_inverse_generation_replay_and_publication_share_one_request(cls, exponent):
+    from sympy.core import SupervisedCallbackSession, supervised_callback_session
+
+    x = Symbol("power_polynomial_budget_x")
+    source = cls([[1+x, -x], [x, 1-x]])
+    with supervised_callback_session(max_nested_steps=AMPLE_STEPS) as measured:
+        source**exponent
+    cost = measured.consumed_nested_steps
+    assert cost > 0
+    limited = SupervisedCallbackSession(max_nested_steps=2*cost-1)
+    with supervised_callback_session(limited):
+        source**exponent
+        with pytest.raises(ValueError, match="budget exhausted"):
+            source**exponent
+    assert cost <= limited.consumed_nested_steps <= limited.max_nested_steps + 1
+
+
+@native_only
+@pytest.mark.parametrize("cls", [Matrix, SparseMatrix])
+def test_final_power_charge_cannot_publish_a_changed_original(cls, monkeypatch):
+    from sympy.matrices import _power, _row_reduction
+
+    x = Symbol("power_final_owner_x")
+    source = cls([[1+x, -x], [x, 1-x]])
+    charge, publish = _power._charge_nested_if_active, _row_reduction._publish
+    published = []
+
+    def after_publish(*args):
+        result = publish(*args)
+        published.append(True)
+        return result
+
+    def mutate_after_publish(*args, **kwargs):
+        result = charge(*args, **kwargs)
+        if published:
+            source[0, 0] = 3
+        return result
+
+    monkeypatch.setattr(_row_reduction, "_publish", after_publish)
+    monkeypatch.setattr(_power, "_charge_nested_if_active", mutate_after_publish)
+    with pytest.raises(RuntimeError, match="mutated"):
+        source**2
+    assert published == [True]

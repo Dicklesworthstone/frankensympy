@@ -222,3 +222,140 @@ def test_repeated_polynomial_coefficient_solves_share_the_original_request_budge
         with pytest.raises(ValueError, match="budget exhausted"):
             a.solve(b)
         assert limited.consumed_nested_steps <= limited.max_nested_steps
+
+
+@pytest.mark.parametrize("cls", CLASSES)
+def test_polynomial_unit_inverse_with_no_constant_entry(cls):
+    x, y = symbols("inverse_unit_x inverse_unit_y")
+    p = x+y**2
+    source = cls([[1+p, -p], [p, 1-p]])
+    result = source.inv()
+    assert type(result) is cls
+    assert_exact(result, Matrix([[1-p, p], [-p, 1+p]]))
+    assert_exact(source*result, Matrix.eye(2))
+    assert_exact(result*source, Matrix.eye(2))
+
+
+@native_only
+@pytest.mark.parametrize("cls", CLASSES)
+def test_supervised_polynomial_inverse_preserves_exact_gaussian_values_and_owners(cls):
+    from sympy.core import supervised_callback_session
+
+    x = Symbol("inverse_typed_x", positive=True)
+    y = Symbol("inverse_typed_x", negative=True)
+    first, second = Dummy("inverse_typed_x"), Dummy("inverse_typed_x")
+    p, c = x+y+first*second, 1+I
+    source = cls([[c+p, -p], [p, c-p]])
+    with supervised_callback_session(max_nested_steps=AMPLE_STEPS):
+        result = source.inv()
+    assert type(result) is cls
+    assert_exact(result, Matrix([[1/c-p/c**2, p/c**2], [-p/c**2, 1/c+p/c**2]]))
+    owners = result.free_symbols
+    assert len(owners) == 4
+    assert all(any(owner is original for owner in owners)
+               for original in (x, y, first, second))
+    # Published native-only values remain valid inputs with the same owners.
+    with supervised_callback_session(max_nested_steps=AMPLE_STEPS):
+        recovered = result.inv()
+    assert_exact(recovered, source)
+
+
+@native_only
+@pytest.mark.parametrize("cls", CLASSES)
+def test_supervised_inverse_refuses_parameter_dependent_denominators(cls):
+    from sympy.core import supervised_callback_session
+
+    x = Symbol("inverse_conditional_x")
+    source = cls([[x]])
+    with supervised_callback_session(max_nested_steps=AMPLE_STEPS):
+        with pytest.raises(ValueError, match="zero|pivot|undetermined"):
+            source.inv()
+    assert_exact(source.inv(), Matrix([[1/x]]))
+
+
+@native_only
+@pytest.mark.parametrize("cls", [Matrix, SparseMatrix])
+@pytest.mark.parametrize("native_storage", [False, True])
+def test_first_inverse_charge_cannot_rebase_original_symbol_assumptions(
+        cls, native_storage, monkeypatch):
+    from sympy.core import supervised_callback_session
+    from sympy.matrices import _pseudoinverse
+
+    x = Symbol("inverse_initial_owner")
+    source = cls([[1+x, -x], [x, 1-x]])
+    if native_storage:
+        object.__setattr__(source, "_surface", None)
+    charge = _pseudoinverse._charge_nested_if_active
+    calls = []
+
+    def mutate(*args, **kwargs):
+        result = charge(*args, **kwargs)
+        calls.append(True)
+        if len(calls) == 1:
+            monkeypatch.setitem(x._assumptions, "positive", True)
+        return result
+
+    monkeypatch.setattr(_pseudoinverse, "_charge_nested_if_active", mutate)
+    with supervised_callback_session(max_nested_steps=AMPLE_STEPS):
+        with pytest.raises(RuntimeError, match="mutated"):
+            source.inv()
+    assert calls == [True]
+
+
+@native_only
+@pytest.mark.parametrize("cls", [Matrix, SparseMatrix])
+def test_polynomial_inverse_generation_and_checking_share_one_request(cls):
+    from sympy.core import SupervisedCallbackSession, supervised_callback_session
+
+    x = Symbol("inverse_polynomial_budget_x")
+    source = cls([[1+x, -x], [x, 1-x]])
+    with supervised_callback_session(max_nested_steps=AMPLE_STEPS) as measured:
+        source.inv()
+    cost = measured.consumed_nested_steps
+    assert cost > 0
+    limited = SupervisedCallbackSession(max_nested_steps=2*cost-1)
+    with supervised_callback_session(limited):
+        source.inv()
+        with pytest.raises(ValueError, match="budget exhausted"):
+            source.inv()
+    assert cost <= limited.consumed_nested_steps <= limited.max_nested_steps + 1
+
+
+@native_only
+@pytest.mark.parametrize("cls", [Matrix, SparseMatrix])
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_terminal_polynomial_inverse_request_stops_before_binding(cls, cancelled, monkeypatch):
+    from sympy.core import SupervisedCallbackSession, supervised_callback_session
+    from sympy.matrices import _definiteness
+
+    x = Symbol("inverse_terminal_x")
+    source = cls([[1+x, -x], [x, 1-x]])
+    session = SupervisedCallbackSession(max_nested_steps=AMPLE_STEPS if cancelled else 0)
+    if cancelled:
+        session.cancel()
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("terminal inverse request entered source binding")
+
+    monkeypatch.setattr(_definiteness, "_bind_gaussian", forbidden)
+    with supervised_callback_session(session):
+        with pytest.raises(RuntimeError if cancelled else ValueError, match="cancelled|budget exhausted"):
+            source.inv()
+
+
+@native_only
+def test_polynomial_inverse_cannot_publish_after_request_cancellation(monkeypatch):
+    from sympy.core import supervised_callback_session
+    from sympy.matrices import _pseudoinverse
+
+    x = Symbol("inverse_publication_x")
+    source = Matrix([[1+x, -x], [x, 1-x]])
+    publish = _pseudoinverse._publish
+    with supervised_callback_session(max_nested_steps=AMPLE_STEPS) as session:
+        def cancel_before_publish(*args):
+            session.cancel()
+            return publish(*args)
+
+        monkeypatch.setattr(_pseudoinverse, "_publish", cancel_before_publish)
+        with pytest.raises(RuntimeError, match="cancelled|tainted"):
+            source.inv()

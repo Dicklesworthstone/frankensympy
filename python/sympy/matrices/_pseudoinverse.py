@@ -21,7 +21,8 @@ _NAMES = ("shape", "is_exact_rational", "validate_gaussian_pseudoinverse_source"
           "gaussian_rref", "gaussian_nullspace", "gaussian_gauss_jordan_solve",
           "gaussian_lu", "lu", "gaussian_det", "gaussian_ldl", "gaussian_cholesky", "ldl",
           "gaussian_power", "has_polynomial_rhs_syntax", "validate_polynomial_rhs_source",
-          "gaussian_triangular_solve", "polynomial_triangular_solve", "polynomial_linsolve")
+          "gaussian_triangular_solve", "polynomial_triangular_solve", "polynomial_linsolve",
+          "polynomial_power")
 _METHODS = tuple(_source._DICT.__get__(_NATIVE)[name] for name in _NAMES)
 _CLASSES = (_source.Matrix, _source.ImmutableDenseMatrix)
 _SPARSE_CLASSES = (_source.SparseMatrix, _source.ImmutableSparseMatrix)
@@ -40,11 +41,11 @@ _INGRESS_BINDING_FIELDS = tuple(_source._DICT.__get__(_INGRESS_BINDING_TYPE)[nam
 def _interfaces(operation, context, base):
     _source._interfaces()
     namespace = _source._DICT.__get__(_NATIVE)
-    required = ((0, 1, 2, operation, 6) if operation in (3, 4, 5, 7, 8, 10, 11, 12, 13, 14, 15, 17, 18, 19, 20, 23, 24, 25)
+    required = ((0, 1, 2, operation, 6) if operation in (3, 4, 5, 7, 8, 10, 11, 12, 13, 14, 15, 17, 18, 19, 20, 23, 24, 25, 26)
                 else (0, 1, 2, operation))
     if operation in (8, 11, 12, 13, 16, 17, 18, 20, 23):
         required += (9,)
-    if operation in (7, 13, 24, 25):
+    if operation in (7, 8, 13, 24, 25, 26):
         required += (9, 21, 22)
     if any(namespace.get(_NAMES[index]) is not _METHODS[index]
            for index in required):
@@ -691,8 +692,8 @@ def solve_exact(matrix, rhs, *, lu=False):
     """Return the unique exact solution of both retained original sources.
 
     The Q(i) and polynomial lanes check a left inverse and the full original
-    residual. Square polynomial coefficient matrices require a constant-unit
-    pivot path; conditional symbolic divisions are refused. Failure is
+    residual. Square polynomial coefficient matrices require a nonzero constant
+    determinant; conditional symbolic divisions are refused. Failure is
     terminal, including inconsistency and request exhaustion.
     """
     original_matrix, original_rhs = matrix, rhs
@@ -804,16 +805,31 @@ def solve_exact(matrix, rhs, *, lu=False):
 
 
 def inverse_if_exact(matrix):
-    """Preselect the closed exact inverse lane, preserving symbolic inverses.
+    """Select exact inverses, including supervised polynomial unit matrices.
 
-    None means the original native syntax is outside Q(i), before any
-    algorithm ran. Every error after exact selection propagates unchanged.
+    Standalone symbolic inverses retain their existing domain contract. Under
+    a supervised request, polynomial inputs require a checked polynomial
+    inverse; parameter-dependent denominators refuse. Every error after
+    exact selection propagates unchanged.
     """
-    _charge_nested_if_active()
     session = _active_callback_session()
     context = "exact matrix inverse"
     original_matrix = matrix
+    ingress = _ingress_snapshot(matrix, context)
+    scalar_unchanged, scalar_work = (lambda: None), 0
+    if session is not None and ingress is not None and _needs_gaussian(matrix):
+        scalar_unchanged, scalar_work = _capture_scalar_ingress(ingress, context)
+
+    def ingress_unchanged():
+        if _active_callback_session() is not session:
+            raise RuntimeError("exact matrix inverse request changed during evaluation")
+        _check_ingress(ingress)
+        scalar_unchanged()
+
+    _charge_nested_if_active(1 + scalar_work)
+    ingress_unchanged()
     matrix, owner_unchanged = _legacy_rational_view(matrix, 8, context)
+    ingress_unchanged()
     if session is not None and original_matrix is not matrix:
         raise NotImplementedError("custom matrix subclasses require a supervised override lane")
     sparse = any(type(matrix) is cls for cls in _SPARSE_CLASSES)
@@ -832,15 +848,24 @@ def inverse_if_exact(matrix):
     # Gaussian syntax walk is needed only for the newly admitted grammar.
     exact = not _needs_gaussian(matrix) or syntax(native, session=session)
     owner_unchanged()
+    ingress_unchanged()
     _source._unchanged(matrix, base, state, surface)
+    polynomial = False
     if not exact:
-        if session is not None:
-            raise NotImplementedError("active matrix inverse requests require closed exact Q(i) cells")
-        return None
+        if session is None:
+            return None
+        polynomial = _polynomial_rhs(matrix, session, ingress=ingress)
+        ingress_unchanged()
+        if not polynomial:
+            raise NotImplementedError(
+                "active matrix inverse requests require closed exact Q(i) or commuting polynomial cells")
     source, shape, source_unchanged = _capture(
-        matrix, session, 8, context, allow_sparse=True)
+        matrix, session, 8, context, allow_sparse=True, polynomial_rhs=polynomial,
+        ingress=ingress if matrix is original_matrix else None,
+        source_guard=ingress_unchanged)
 
     def unchanged():
+        ingress_unchanged()
         owner_unchanged()
         source_unchanged()
 

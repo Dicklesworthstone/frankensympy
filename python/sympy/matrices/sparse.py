@@ -1269,8 +1269,8 @@ class SparseMatrix(MatrixBase):
         Literal-rational sources retain the sparse elimination lane. Built-in
         complex coefficient/RHS matrices use the bounded exact checker through
         32 axes, preserving the pinned result class and original source owners.
-        Polynomial coefficients use checked constant-unit pivoting through
-        the same bounded source path, without conditional parameter divisions.
+        Polynomial coefficients with nonzero constant determinant use the same
+        bounded source checks, without conditional parameter divisions.
         """
         from ._pseudoinverse import _needs_gaussian, _polynomial_rhs, solve_exact
         from ._row_reduction import _selected
