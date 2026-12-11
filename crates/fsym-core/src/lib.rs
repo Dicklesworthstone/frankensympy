@@ -1033,7 +1033,9 @@ impl Expr {
     /// perfect rational powers, retain their signs and integer exponent parity
     /// before conversion. Compound classification is
     /// bounded to 1024 nodes, depth 64 and 4096-bit coefficients; exhaustion
-    /// and unclassified negative-base exponents refuse. Logarithms, square
+    /// and unclassified negative-base exponents refuse. Fully exact rational
+    /// sums and products use the same bounds and round their final value once,
+    /// avoiding intermediate cancellation, overflow and underflow. Logarithms, square
     /// roots and rational powers recover bounded exact magnitudes that would
     /// otherwise convert to zero or infinity before evaluation. Logarithms
     /// and powers also preserve exact rational displacements near one before
@@ -1061,6 +1063,9 @@ impl Expr {
                 }
             }),
             Expr::Add(terms) => {
+                if let Some(value) = evalf::exact_aggregate(self)? {
+                    return Ok(value);
+                }
                 let mut acc = 0.0;
                 for t in terms {
                     acc += t.evalf()?;
@@ -1068,6 +1073,9 @@ impl Expr {
                 Ok(acc)
             }
             Expr::Mul(factors) => {
+                if let Some(value) = evalf::exact_aggregate(self)? {
+                    return Ok(value);
+                }
                 let mut acc = 1.0;
                 for f in factors {
                     acc *= f.evalf()?;

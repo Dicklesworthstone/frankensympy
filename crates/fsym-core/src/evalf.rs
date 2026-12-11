@@ -3,6 +3,8 @@
 //! A rounded float cannot establish integrality, parity, or the sign of an
 //! underflowed rational. Literal classification borrows the original value;
 //! compound rational sources use a bounded exact lane before approximation.
+//! Exact sums and products use that lane through one final governed conversion,
+//! preserving cancellation and scale before any child becomes a rounded float.
 //! Extreme exact magnitudes are scaled before logarithms, square roots and
 //! rational powers, so an intermediate zero or infinity does not replace a
 //! representable result. Near-one rational magnitudes retain their exact displacement before
@@ -235,6 +237,23 @@ impl RationalFold {
             .map_err(|_| FoldError::Limit)
     }
 
+    fn approximate_aggregate(&mut self, expression: &Expr) -> Result<Option<f64>, CoreError> {
+        let value = match self.value(expression, 0) {
+            Ok(value) => value,
+            Err(FoldError::NotRational) => return Ok(None),
+            Err(FoldError::Limit) => return Err(aggregate_limit()),
+        };
+        // The complete original source is exact and defined. Round only its
+        // final value, charging conversion to the same ledger as the fold.
+        // Conversion checks cancellation before publishing, including signed
+        // underflow and true overflow. No failed phase gets a new allowance.
+        value
+            .metered_to_f64(&mut self.meter)
+            .map_err(|_| aggregate_limit())?
+            .map(Some)
+            .ok_or_else(aggregate_limit)
+    }
+
     fn recovery_source(&mut self, expression: &Expr) -> Result<BigRational, CoreError> {
         self.value(expression, 0).map_err(|error| match error {
             FoldError::Limit => recovery_limit(),
@@ -243,6 +262,17 @@ impl RationalFold {
             ),
         })
     }
+}
+
+/// `None` means a source outside the exact rational subset, never an exhausted lane.
+pub(crate) fn exact_aggregate(expression: &Expr) -> Result<Option<f64>, CoreError> {
+    RationalFold::new().approximate_aggregate(expression)
+}
+
+fn aggregate_limit() -> CoreError {
+    CoreError::InvalidOperation(
+        "exact aggregate evaluation exceeds the bounded rational evaluation limits".into(),
+    )
 }
 
 fn recovery_limit() -> CoreError {
@@ -546,4 +576,65 @@ pub(crate) fn power(base_source: &Expr, exponent_source: &Expr) -> Result<f64, C
         recovered_power_magnitude(base_source, exponent_source, &base, &exponent)?
             .unwrap_or_else(|| base.value.powf(exponent.value)),
     )
+}
+
+#[cfg(test)]
+mod aggregate_tests {
+    use super::*;
+
+    fn with_limits(limits: BudgetLimits) -> RationalFold {
+        RationalFold {
+            remaining_nodes: MAX_FOLD_NODES,
+            meter: Budget::new(limits),
+        }
+    }
+
+    #[test]
+    fn exact_aggregate_conversion_keeps_the_fold_budget() {
+        let source = Expr::Add(vec![Expr::from_i64(0), Expr::rational(1, 3).unwrap()]);
+        let expected = Some(f64::from_bits(0x3fd5_5555_5555_5555));
+        let mut measured = RationalFold::new();
+        let before = measured.meter.snapshot();
+        assert_eq!(measured.approximate_aggregate(&source).unwrap(), expected);
+        let mut exact_limits = BudgetLimits::uniform(0, 0);
+        for dimension in [
+            Dimension::ComputeSteps,
+            Dimension::MemoryBytes,
+            Dimension::AllocationCount,
+        ] {
+            exact_limits.dimensions[dimension.index()] =
+                before.dimensions[dimension.index()] - measured.meter.remaining(dimension);
+        }
+        assert_eq!(
+            with_limits(exact_limits)
+                .approximate_aggregate(&source)
+                .unwrap(),
+            expected
+        );
+        for dimension in [
+            Dimension::ComputeSteps,
+            Dimension::MemoryBytes,
+            Dimension::AllocationCount,
+        ] {
+            let mut short = exact_limits;
+            assert!(short.dimensions[dimension.index()] > 0);
+            short.dimensions[dimension.index()] -= 1;
+            assert!(matches!(
+                with_limits(short).approximate_aggregate(&source),
+                Err(CoreError::InvalidOperation(message)) if message.contains("aggregate") && message.contains("limits")
+            ));
+        }
+        let mut fold_only = RationalFold::new();
+        assert!(fold_only.value(&source, 0).is_ok());
+        let fold_steps = before.dimensions[Dimension::ComputeSteps.index()]
+            - fold_only.meter.remaining(Dimension::ComputeSteps);
+        assert!(fold_steps < exact_limits.dimensions[Dimension::ComputeSteps.index()]);
+        let mut conversion_short = exact_limits;
+        conversion_short.dimensions[Dimension::ComputeSteps.index()] = fold_steps;
+        assert!(
+            with_limits(conversion_short)
+                .approximate_aggregate(&source)
+                .is_err()
+        );
+    }
 }
