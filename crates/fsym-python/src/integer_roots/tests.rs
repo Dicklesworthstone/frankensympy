@@ -13,6 +13,9 @@ fn run(source: &str) {
         module
             .add_function(wrap_pyfunction!(perfect_power_fn, &module).unwrap())
             .unwrap();
+        module
+            .add_function(wrap_pyfunction!(rational_perfect_power_fn, &module).unwrap())
+            .unwrap();
         module.add_class::<PySupervisedCallbackSession>().unwrap();
         let namespace = PyDict::new(py);
         namespace.set_item("native", &module).unwrap();
@@ -60,6 +63,124 @@ for value in range(-512, 513):
 assert native.perfect_power_fn(64) == (2, 6)
 assert native.perfect_power_fn(-64) == (-4, 3)
 assert native.perfect_power_fn(-16) is None
+"#);
+}
+
+#[test]
+fn rational_powers_match_independent_fraction_base_enumeration() {
+    run(r#"
+from fractions import Fraction
+expected = {}
+for numerator in range(-8, 9):
+    for denominator in range(1, 9):
+        base = Fraction(numerator, denominator)
+        if base in (-1, 0, 1):
+            continue
+        for degree in range(2, 7):
+            value = base ** degree
+            if abs(value.numerator) <= 64 and value.denominator <= 64:
+                old = expected.get(value)
+                root = abs(base) if value > 0 else base
+                if old is None or degree > old[2]:
+                    expected[value] = (root.numerator, root.denominator, degree)
+for numerator in range(-64, 65):
+    for denominator in range(1, 65):
+        value = Fraction(numerator, denominator)
+        actual = native.rational_perfect_power_fn(numerator, denominator)
+        assert actual == expected.get(value), (value, actual, expected.get(value))
+        if actual is not None:
+            assert all(type(part) is int for part in actual)
+assert native.rational_perfect_power_fn(128, -1458) == (-4, 9, 3)
+assert native.rational_perfect_power_fn(1, -64) == (-1, 4, 3)
+"#);
+}
+
+#[test]
+fn rational_coefficient_transit_and_results_survive_the_decimal_digit_limit() {
+    run(r#"
+base = 10 ** 4500 + 1
+assert native.rational_perfect_power_fn(base ** 2, 4) == (base, 2, 2)
+assert native.rational_perfect_power_fn(4, base ** 2) == (2, base, 2)
+"#);
+}
+
+#[test]
+fn rational_work_includes_normalization_both_roots_and_publication_in_one_request() {
+    run(r#"
+for arguments, expected in [((128, 1458), (2, 3, 6)), ((-64, 729), (-4, 9, 3)),
+                            ((8, 81), None), ((0, 2), None), ((-1, 1), None)]:
+    measured = native.SupervisedCallbackSession(max_nested_steps=100_000_000)
+    assert native.rational_perfect_power_fn(*arguments, session=measured) == expected
+    cost = measured.consumed_nested_steps
+    assert cost > 0
+    assert native.rational_perfect_power_fn(*arguments, session=measured) == expected
+    assert measured.consumed_nested_steps == 2 * cost
+    exact = native.SupervisedCallbackSession(max_nested_steps=cost)
+    assert native.rational_perfect_power_fn(*arguments, session=exact) == expected
+    refused = native.SupervisedCallbackSession(max_nested_steps=cost - 1)
+    try:
+        native.rational_perfect_power_fn(*arguments, session=refused)
+    except ValueError as error:
+        assert 'nested native request budget exhausted' in str(error)
+    else:
+        raise AssertionError('rational publication escaped its request budget')
+    consumed = refused.consumed_nested_steps
+    assert refused.cancelled
+    try:
+        native.rational_perfect_power_fn(*arguments, session=refused)
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError('rational request restarted after refusal')
+    assert refused.consumed_nested_steps == consumed
+"#);
+}
+
+#[test]
+fn rational_admission_cancellation_and_source_caps_precede_trivial_results() {
+    run(r#"
+calls = []
+class ForeignInteger(int):
+    def bit_length(self):
+        calls.append('bits')
+        raise AssertionError('custom bits hook')
+    def to_bytes(self, *args, **kwargs):
+        calls.append('bytes')
+        raise AssertionError('custom byte hook')
+for value in [True, 2.0, '2', ForeignInteger(2), object()]:
+    for arguments in [(value, 4), (1, value)]:
+        try:
+            native.rational_perfect_power_fn(*arguments)
+        except TypeError:
+            pass
+        else:
+            raise AssertionError('non-exact coefficient admitted')
+assert calls == []
+try:
+    native.rational_perfect_power_fn(0, 0)
+except ValueError as error:
+    assert 'denominator must be nonzero' in str(error)
+else:
+    raise AssertionError('undefined rational admitted')
+for arguments in [(0, 1), (1, 1), (-1, 1), (8, 81), (0, 0), (True, 1)]:
+    session = native.SupervisedCallbackSession(max_nested_steps=100_000)
+    session.cancel()
+    try:
+        native.rational_perfect_power_fn(*arguments, session=session)
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError('cancelled rational request published a result')
+    assert session.consumed_nested_steps == 0
+for arguments in [(1 << 65_536, 4), (0, 1 << 65_536)]:
+    session = native.SupervisedCallbackSession(max_nested_steps=100_000)
+    try:
+        native.rational_perfect_power_fn(*arguments, session=session)
+    except RuntimeError as error:
+        assert 'source exceeds 65536 bits' in str(error)
+    else:
+        raise AssertionError('oversized rational coefficient admitted')
+    assert session.cancelled
 "#);
 }
 
@@ -202,27 +323,4 @@ for function, arguments in [
     assert session.consumed_nested_steps == 0
     assert session.cancelled
 "#);
-}
-
-#[test]
-fn refused_memory_batch_cannot_spend_the_callers_compute_allowance() {
-    Python::initialize();
-    Python::attach(|py| {
-        let session = PySupervisedCallbackSession::new(py, 8, 128, 100, 2048, 2048, 5000).unwrap();
-        let mut meter = RootRequestMeter::new(py, Some(&session));
-        let mut limits = BudgetLimits::uniform(100, 0);
-        limits.dimensions[Dimension::MemoryBytes.index()] = 0;
-        meter.budget = Budget::new(limits);
-        assert!(
-            meter
-                .charge_batch(&[(Dimension::ComputeSteps, 7), (Dimension::MemoryBytes, 1),])
-                .is_err()
-        );
-        assert_eq!(meter.budget.remaining(Dimension::ComputeSteps), 100);
-        assert_eq!(session.consumed_nested_steps(), 0);
-        assert!(session.cancelled());
-        let error = meter.finish::<()>(Ok(())).unwrap_err();
-        assert!(error.is_instance_of::<PyRuntimeError>(py));
-        assert!(error.to_string().contains("memory_bytes"));
-    });
 }

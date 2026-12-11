@@ -2084,30 +2084,11 @@ fn mod_inverse_fn(a_str: &str, m_str: &str) -> PyResult<String> {
     }
 }
 
-/// Chinese Remainder Theorem: solves x = r_i (mod m_i).
-#[pyfunction]
-fn crt_fn(moduli: Vec<String>, remainders: Vec<String>) -> PyResult<Option<(String, String)>> {
-    let mut r_bigs = Vec::with_capacity(remainders.len());
-    for r in remainders {
-        r_bigs.push(r.trim().parse::<BigInt>().map_err(to_value_error)?);
-    }
-    let mut m_bigs = Vec::with_capacity(moduli.len());
-    let mut total_mod = BigInt::from(1);
-    for m in moduli {
-        let m_val = m.trim().parse::<BigInt>().map_err(to_value_error)?;
-        total_mod = &total_mod * &m_val;
-        m_bigs.push(m_val);
-    }
-    match fsym_ntheory::crt(&r_bigs, &m_bigs) {
-        Ok(sol) => Ok(Some((sol.to_string(), total_mod.to_string()))),
-        Err(_) => Ok(None),
-    }
-}
-
 mod algebraic_roots;
 pub mod assumptions;
 pub mod binding;
 pub mod callbacks;
+mod congruences;
 mod exact_integral;
 pub mod expr;
 mod finite_field;
@@ -2119,6 +2100,7 @@ mod forward_mellin;
 mod fourier;
 pub mod geometry;
 mod ideal_operations;
+mod integer_request;
 mod integer_roots;
 mod lambert;
 pub mod logic;
@@ -2625,8 +2607,13 @@ fn fsym_python(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(ntheory::modular_nth_root_fn, m)?)?;
     m.add_function(wrap_pyfunction!(integer_roots::integer_nth_root_fn, m)?)?;
     m.add_function(wrap_pyfunction!(integer_roots::perfect_power_fn, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        integer_roots::rational_perfect_power_fn,
+        m
+    )?)?;
     m.add_function(wrap_pyfunction!(mod_inverse_fn, m)?)?;
-    m.add_function(wrap_pyfunction!(crt_fn, m)?)?;
+    m.add_function(wrap_pyfunction!(congruences::crt_fn, m)?)?;
+    m.add_function(wrap_pyfunction!(congruences::solve_congruence_fn, m)?)?;
     m.add_function(wrap_pyfunction!(evalf_expr, m)?)?;
     Ok(())
 }

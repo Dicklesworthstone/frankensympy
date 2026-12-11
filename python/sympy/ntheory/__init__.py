@@ -15,7 +15,7 @@ from .. import (
     mobius,
     totient,
 )
-from .modular import crt, mod_inverse
+from .modular import crt, mod_inverse, solve_congruence
 
 
 def legendre_symbol(a: Any, p: Any) -> int:
@@ -266,19 +266,34 @@ def primerange(a: Any, b: Any = None):
 
 
 def perfect_power(n: Any):
-    """Return the greatest integer power (a, b), or False if none exists.
+    """Return the greatest exact rational power (a, b), or False if absent.
 
-    This integer lane admits exact built-in and SymPy integers through 65536
-    bits. Negative values require an odd exponent; zero and ±1 return False.
-    Complete native search shares one bounded request across candidate degrees.
-    Work exhaustion raises RuntimeError rather than a false non-power result.
+    Exact built-in integers and supported SymPy Integer/Rational atoms are
+    admitted through 65536 bits per reduced coefficient. Integer inputs return
+    a built-in integer base; noninteger rationals return a SymPy Rational base.
+    Negative values require an odd exponent; zero and ±1 return False.
+    Native normalization, complete search and output share one bounded request.
+    Resource failure raises an error rather than a false non-power result.
     """
     session = _active_callback_session()
     if session is not None:
         session.charge_nested_steps_atomic(0)
-    n = _modular_integer(n)
-    result = _native.perfect_power_fn(n, session=session)
-    return False if result is None else result
+    integer = _exact_integer_value(n)
+    if integer is not None:
+        result = _native.perfect_power_fn(integer, session=session)
+        return False if result is None else result
+    from ..core import Half, Rational
+
+    if type(n) not in (Rational, Half):
+        raise ValueError(_not_integer_message(n))
+    result = _native.rational_perfect_power_fn(n.p, n.q, session=session)
+    if result is None:
+        return False
+    numerator, denominator, degree = result
+    base = Rational(numerator, denominator)
+    if session is not None:
+        session.charge_nested_steps_atomic(0)
+    return base, degree
 
 
 def sqrt_mod(a: Any, p: Any, all_roots: bool = False):
@@ -470,5 +485,6 @@ __all__ = [
     "quadratic_residues",
     "reduced_totient",
     "sqrt_mod",
+    "solve_congruence",
     "totient",
 ]

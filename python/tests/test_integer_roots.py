@@ -81,13 +81,76 @@ def test_signed_perfect_powers_match_an_independent_complete_small_table():
         assert perfect_power(value) == expected.get(value, False)
 
 
-@pytest.mark.parametrize("value", [True, False, 8.0, 8.5, "8", sp.Rational(8, 3)])
+@pytest.mark.parametrize("value", [True, False, 8.0, 8.5, "8"])
 def test_noninteger_inputs_are_rejected_without_truncation(value):
     for call in [lambda: integer_nthroot(value, 3),
                  lambda: integer_nthroot(8, value),
                  lambda: perfect_power(value)]:
         with pytest.raises(ValueError, match="not an integer"):
             call()
+
+
+def test_noninteger_rationals_are_admitted_only_by_the_perfect_power_operation():
+    value = sp.Rational(8, 3)
+    with pytest.raises(ValueError, match="not an integer"):
+        integer_nthroot(value, 3)
+    with pytest.raises(ValueError, match="not an integer"):
+        integer_nthroot(8, value)
+    assert perfect_power(value) is False
+
+
+@pytest.mark.parametrize("value,expected", [
+    (sp.Rational(8, 27), (sp.Rational(2, 3), 3)),
+    (sp.Rational(16, 81), (sp.Rational(2, 3), 4)),
+    (sp.Rational(-512, 729), (sp.Rational(-8, 9), 3)),
+    (sp.Rational(1, 64), (sp.Rational(1, 2), 6)),
+    (sp.Rational(-1, 64), (sp.Rational(-1, 4), 3)),
+    (sp.Rational(4, 81), (sp.Rational(2, 9), 2)),
+    (sp.Rational(1, 2), False),
+    (sp.Rational(-16, 81), False),
+    (sp.Rational(8, 81), False),
+])
+def test_rational_perfect_powers_preserve_the_greatest_exponent_and_exact_base(value, expected):
+    actual = perfect_power(value)
+    assert actual == expected
+    if actual is not False:
+        assert isinstance(actual[0], sp.Rational)
+        assert type(actual[1]) is int
+        assert actual[0] ** actual[1] == value
+
+
+def test_large_rational_perfect_power_input_and_output_use_binary_transit():
+    base = 10**4500 + 1
+    assert perfect_power(sp.Rational(base**2, 4)) == (sp.Rational(base, 2), 2)
+    assert perfect_power(sp.Rational(4, base**2)) == (sp.Rational(2, base), 2)
+
+
+def test_rational_shell_result_cannot_publish_after_cancellation(monkeypatch):
+    original = _native.rational_perfect_power_fn
+
+    def cancelled_after_native(*args, **kwargs):
+        result = original(*args, **kwargs)
+        kwargs["session"].cancel()
+        return result
+
+    monkeypatch.setattr(_native, "rational_perfect_power_fn", cancelled_after_native)
+    with supervised_callback_session(max_nested_steps=100_000):
+        with pytest.raises(RuntimeError, match="cancelled|tainted"):
+            perfect_power(sp.Rational(8, 27))
+
+
+def test_custom_rational_hooks_are_not_part_of_exact_admission():
+    class ForeignRational(sp.Rational):
+        @property
+        def p(self):
+            raise AssertionError("custom rational numerator hook")
+
+        @property
+        def q(self):
+            raise AssertionError("custom rational denominator hook")
+
+    with pytest.raises(ValueError):
+        perfect_power(ForeignRational(8, 27))
 
 
 def test_custom_integer_and_printer_hooks_are_never_invoked():
@@ -136,10 +199,13 @@ def test_native_refusal_cannot_fall_back_to_python_root_or_power_search(monkeypa
 
     monkeypatch.setattr(_native, "integer_nth_root_fn", refused)
     monkeypatch.setattr(_native, "perfect_power_fn", refused)
+    monkeypatch.setattr(_native, "rational_perfect_power_fn", refused)
     with pytest.raises(RuntimeError, match="injected integer-root resource refusal"):
         integer_nthroot(64, 3)
     with pytest.raises(RuntimeError, match="injected integer-root resource refusal"):
         perfect_power(64)
+    with pytest.raises(RuntimeError, match="injected integer-root resource refusal"):
+        perfect_power(sp.Rational(8, 27))
 
 
 @pytest.mark.parametrize("call", [
@@ -149,6 +215,8 @@ def test_native_refusal_cannot_fall_back_to_python_root_or_power_search(monkeypa
     lambda: perfect_power(0),
     lambda: perfect_power(64),
     lambda: perfect_power(65),
+    lambda: perfect_power(sp.Rational(128, 1458)),
+    lambda: perfect_power(sp.Rational(8, 81)),
 ])
 def test_compute_and_result_publication_debit_one_cumulative_request(call):
     with supervised_callback_session(max_nested_steps=100_000_000) as measured:
@@ -175,7 +243,9 @@ def test_cancelled_request_cannot_publish_trivial_or_absent_results():
                      lambda: integer_nthroot(1, 1 << 1000),
                      lambda: perfect_power(0),
                      lambda: perfect_power(-1),
-                     lambda: perfect_power(2)]:
+                     lambda: perfect_power(2),
+                     lambda: perfect_power(sp.Rational(8, 27)),
+                     lambda: perfect_power(sp.Rational(8, 81))]:
             with pytest.raises(RuntimeError, match="cancelled|tainted"):
                 call()
         assert session.consumed_nested_steps == 0
@@ -187,3 +257,5 @@ def test_source_size_refusal_is_distinct_from_nonexistence():
         integer_nthroot(oversized, 1)
     with pytest.raises(RuntimeError, match="source exceeds 65536 bits"):
         perfect_power(oversized)
+    with pytest.raises(RuntimeError, match="source exceeds 65536 bits"):
+        perfect_power(sp.Rational(1, oversized))

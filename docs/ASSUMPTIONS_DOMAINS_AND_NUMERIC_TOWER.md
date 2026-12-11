@@ -277,6 +277,20 @@ fractional powers of negative bases retain their existing real-domain refusal.
 Every original child must be inspected before an identity can establish an
 exact value.
 
+Fully admitted exact rational sums and products are folded before one final
+governed binary64 conversion. This preserves a unit in a held expression such
+as `10^100 + 1 - 10^100`, and a finite product such as `10^500 * 10^-500` does
+not pass through floating-point infinity or zero. Exact positive fractional
+powers whose integer numerator, denominator and predicted result height fit
+the existing bounds use the same complete-source fold. Thus `64^(1/3)` rounds
+from exact `4`, consistently with that power appearing inside an aggregate.
+Integer exponents and unselected fractional powers keep their previous paths.
+
+Folding and final rational conversion use one ledger. A mathematical
+nonrational result may retain ordinary approximate evaluation; an admitted
+lane's resource refusal is terminal. A zero product still inspects every
+original factor, so unsupported or undefined children cannot disappear.
+
 For exact rational magnitudes near one, logarithms preserve the exact
 displacement `delta = q - 1` before using binary64 `log1p`. Powers multiply
 that displacement by the exact rational exponent before either is rounded,
@@ -301,39 +315,45 @@ These operations remain binary64 approximations without an enclosure or a
 correct-rounding promise; they do not establish compatibility-profile closure
 or replace the separately governed certified numerical APIs.
 
-### 9.5 Public arbitrary-precision integer roots
+### 9.5 Public arbitrary-precision integer roots and rational perfect powers
 
 `integer_nthroot(y, n)` returns the built-in integer floor root and a Boolean
 exactness flag for nonnegative integer `y` and positive integer `n`.
-`perfect_power(y)` returns the integer base and greatest exponent greater than
-one, or `False` after a complete search finds no decomposition. Negative
+`perfect_power(y)` returns the exact base and greatest exponent greater than
+one, or `False` after a complete search finds no decomposition. Integer inputs
+return a built-in integer base; supported noninteger rational atoms return a
+SymPy rational base. Negative
 perfect powers require an odd exponent; zero and both unit integers return
 `False`.
 
 ```python
-from sympy import integer_nthroot, perfect_power
+from sympy import Rational, integer_nthroot, perfect_power
 
 assert integer_nthroot(2**128 - 1, 2) == (2**64 - 1, False)
 assert integer_nthroot(10**5000, 5000) == (10, True)
 assert integer_nthroot(2, 1 << 100_000) == (1, False)
 assert perfect_power(3**100) == (3, 100)
 assert perfect_power(-(2**120)) == (-256, 15)
+assert perfect_power(Rational(16, 81)) == (Rational(2, 3), 4)
+assert perfect_power(Rational(-1, 64)) == (Rational(-1, 4), 3)
 ```
 
-The public boundary admits exact built-in integers and the supported exact
-SymPy integer atoms. Booleans, floats, strings, noninteger rationals and custom
-integer subclasses refuse without truncation or invoking custom conversion or
-printing hooks. The shell normalizes supported SymPy integer atoms to built-in
-integers before the native request; that existing conversion is outside this
-request's counters. The private native boundary admits only exact built-in
-integers. At that boundary, signed binary transit avoids CPython's decimal
-digit conversion limit and integer sources are limited to 65536 magnitude
+The public integer-root boundary admits exact built-in integers and the
+supported exact SymPy integer atoms. Perfect-power detection also admits the
+exact `Rational` and `Half` shell classes. Booleans, floats, strings and custom
+numeric subclasses refuse without truncation or invoking custom conversion or
+printing hooks. The shell extracts supported atoms' exact integer coefficients
+before the native request, then lifts the returned rational pair afterward;
+these existing shell conversions are outside this request's counters. The
+private native boundary admits only exact built-in integer coefficients.
+At that boundary, signed binary transit avoids CPython's decimal
+digit conversion limit and each source coefficient is limited to 65536 magnitude
 bits. A larger positive built-in degree is handled by its exact sign and bit
 length without copying it or constructing its power.
 
 One native request shares 64 million compute steps, 128 MiB cumulative
 allocation bytes and one million allocations across input transit, candidate
-roots and result publication. Binary transit includes conservative buffer and
+roots, rational normalization and result publication. Binary transit includes conservative buffer and
 object reservations; these counters do not measure RSS. An active supervised
 callback session is captured once and receives cumulative nested-compute
 charges. Local dimensions are preflighted together before a caller charge;
@@ -342,8 +362,25 @@ publication. Resource refusal is an error, never an absent perfect power or a
 Python arithmetic retry. A native work-limit or cancellation failure makes the captured
 request terminal and preserves its original exception.
 
-This is the one-argument integer lane of `perfect_power`. Rational
-decompositions and upstream optional search parameters remain unsupported.
+Large integer square roots stage their precision: solve an exact high prefix
+on the same meter, lift its root to a strict upper bound for the full radicand,
+then finish with the decreasing integer Newton loop. The prefix digit kernel,
+recursive search, lifted seed and full refinement are all charged. This lets
+the public rational-square fixture with a 4500-digit base complete within the
+unchanged request cap; it is a scoped admission result, not a general timing
+or cross-system performance claim.
+
+The rational owner exposes `greatest_perfect_power_up_to(max_degree)` and its
+metered counterpart. The smaller nonunit coefficient is tested first, avoiding
+work on the other coefficient when its candidate root is already inexact.
+Every returned base has exact numerator and denominator roots; canonicality
+then follows from the reduced source without a second GCD. Unit numerators
+impose no artificial exponent limit. The public operation searches every
+possible degree within the admitted coefficient bounds, with no fresh budget
+between candidate degrees or coefficients.
+
+This is the one-argument exact-rational lane of `perfect_power`. Upstream
+optional candidate, exponent-order and factoring parameters remain unsupported.
 The implementation does not promote a compatibility profile or a symbolic
 proof claim. Native boundary tests are in
 `crates/fsym-python/src/integer_roots/tests.rs`; public integration tests are
@@ -398,6 +435,44 @@ proof rules or a compatibility-profile certification. Independent polynomial
 endpoint inequalities, decimal rounding-bin inequalities and resource-boundary
 tests are in `crates/fsym-core/tests/real_nth_roots.rs` and
 `crates/fsym-core/tests/rational_power_enclosures.rs`.
+
+### 9.7 Public exact congruence solving
+
+`crt(moduli, remainders)` and `solve_congruence((remainder, modulus), ...)`
+return built-in integer residues and periods. General congruence solving
+admits consistent noncoprime systems and returns `None` for mathematical
+inconsistency. `crt` preserves the pinned product-modulus candidate first:
+with `check=True`, only a failed residue check invokes generalized CRT, and
+that fallback shares the original meter. A valid product-period candidate is
+not minimized. `check=False` retains the explicitly unchecked coprime formula.
+
+```python
+from sympy.ntheory.modular import crt, solve_congruence
+
+assert crt([6, 8], [2, 6]) == (14, 24)
+assert crt([6, 8], [0, 0]) == (0, 48)
+assert crt([6, 8], [2, 6], check=False) == (28, 48)
+assert crt([], []) == (0, 1)
+assert solve_congruence((2, 6), (6, 8)) == (14, 24)
+assert solve_congruence((1, 2), (0, 2)) is None
+```
+
+The exact-integer boundary admits at most 1024 entries per column, 65536 bits
+per scalar and in the sum of modulus heights, and 262144 aggregate source bits.
+The native request shares 64 million compute steps, 128 MiB cumulative bytes
+and one million allocations across binary transit, candidate construction,
+checks, generalized merges and publication. All submitted scalars are admitted
+before mathematical inconsistency can be returned. Captured object references
+keep mutable native input lists stable across reentrant ownership checkpoints.
+Custom iterable and flag truth hooks use the supervised callback boundary;
+supported shell integer-atom extraction remains outside native counters.
+
+Checked duplicate signed moduli and signed/symmetric representatives follow
+the pinned integer profile. Cancellation or resource refusal is an error and
+never an absent solution. Noninteger unchecked arithmetic, CRT precomputation
+APIs, mathematical certificates and broader profile closure are outside this
+slice. Native tests live in `crates/fsym-python/src/congruences/tests.rs` and
+public regressions in `python/tests/test_congruences.py`.
 
 ## 10. Numeric tower
 
