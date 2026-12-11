@@ -1590,9 +1590,10 @@ pub fn metered_pow<M: BudgetMeter>(
 /// scalar add/divide lanes it consumes.
 ///
 /// Negative inputs publish `None`; zero publishes `Some(0)`. A final checkpoint occurs after the
-/// exact root exists and before publication. Newton iteration starts at the strict upper bound
-/// `2^ceil(bits(value)/2)`, rather than at the radicand: its size is already within one bit of the
-/// root, so large inputs do not spend a linear number of iterations merely halving the seed.
+/// exact root exists and before publication. Small inputs start at the strict upper bound
+/// `2^ceil(bits(value)/2)`. Large inputs first solve a half-width high prefix on the same meter,
+/// then lift its root to a strict upper seed. This stages precision instead of repeatedly
+/// dividing the full radicand while the Newton iterate still has few correct leading bits.
 pub fn metered_sqrt_floor<M: BudgetMeter>(
     value: &BigInt,
     meter: &mut M,
@@ -1607,7 +1608,21 @@ pub fn metered_sqrt_floor<M: BudgetMeter>(
     if value.is_one() {
         return metered_finish(Some(BigInt::one()), meter);
     }
-    let mut current = metered_power_of_two(value.bits().div_ceil(2), meter)?;
+    let mut current = if value.bits() > 256 {
+        let shift = value.bits() / 4;
+        let prefix = metered_positive_prefix(value, 2 * shift, meter)?;
+        let prefix_root = metered_sqrt_floor(&prefix, meter)?
+            .expect("a positive high prefix has a real square root");
+        // If r=floor(sqrt(prefix)), then (r+1)^2 >= prefix+1.
+        // Since n < (prefix+1)*2^(2*shift), (r+1)*2^shift is
+        // strictly above sqrt(n). The original decreasing Newton proof and
+        // floor-root stopping condition therefore apply without correction.
+        let upper = metered_add(&prefix_root, &BigInt::one(), meter)?;
+        let scale = metered_power_of_two(shift, meter)?;
+        metered_multiply(&upper, &scale, meter)?
+    } else {
+        metered_power_of_two(value.bits().div_ceil(2), meter)?
+    };
     let two = BigInt::from(2i64);
     meter.checkpoint()?;
     let two_divisor = NonZeroBigInt::new(&two).expect("the constant two is nonzero");
@@ -1624,6 +1639,63 @@ pub fn metered_sqrt_floor<M: BudgetMeter>(
         }
         current = next;
     }
+}
+
+/// A positive integer's high prefix after discarding `shift` low bits.
+///
+/// Read only retained borrowed digits, charge their output storage before
+/// materialization, and checkpoint each digit and reversal swap. The final
+/// substrate repack and publication use the ordinary governed candidate lift.
+/// Root staging always supplies `shift < bits(value)`, so the prefix is nonzero.
+fn metered_positive_prefix<M: BudgetMeter>(
+    value: &BigInt,
+    shift: u64,
+    meter: &mut M,
+) -> Result<BigInt, MeterError> {
+    meter.checkpoint()?;
+    debug_assert!(value.is_positive());
+    debug_assert!(shift < value.bits());
+    let output_len = usize::try_from((value.bits() - shift).div_ceil(u64::from(u32::BITS)))
+        .expect("a retained prefix fits the original digit storage");
+    meter.charge_batch(&[
+        (
+            Dimension::MemoryBytes,
+            (output_len as u64).saturating_mul(4),
+        ),
+        (Dimension::AllocationCount, 1),
+    ])?;
+    let mut digits = Vec::with_capacity(output_len);
+    let input = value.0.iter_u32_digits();
+    let discarded_digits = usize::try_from(shift / u64::from(u32::BITS))
+        .expect("discarded digits are fewer than the original digit count");
+    let retained_digits = input.len() - discarded_digits;
+    let bit_shift = (shift % u64::from(u32::BITS)) as u32;
+    let mut carry = 0u32;
+    for digit in input.rev().take(retained_digits) {
+        meter.checkpoint()?;
+        meter.charge(Dimension::ComputeSteps, 1)?;
+        let shifted = (digit >> bit_shift) | carry;
+        carry = if bit_shift == 0 {
+            0
+        } else {
+            digit << (u32::BITS - bit_shift)
+        };
+        if shifted != 0 || !digits.is_empty() {
+            digits.push(shifted);
+        }
+    }
+    debug_assert_eq!(digits.len(), output_len);
+    for index in 0..digits.len() / 2 {
+        meter.checkpoint()?;
+        meter.charge(Dimension::ComputeSteps, 1)?;
+        let other = digits.len() - index - 1;
+        digits.swap(index, other);
+    }
+    MeteredProductCandidate {
+        negative: false,
+        digits,
+    }
+    .into_bigint(meter)
 }
 
 /// Cancellation-first mathematical floor `degree`th root with an exactness result.
@@ -4678,6 +4750,126 @@ mod tests {
         };
         assert_eq!(measured.dimensions, expected_dimensions);
         assert_eq!(measured.checkpoints, expected_checkpoints);
+    }
+
+    #[test]
+    fn governed_high_prefix_matches_independent_binary_shifts() {
+        for bits in [
+            1_u32, 31, 32, 33, 63, 64, 65, 127, 128, 129, 255, 256, 257, 511,
+        ] {
+            for value in [
+                (BigInt::one() << bits) - 1_i64,
+                (BigInt::one() << bits) + (BigInt::one() << (bits / 2)) + 1_i64,
+            ] {
+                for shift in 0..value.bits() {
+                    assert_eq!(
+                        metered_positive_prefix(&value, shift, &mut Unbounded),
+                        Ok(&value >> shift as u32),
+                        "source bits {}, shift {shift}",
+                        value.bits(),
+                    );
+                }
+            }
+        }
+        let value = (BigInt::one() << 129_u32) + 65_537_i64;
+        for shift in [0, 1, 31, 32, 63, 64, 127, 129] {
+            assert_cancels_at_every_checkpoint(|meter| {
+                metered_positive_prefix(&value, shift, meter)
+            });
+        }
+    }
+
+    #[test]
+    fn staged_square_roots_preserve_floor_and_exactness_at_precision_boundaries() {
+        for bits in [127_u32, 128, 129, 255, 256, 257, 511, 512, 513, 1024, 2048] {
+            let base = (BigInt::one() << bits) + 37_i64;
+            let square = &base * &base;
+            for offset in [-1_i64, 0, 1] {
+                let value = &square + offset;
+                let expected = if offset < 0 {
+                    &base - 1_i64
+                } else {
+                    base.clone()
+                };
+                assert_eq!(sqrt_floor(&value), Some(expected.clone()));
+                assert_eq!(
+                    metered_nth_root_floor(&value, 2, &mut Unbounded),
+                    Ok(Some((expected.clone(), offset == 0))),
+                    "root bits {bits}, offset {offset}",
+                );
+                assert!(&expected * &expected <= value);
+                let next = &expected + 1_i64;
+                assert!(&next * &next > value);
+            }
+        }
+    }
+
+    #[test]
+    fn staged_square_root_admits_the_large_rational_request_without_more_budget() {
+        let base = BigInt::from(10).pow(4500) + 1_i64;
+        let square = &base * &base;
+        let mut limits = BudgetLimits::uniform(0, 0);
+        limits.dimensions[Dimension::ComputeSteps.index()] = 64_000_000;
+        limits.dimensions[Dimension::MemoryBytes.index()] = 128 * 1024 * 1024;
+        limits.dimensions[Dimension::AllocationCount.index()] = 1_000_000;
+        let mut budget = Budget::new(limits);
+        assert_eq!(
+            metered_nth_root_floor(&square, 2, &mut budget),
+            Ok(Some((base, true))),
+        );
+    }
+
+    #[test]
+    fn staged_square_root_keeps_prefix_and_refinement_in_one_cancellable_budget() {
+        let base = (BigInt::one() << 128_u32) + 17_i64;
+        let value = &base * &base + 1_i64;
+        let mut measured = CountingMeter::default();
+        let expected = Some(base);
+        assert_eq!(
+            metered_sqrt_floor(&value, &mut measured),
+            Ok(expected.clone())
+        );
+        let limits = BudgetLimits {
+            dimensions: measured.dimensions,
+            verifier_pool: 0,
+        };
+        assert_eq!(
+            metered_sqrt_floor(&value, &mut Budget::new(limits)),
+            Ok(expected),
+        );
+        for dimension in [
+            Dimension::ComputeSteps,
+            Dimension::MemoryBytes,
+            Dimension::AllocationCount,
+        ] {
+            let mut short = limits;
+            assert!(short.dimensions[dimension.index()] > 0);
+            short.dimensions[dimension.index()] -= 1;
+            assert!(matches!(
+                metered_sqrt_floor(&value, &mut Budget::new(short)),
+                Err(MeterError::Budget(BudgetError::Exhausted { dimension: refused, .. }))
+                    if refused == dimension
+            ));
+        }
+        for cancel_at_checkpoint in [
+            1,
+            2,
+            measured.checkpoints / 4,
+            measured.checkpoints / 2,
+            measured.checkpoints - 1,
+            measured.checkpoints,
+        ] {
+            let mut cancelled = CancelAfter {
+                cancel_at_checkpoint,
+                checkpoints: 0,
+                compute_steps: 0,
+            };
+            assert_eq!(
+                metered_sqrt_floor(&value, &mut cancelled),
+                Err(MeterError::Cancelled)
+            );
+            assert_eq!(cancelled.checkpoints, cancel_at_checkpoint);
+        }
     }
 
     fn scalar_nth_root_floor(value: i128, degree: u32) -> Option<(i128, bool)> {
