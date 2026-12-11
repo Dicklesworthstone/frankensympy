@@ -1242,8 +1242,7 @@ impl Expr {
                         {
                             return Ok(RealBall::from_i64(0));
                         }
-                        // b**e = exp(e*ln(b)) over a positive base ball;
-                        // half-integer exponents go through the exact sqrt.
+                        // Half-integer exponents retain the square-root path.
                         if let Expr::Rational(r) = exponent.as_ref()
                             && r.denom() == &BigInt::from(2)
                             && let Some(p) = r.numer().to_i32()
@@ -1253,6 +1252,21 @@ impl Expr {
                             return map(root.pow(p));
                         }
                         let e = exponent.evalf_ball_at_working_precision(precision_digits)?;
+                        // Admit both original children before recognizing an
+                        // exact rational exponent. Real odd roots of negative
+                        // values must not replace principal complex powers.
+                        let bits = precision_digits.saturating_mul(4).saturating_add(64);
+                        if e.radius().is_zero()
+                            && let Some(p) = e.midpoint().numer().to_i32()
+                            && let Some(q) = e.midpoint().denom().to_u32()
+                            && base_ball.nth_root_work_bits(q, bits) <= MAX_REAL_BALL_WORK_BITS
+                            && base_ball.midpoint() >= base_ball.radius()
+                        {
+                            let root = map(base_ball.nth_root(q, bits))?;
+                            return map(root.pow(p));
+                        }
+                        // Unselected cases keep the positive-base ln/exp
+                        // composition; selected root failures are terminal.
                         let l = map(base_ball.ln(precision_digits + 4))?;
                         map(l.mul(&e).exp(precision_digits))
                     }

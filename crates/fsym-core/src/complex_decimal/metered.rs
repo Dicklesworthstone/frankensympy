@@ -5,9 +5,13 @@
 //! each component; neither a midpoint nor a binary64 value chooses digits.
 
 use crate::arith::RationalArithmeticError;
-use crate::{BallError, BigInt, BigRational, ComplexBall, Constant, Expr, LambertWError, RealBall};
+use crate::{
+    BallError, BigInt, BigRational, ComplexBall, Constant, Expr, LambertWError,
+    MAX_REAL_BALL_WORK_BITS, NthRootError, RealBall,
+};
 use fsym_budget::{BudgetError, BudgetMeter, Dimension, MeterError};
 use num_traits::{ToPrimitive, Zero};
+use std::cmp::Ordering;
 use thiserror::Error;
 
 const MAX_NODES: usize = 1024;
@@ -120,6 +124,12 @@ trait BallWork {
         value: &ComplexBall,
         exponent: i32,
     ) -> Result<(), MeteredComplexDecimalError>;
+    fn nonnegative_root(
+        &mut self,
+        value: &RealBall,
+        degree: u32,
+        precision_bits: u32,
+    ) -> Result<Option<RealBall>, MeteredComplexDecimalError>;
     fn real_source(
         &mut self,
         source: &Expr,
@@ -150,6 +160,20 @@ impl BallWork for Unmetered {
 
     fn power(&mut self, _: &ComplexBall, _: i32) -> Result<(), MeteredComplexDecimalError> {
         Ok(())
+    }
+
+    fn nonnegative_root(
+        &mut self,
+        value: &RealBall,
+        degree: u32,
+        precision_bits: u32,
+    ) -> Result<Option<RealBall>, MeteredComplexDecimalError> {
+        if value.nth_root_work_bits(degree, precision_bits) > MAX_REAL_BALL_WORK_BITS
+            || value.midpoint() < value.radius()
+        {
+            return Ok(None);
+        }
+        Ok(Some(value.nth_root(degree, precision_bits)?))
     }
 
     fn real_source(
@@ -417,6 +441,41 @@ impl<M: BudgetMeter> BallWork for Work<'_, M> {
         )
     }
 
+    fn nonnegative_root(
+        &mut self,
+        value: &RealBall,
+        degree: u32,
+        precision_bits: u32,
+    ) -> Result<Option<RealBall>, MeteredComplexDecimalError> {
+        self.meter.checkpoint()?;
+        // Pre-admission may retain the existing ln/exp algorithm. Once root
+        // work starts, cancellation or exhaustion never becomes a fallback.
+        if value.nth_root_work_bits(degree, precision_bits) > MAX_WORK_BITS {
+            return Ok(None);
+        }
+        let ordering = value
+            .midpoint()
+            .metered_cmp(value.radius(), self)
+            .map_err(|error| match error {
+                RationalArithmeticError::Meter(error) => MeteredComplexDecimalError::Meter(error),
+                other => MeteredComplexDecimalError::Arithmetic(other),
+            })?;
+        if ordering == Ordering::Less {
+            return Ok(None);
+        }
+        let root = value
+            .metered_nth_root(degree, precision_bits, self)
+            .map_err(|error| match error {
+                NthRootError::Meter(error) => MeteredComplexDecimalError::Meter(error),
+                NthRootError::Ball(error) => MeteredComplexDecimalError::Ball(error),
+                NthRootError::Arithmetic(error) => MeteredComplexDecimalError::Arithmetic(error),
+                other => MeteredComplexDecimalError::Ball(
+                    BallError::ArgumentOutsideDeclaredEnvelope(other.to_string()),
+                ),
+            })?;
+        Ok(Some(root))
+    }
+
     fn real_source(
         &mut self,
         source: &Expr,
@@ -627,8 +686,27 @@ fn evaluate_mode<W: BallWork>(
                 // its parent's mathematical value look trivial.
                 let base = evaluate_mode(base, extra, work, require_real)?;
                 let exponent = evaluate_mode(exponent, extra, work, require_real)?;
-                work.elementary(&[&base, &exponent], digits, 12)?;
-                base.pow_principal(&exponent, digits)?
+                let bits = digits.saturating_mul(4).saturating_add(64);
+                if base.imag().midpoint().is_zero()
+                    && base.imag().radius().is_zero()
+                    && exponent.imag().midpoint().is_zero()
+                    && exponent.imag().radius().is_zero()
+                    && exponent.real().radius().is_zero()
+                    && let Some(p) = exponent.real().midpoint().numer().to_i32()
+                    && let Some(q) = exponent.real().midpoint().denom().to_u32()
+                    && let Some(root) = work.nonnegative_root(base.real(), q, bits)?
+                {
+                    let root = ComplexBall::from_real(root);
+                    if p == 1 {
+                        root
+                    } else {
+                        work.power(&root, p)?;
+                        root.pow(p)?
+                    }
+                } else {
+                    work.elementary(&[&base, &exponent], digits, 12)?;
+                    base.pow_principal(&exponent, digits)?
+                }
             }
         }
         Expr::Function(name, _) if name == "LambertW" || name == "atan2" => {

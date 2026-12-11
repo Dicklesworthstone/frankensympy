@@ -11,10 +11,12 @@ mod error_functions;
 mod inverse_circular;
 mod inverse_hyperbolic;
 mod lambert;
+mod nth_root;
 mod reciprocal_inverse;
 mod sinc;
 
 pub use lambert::LambertWError;
+pub use nth_root::NthRootError;
 
 use crate::arith::RationalArithmeticError;
 use crate::{BigInt, BigRational};
@@ -51,7 +53,7 @@ pub enum BallError {
     CanonicalEncoding(String),
 }
 
-/// Maximum estimated numeric width admitted by a single power or square-root operation.
+/// Maximum estimated numeric width admitted by a single power or root operation.
 ///
 /// This matches 16,384 64-bit charging limbs. It is a fixed fail-closed guard for this
 /// convenience API, not a substitute for the metered evaluator required by WS03/WS11.

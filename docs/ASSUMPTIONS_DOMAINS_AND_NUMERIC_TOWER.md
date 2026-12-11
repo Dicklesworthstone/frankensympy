@@ -349,6 +349,56 @@ proof claim. Native boundary tests are in
 `crates/fsym-python/src/integer_roots/tests.rs`; public integration tests are
 in `python/tests/test_integer_roots.py`.
 
+### 9.6 Bounded real-root enclosures and rational powers
+
+`RealBall::nth_root(degree, precision_bits)` encloses the real root of every
+point in its input interval. `metered_nth_root` performs the same operation on
+a caller-supplied cumulative meter and preserves typed cancellation and budget
+errors through `NthRootError`. Degree zero refuses; degree one preserves the
+input interval. Even degrees require the whole input to be nonnegative, while
+odd degrees admit negative endpoints.
+
+Exact rational endpoint roots remain exact, including roots with nondyadic
+denominators. Otherwise an endpoint `a/b >= 0` is enclosed on an adaptive
+binary grid: divide `a * 2^(s*degree)` by `b`, take the integer floor root
+`k` of that quotient, and return bounds `k/2^s` and `(k+1)/2^s`.
+The bounds coincide only when both the division and integer root are exact.
+The grid provides absolute endpoint error at most `2^-precision_bits` and
+relative endpoint error at most that fraction of each nonzero root's
+magnitude. A wide input retains the width of its mathematical image.
+Negative odd-root endpoints use the corresponding reversed, negated bounds.
+
+Source endpoints, exact-root detection, scaling, integer arithmetic,
+normalization, both output endpoints and publication share one meter.
+Intrinsic limits remain 512 million compute steps, 256 MiB cumulative
+allocation bytes, four million allocations and the existing 1048576-bit
+arithmetic-width guard. Precision is a request subject to these bounds, not a
+promise of unlimited work. Cancellation is checked before domain decisions
+and before any result is published.
+
+The real and complex precision evaluators use this kernel for admitted
+nonnegative real bases and exact rational exponents `p/q`, followed by the
+existing integer-power operation. Numerators must fit `i32`, denominators
+must fit `u32`, and estimated root work must fit the evaluator's existing
+width guard. Both original children are evaluated before recognizing the
+exponent; a held pole
+or undefined child cannot disappear behind a trivial parent. Literal
+half-integer powers retain their existing square-root path.
+
+This preserves exact roots such as `(8/27)^(1/3) = 2/3` and resolves exact
+decimal half-even ties such as `(125/64)^(1/3) = 1.25` at two significant
+digits. Negative bases keep principal complex-power semantics: although the
+explicit real-root primitive maps `-8` to `-2` for degree three,
+`(-8)^(1/3)` remains on the principal complex branch. Unselected cases
+retain their previous logarithm/exponential path. Once root work begins, an
+operational refusal is terminal and cannot retry on a new allowance.
+
+These are bounded numerical enclosure and formatting APIs, not new symbolic
+proof rules or a compatibility-profile certification. Independent polynomial
+endpoint inequalities, decimal rounding-bin inequalities and resource-boundary
+tests are in `crates/fsym-core/tests/real_nth_roots.rs` and
+`crates/fsym-core/tests/rational_power_enclosures.rs`.
+
 ## 10. Numeric tower
 
 The semantic numeric tower distinguishes at least:
