@@ -3576,7 +3576,9 @@ mod tests {
         assert_terminal_checkpoint(Some(BigInt::from(6)), 232, |meter| {
             metered_mod_inverse(&BigInt::from(17), &BigInt::from(101), meter)
         });
-        assert_terminal_checkpoint(None, 56, |meter| {
+        // gcd(2, 2) uses the governed dyadic lane; the incompatible CRT
+        // result still observes the final publication checkpoint.
+        assert_terminal_checkpoint(None, 28, |meter| {
             metered_crt_pair(
                 &BigInt::zero(),
                 &BigInt::from(2),

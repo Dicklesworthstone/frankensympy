@@ -1890,6 +1890,20 @@ fn metered_multiply_capped<M: BudgetMeter>(
 ) -> Result<Option<BigInt>, MeterError> {
     meter.checkpoint()?;
     meter.charge(Dimension::ComputeSteps, 1)?;
+    // For positive factors with bit lengths A and B, their product lies in
+    // [2^(A+B-2), 2^(A+B)). Compare these bounds with an L-bit limit before
+    // dividing that potentially much larger limit by an early, small power.
+    // The two ambiguous widths still use exact division. An overflowing bit
+    // sum is also ambiguous, so it must not become a false above-limit result.
+    if let Some(product_bits) = lhs.bits().checked_add(rhs.bits()) {
+        let limit_bits = limit.bits();
+        if product_bits < limit_bits {
+            return metered_multiply(lhs, rhs, meter).map(Some);
+        }
+        if product_bits.saturating_sub(1) > limit_bits {
+            return metered_finish(None, meter);
+        }
+    }
     let rhs_divisor = NonZeroBigInt::new(rhs).expect("positive power factors are nonzero");
     let (quotient, _) = metered_div_rem_nonzero(limit, rhs_divisor, meter)?;
     if metered_cmp(lhs, &quotient, meter)? == std::cmp::Ordering::Greater {
@@ -3203,12 +3217,23 @@ pub fn metered_exact_div<M: BudgetMeter>(
 }
 
 /// Metered greatest common divisor with step accounting and cancellation checkpoints.
+///
+/// A power-of-two operand uses the exact common trailing-zero count, avoiding a full
+/// Euclidean chain when normalizing dyadic rational enclosures. Both signed magnitudes
+/// are inspected through charged borrowed digits; ordinary operands retain the scalar
+/// Euclidean lane on the same caller meter. Every result is nonnegative.
 pub fn metered_gcd<M: BudgetMeter>(
     a: &BigInt,
     b: &BigInt,
     meter: &mut M,
 ) -> Result<BigInt, MeterError> {
     meter.checkpoint()?;
+    if let Some(exponent) = metered_power_of_two_exponent(a, meter)? {
+        return metered_power_of_two_gcd(b, exponent, meter);
+    }
+    if let Some(exponent) = metered_power_of_two_exponent(b, meter)? {
+        return metered_power_of_two_gcd(a, exponent, meter);
+    }
     meter.charge_batch(&[
         (
             Dimension::MemoryBytes,
@@ -3229,6 +3254,69 @@ pub fn metered_gcd<M: BudgetMeter>(
     }
     meter.checkpoint()?;
     let result = if a.is_negative() { -a } else { a };
+    metered_finish(result, meter)
+}
+
+/// Recognize one set bit in a signed magnitude without allocating a copy.
+fn metered_power_of_two_exponent<M: BudgetMeter>(
+    value: &BigInt,
+    meter: &mut M,
+) -> Result<Option<u64>, MeterError> {
+    meter.checkpoint()?;
+    if value.is_zero() {
+        return metered_finish(None, meter);
+    }
+    let mut seen = false;
+    for digit in value.0.iter_u32_digits() {
+        meter.checkpoint()?;
+        meter.charge(Dimension::ComputeSteps, 1)?;
+        if digit != 0 {
+            if seen || !digit.is_power_of_two() {
+                return metered_finish(None, meter);
+            }
+            seen = true;
+        }
+    }
+    // A nonzero canonical magnitude has a nonzero digit, and its unique set
+    // bit is necessarily the most significant one counted by bits().
+    debug_assert!(seen);
+    metered_finish(Some(value.bits() - 1), meter)
+}
+
+/// gcd(2^maximum, value) = 2^min(maximum, v2(|value|)), with v2(0)=infinity.
+fn metered_power_of_two_gcd<M: BudgetMeter>(
+    value: &BigInt,
+    maximum: u64,
+    meter: &mut M,
+) -> Result<BigInt, MeterError> {
+    meter.checkpoint()?;
+    let exponent = if value.is_zero() {
+        maximum
+    } else {
+        let mut trailing = 0_u64;
+        for digit in value.0.iter_u32_digits() {
+            if trailing == maximum {
+                break;
+            }
+            meter.checkpoint()?;
+            meter.charge(Dimension::ComputeSteps, 1)?;
+            trailing = trailing
+                .saturating_add(u64::from(digit.trailing_zeros()))
+                .min(maximum);
+            if digit != 0 {
+                break;
+            }
+        }
+        trailing
+    };
+    // Reserve the small constructor constants, including a unit result.
+    // The existing governed power kernel accounts for all larger storage.
+    meter.charge_batch(&[
+        (Dimension::ComputeSteps, 1),
+        (Dimension::MemoryBytes, 16),
+        (Dimension::AllocationCount, 2),
+    ])?;
+    let result = metered_power_of_two(exponent, meter)?;
     metered_finish(result, meter)
 }
 
@@ -4835,7 +4923,7 @@ mod tests {
         );
         assert_eq!(
             (measured.dimensions, measured.checkpoints),
-            ([3011, 2224, 407, 0, 0, 0], 3446)
+            ([1114, 1524, 267, 0, 0, 0], 1409)
         );
         assert_eq!(
             metered_greatest_perfect_power_up_to(&value, u32::MAX, &mut Unbounded),
@@ -4852,7 +4940,7 @@ mod tests {
         );
         assert_eq!(
             (extreme.dimensions, extreme.checkpoints),
-            ([201, 208, 37, 0, 0, 0], 245)
+            ([159, 188, 33, 0, 0, 0], 199)
         );
 
         let miss_value = BigInt::from(72);
@@ -4863,7 +4951,7 @@ mod tests {
         );
         assert_eq!(
             (miss.dimensions, miss.checkpoints),
-            ([2479, 1996, 363, 0, 0, 0], 2869)
+            ([1446, 1576, 279, 0, 0, 0], 1753)
         );
 
         let mut cap_12 = CountingMeter::default();
@@ -4969,7 +5057,7 @@ mod tests {
                 selected_product_cap.dimensions,
                 selected_product_cap.checkpoints
             ),
-            ([148, 108, 19, 0, 0, 0], 167)
+            ([57, 68, 11, 0, 0, 0], 69)
         );
 
         let completed = std::thread::Builder::new()
@@ -4997,8 +5085,8 @@ mod tests {
             metered_nth_root_floor(&value, 3, &mut measured),
             Ok(expected.clone())
         );
-        assert_eq!(measured.dimensions, [476, 404, 73, 0, 0, 0]);
-        assert_eq!(measured.checkpoints, 555);
+        assert_eq!(measured.dimensions, [284, 324, 57, 0, 0, 0]);
+        assert_eq!(measured.checkpoints, 347);
         assert_eq!(measured.dimensions[Dimension::DepthLimit.index()], 0);
         assert_eq!(measured.dimensions[Dimension::RandomDraws.index()], 0);
 
@@ -5107,6 +5195,80 @@ mod tests {
         assert_terminal_shape(&Some((BigInt::from(-3), false)), 3, |meter| {
             metered_nth_root_floor(&BigInt::from(-9), 3, meter)
         });
+    }
+
+    #[test]
+    fn capped_products_match_scalar_products_across_bit_boundaries() {
+        for lhs in 1u64..=64 {
+            for rhs in 1u64..=64 {
+                let product = lhs * rhs;
+                for limit in [
+                    1,
+                    product.saturating_sub(1).max(1),
+                    product,
+                    product + 1,
+                    1 << 18,
+                ] {
+                    let expected = (product <= limit).then(|| BigInt::from(product));
+                    assert_eq!(
+                        metered_multiply_capped(
+                            &BigInt::from(lhs),
+                            &BigInt::from(rhs),
+                            &BigInt::from(limit),
+                            &mut Unbounded,
+                        ),
+                        Ok(expected),
+                        "lhs={lhs}, rhs={rhs}, limit={limit}",
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn capped_product_bit_proofs_avoid_large_quotients_and_observe_cancellation() {
+        // A small product below a very large cap must not allocate or scan the
+        // full quotient cap/rhs merely to establish the obvious inequality.
+        let mut budget = Budget::new(BudgetLimits::uniform(128, 0));
+        assert_eq!(
+            metered_multiply_capped(
+                &BigInt::from(17),
+                &BigInt::from(19),
+                &(BigInt::one() << 4096u32),
+                &mut budget,
+            ),
+            Ok(Some(BigInt::from(323))),
+        );
+
+        // A decisive upper-cap refusal uses no integer buffer or allocation.
+        let mut limits = BudgetLimits::uniform(0, 0);
+        limits.dimensions[Dimension::ComputeSteps.index()] = 1;
+        assert_eq!(
+            metered_multiply_capped(
+                &(BigInt::one() << 2048u32),
+                &(BigInt::one() << 2048u32),
+                &(BigInt::one() << 4094u32),
+                &mut Budget::new(limits),
+            ),
+            Ok(None),
+        );
+
+        for (lhs, rhs, limit) in [
+            (17, 19, 1 << 20),
+            (16, 16, 1),
+            (3, 3, 8),
+            (3, 3, 9),
+            (3, 3, 10),
+        ] {
+            assert_cancels_at_every_checkpoint(|meter| {
+                metered_multiply_capped(
+                    &BigInt::from(lhs),
+                    &BigInt::from(rhs),
+                    &BigInt::from(limit),
+                    meter,
+                )
+            });
+        }
     }
 
     #[test]

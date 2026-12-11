@@ -2571,8 +2571,10 @@ mod tests {
             BigRational::metered_new(&numerator, &denominator, &mut measured),
             Ok(BigRational::new(BigInt::from(7), BigInt::from(5)))
         );
-        assert_eq!(measured.dimensions, [228, 116, 22, 0, 0, 0]);
-        assert_eq!(measured.checkpoints, 253);
+        // Each non-dyadic coefficient adds one charged digit inspection
+        // and three checkpoints before the unchanged Euclidean GCD lane.
+        assert_eq!(measured.dimensions, [230, 116, 22, 0, 0, 0]);
+        assert_eq!(measured.checkpoints, 259);
 
         for dimension in [
             Dimension::ComputeSteps,

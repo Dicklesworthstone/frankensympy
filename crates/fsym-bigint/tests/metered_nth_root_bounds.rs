@@ -64,6 +64,25 @@ fn thousand_digit_cube_root_fits_the_existing_numeric_work_envelope() {
     );
 }
 
+#[test]
+fn large_decimal_power_neighbors_fit_the_public_integer_root_envelope() {
+    let power = BigInt::from(10).pow(5000);
+    for delta in [-1i64, 0, 1] {
+        let mut limits = BudgetLimits::uniform(64_000_000, 0);
+        limits.dimensions[Dimension::MemoryBytes.index()] = 128 * 1024 * 1024;
+        limits.dimensions[Dimension::AllocationCount.index()] = 1_000_000;
+        let mut budget = Budget::new(limits);
+        assert_eq!(
+            metered_nth_root_floor(&(&power + delta), 5000, &mut budget),
+            Ok(Some((
+                BigInt::from(if delta < 0 { 9 } else { 10 }),
+                delta == 0
+            ))),
+            "lower/exact/upper decimal power neighbor {delta}",
+        );
+    }
+}
+
 #[derive(Default)]
 struct WorkMeter {
     spent: [u64; DIMENSION_COUNT],
