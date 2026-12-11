@@ -536,7 +536,9 @@ impl<'py> BorrowedPolynomialCoordinates<'py> {
                 PyRuntimeError::new_err("polynomial linsolve lost an original coordinate owner")
             })?;
             let Expr::Sym(symbol) = &owner.inner else {
-                return Err(PyRuntimeError::new_err("admitted coordinate is not a symbol"));
+                return Err(PyRuntimeError::new_err(
+                    "admitted coordinate is not a symbol",
+                ));
             };
             names += symbol.name.len();
         }
@@ -562,7 +564,9 @@ impl<'py> BorrowedPolynomialCoordinates<'py> {
                 PyRuntimeError::new_err("polynomial linsolve lost an original coordinate owner")
             })?;
             let Expr::Sym(symbol) = &owner.inner else {
-                return Err(PyRuntimeError::new_err("admitted coordinate is not a symbol"));
+                return Err(PyRuntimeError::new_err(
+                    "admitted coordinate is not a symbol",
+                ));
             };
             let mut name = String::new();
             name.try_reserve_exact(symbol.name.len()).map_err(|_| {
@@ -618,8 +622,7 @@ fn preflight_polynomial_linsolve_output(
             }
             Expr::Add(values) | Expr::Mul(values) => {
                 for value in values {
-                    let (child_steps, child_bytes, child_allocations) =
-                        copy_cost(value, depth + 1);
+                    let (child_steps, child_bytes, child_allocations) = copy_cost(value, depth + 1);
                     steps += child_steps;
                     bytes += child_bytes;
                     allocations += child_allocations;
@@ -627,8 +630,7 @@ fn preflight_polynomial_linsolve_output(
             }
             Expr::Pow(base, exponent) => {
                 for value in [base.as_ref(), exponent.as_ref()] {
-                    let (child_steps, child_bytes, child_allocations) =
-                        copy_cost(value, depth + 1);
+                    let (child_steps, child_bytes, child_allocations) = copy_cost(value, depth + 1);
                     steps += child_steps;
                     bytes += child_bytes;
                     allocations += child_allocations;
@@ -1564,6 +1566,61 @@ impl PyMatrix {
                 .map_err(to_value_error)?;
             meter.checkpoint().map_err(to_value_error)?;
             Ok(Self { inner: power })
+        })();
+        match meter.failure {
+            Some(error) => Err(error),
+            None => result,
+        }
+    }
+
+    /// Exact determinant over bounded Q(i) polynomial coordinates. The
+    /// Faddeev--LeVerrier proposal and independent Berkowitz coefficient
+    /// check retain the original request through scalar publication.
+    #[pyo3(signature = (*, session=None))]
+    pub fn polynomial_det(
+        &self,
+        py: Python<'_>,
+        session: Option<PyRef<'_, PySupervisedCallbackSession>>,
+    ) -> PyResult<PyExpr> {
+        let mut meter = InertiaRequestMeter::new(py, session.as_deref());
+        let result = (|| {
+            meter.checkpoint().map_err(to_value_error)?;
+            let determinant = self
+                .inner
+                .metered_polynomial_det(&mut meter)
+                .map_err(matrix_err)?;
+            meter
+                .charge(Dimension::ComputeSteps, 1)
+                .map_err(to_value_error)?;
+            meter.checkpoint().map_err(to_value_error)?;
+            Ok(PyExpr::from_expr(determinant))
+        })();
+        match meter.failure {
+            Some(error) => Err(error),
+            None => result,
+        }
+    }
+
+    /// Independently checked descending coefficients of det(t I - A) over
+    /// bounded Q(i) polynomial coordinates, with cumulative publication work.
+    #[pyo3(signature = (*, session=None))]
+    pub fn polynomial_charpoly(
+        &self,
+        py: Python<'_>,
+        session: Option<PyRef<'_, PySupervisedCallbackSession>>,
+    ) -> PyResult<Vec<PyExpr>> {
+        let mut meter = InertiaRequestMeter::new(py, session.as_deref());
+        let result = (|| {
+            meter.checkpoint().map_err(to_value_error)?;
+            let coefficients = self
+                .inner
+                .metered_polynomial_charpoly(&mut meter)
+                .map_err(matrix_err)?;
+            meter
+                .charge(Dimension::ComputeSteps, coefficients.len() as u64 + 1)
+                .map_err(to_value_error)?;
+            meter.checkpoint().map_err(to_value_error)?;
+            Ok(coefficients.into_iter().map(PyExpr::from_expr).collect())
         })();
         match meter.failure {
             Some(error) => Err(error),

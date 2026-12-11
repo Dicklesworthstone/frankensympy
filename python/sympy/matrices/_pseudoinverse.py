@@ -22,7 +22,7 @@ _NAMES = ("shape", "is_exact_rational", "validate_gaussian_pseudoinverse_source"
           "gaussian_lu", "lu", "gaussian_det", "gaussian_ldl", "gaussian_cholesky", "ldl",
           "gaussian_power", "has_polynomial_rhs_syntax", "validate_polynomial_rhs_source",
           "gaussian_triangular_solve", "polynomial_triangular_solve", "polynomial_linsolve",
-          "polynomial_power")
+          "polynomial_power", "polynomial_det", "polynomial_charpoly")
 _METHODS = tuple(_source._DICT.__get__(_NATIVE)[name] for name in _NAMES)
 _CLASSES = (_source.Matrix, _source.ImmutableDenseMatrix)
 _SPARSE_CLASSES = (_source.SparseMatrix, _source.ImmutableSparseMatrix)
@@ -45,7 +45,7 @@ def _interfaces(operation, context, base):
                 else (0, 1, 2, operation))
     if operation in (8, 11, 12, 13, 16, 17, 18, 20, 23):
         required += (9,)
-    if operation in (7, 8, 13, 24, 25, 26):
+    if operation in (7, 8, 13, 24, 25, 26, 27, 28):
         required += (9, 21, 22)
     if any(namespace.get(_NAMES[index]) is not _METHODS[index]
            for index in required):

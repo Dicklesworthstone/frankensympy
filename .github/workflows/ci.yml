@@ -132,7 +132,7 @@ jobs:
       - name: Governed integer roots and exact rational arithmetic
         run: cargo test --locked -p fsym-bigint -p fsym-modular -p fsym-rational -j1
       - name: Complete affine systems with polynomial right-hand sides
-        run: cargo test --locked -p fsym-matrices --test polynomial_linsolve --test polynomial_affine --test polynomial_rhs_solve --test polynomial_unit_solve --test gaussian_rref -j1
+        run: cargo test --locked -p fsym-matrices --test polynomial_linsolve --test polynomial_affine --test polynomial_rhs_solve --test polynomial_unit_solve --test polynomial_charpoly --test gaussian_rref -j1
       - name: Checked improper integrals and structured determinants
         run: |
           cargo test --locked -p fsym-calculus --test mellin_integrals --test certified_quadrature --test absolute_integral -j1
@@ -224,6 +224,11 @@ jobs:
           raise SystemExit(pytest.main([
               "-q", "-p", "no:cacheprovider",
               "python/tests/test_mixed_matrix_products.py",
+              "python/tests/test_matrix_polynomial_invariants.py",
+              "python/tests/test_matrix_complex_determinant.py",
+              "python/tests/test_matrix_spectral_bindings.py",
+              "python/tests/test_matrix_structured_charpoly.py",
+              "python/tests/test_matrix_integer_power.py",
               "python/tests/test_matrix_polynomial_affine.py",
               "python/tests/test_linsolve_polynomial_affine.py",
               "python/tests/test_matrix_polynomial_coefficients.py",
@@ -599,6 +604,7 @@ jobs:
               "python/tests/test_matrix_rank_decomposition.py",
               "python/tests/test_matrix_lu_exact.py",
               "python/tests/test_matrix_complex_determinant.py",
+              "python/tests/test_matrix_polynomial_invariants.py",
               "python/tests/test_matrix_hermitian_decompositions.py",
               "python/tests/test_matrix_singular_value_order.py",
               "python/tests/test_matrix_least_squares_parameter_budget.py",

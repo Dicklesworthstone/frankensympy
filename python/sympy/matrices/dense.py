@@ -1484,7 +1484,13 @@ class Matrix(MatrixBase):
         may differ from the supplied Symbol or Dummy, as in SymPy 1.14.
         """
         from ..core import Symbol
-        from ._charpoly import characteristic_polynomial, generator_name
+        from ._charpoly import (
+            characteristic_polynomial, generator_name, polynomial_characteristic_polynomial,
+        )
+
+        checked = polynomial_characteristic_polynomial(self, x)
+        if checked is not None:
+            return checked
 
         if self.rows > 32:
             return characteristic_polynomial(self, x, dense=True)

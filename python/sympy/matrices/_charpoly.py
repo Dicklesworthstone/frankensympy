@@ -1,7 +1,7 @@
 """Characteristic polynomial dispatch for bounded exact structured matrices."""
 
 from ..core import (
-    Add, Dummy, Mul, Rational, Symbol, _charge_nested_if_active, _native, _native_expr,
+    Add, Dummy, Mul, Rational, Symbol, _active_callback_session, _charge_nested_if_active, _native, _native_expr,
     _symbol_binding, _wrap,
 )
 from ..polys.polytools import PurePoly
@@ -21,6 +21,86 @@ def generator_name(x):
     if type(x) in (Symbol, Dummy):
         return str(x)
     raise TypeError("characteristic polynomial generator must be a string, Symbol or Dummy")
+
+
+def polynomial_characteristic_polynomial(matrix, x):
+    """Return checked bounded Q(i)[parameters] coefficients with a fresh axis.
+
+    A name hint never captures a source coordinate, including parameters that
+    disappear from the final coefficients. Original matrix, scalar and hint
+    owners survive every reentrant charge and the final PurePoly publication.
+    Larger structured and standalone literal-rational routes remain separate.
+    """
+    from . import _pseudoinverse as exact
+    from ._polynomial_invariants import capture
+    from ..solvers import _polynomial_linear as polynomial
+
+    ingress = exact._ingress_snapshot(matrix, "polynomial characteristic polynomial")
+    if ingress is None:
+        if _active_callback_session() is not None:
+            raise NotImplementedError("custom matrix subclasses require a supervised override lane")
+        return None
+    rows, columns = ingress[2][1]
+    if rows != columns or rows > 32:
+        return None
+    if _active_callback_session() is None and not exact._needs_gaussian(matrix):
+        return None
+
+    polynomial._interfaces()
+    if x is None or type(x) is str:
+        name = "lambda" if x is None else x
+        hint = ()
+    elif type(x) in (Symbol, Dummy):
+        # These bounded direct-slot reads do not enter a callback session.
+        hint = polynomial._coordinate_records((x,), 1)
+        name = (hint[0][4][0] if hint[0][5] is None else "_" + hint[0][5][0])
+    else:
+        raise TypeError("characteristic polynomial generator must be a string, Symbol or Dummy")
+    if len(name) > 1024 or len(name.encode("utf-8")) > 1024:
+        raise ValueError("characteristic polynomial generator name exceeds its limit")
+
+    def hint_unchanged():
+        polynomial._interfaces()
+        polynomial._check_records(hint)
+
+    captured = capture(matrix, 28, "polynomial characteristic polynomial",
+                       argument_guard=hint_unchanged)
+    if captured is None:
+        return None
+    native, shape, source_unchanged, records, _ = captured
+
+    def unchanged():
+        source_unchanged()
+        hint_unchanged()
+
+    coefficients = exact._METHODS[28](native, session=_active_callback_session())
+    unchanged()
+    if (type(coefficients) is not list or len(coefficients) != shape[0] + 1
+            or any(type(value) is not _native.Expr for value in coefficients)):
+        raise RuntimeError("polynomial characteristic polynomial returned invalid coefficients")
+    names = {record[4][0] if record[5] is None else record[5][0] for record in records}
+    while name in names:
+        name = "_" + name
+    # Bound every native coefficient before recursively lifting its children.
+    sizes = tuple(exact._source._POLYNOMIAL_NATIVE[1](value) for value in coefficients)
+    _charge_nested_if_active(6*sum(sizes) + len(coefficients) + 4*len(name) + 1)
+    unchanged()
+    generator = Symbol(name)
+    generator_record = polynomial._coordinate_records((generator,), 1)
+    owners = {}
+    for record in records:
+        owners.setdefault(record[4], (record[0], record[1]))
+    terms = []
+    for index, value in enumerate(coefficients):
+        coefficient = polynomial._lift(value, owners)
+        unchanged()
+        degree = shape[0] - index
+        terms.append(coefficient if degree == 0 else coefficient * generator**degree)
+    result = PurePoly(Add(*terms), generator)
+    _charge_nested_if_active()
+    unchanged()
+    polynomial._check_records(generator_record)
+    return result
 
 
 def _shifted_determinant(n, entries, gen):

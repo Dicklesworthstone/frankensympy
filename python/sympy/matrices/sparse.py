@@ -1226,9 +1226,12 @@ class SparseMatrix(MatrixBase):
         return _checked_exponential(self, sparse=True)
 
     def charpoly(self, x=None):
-        """Return det(xI-A) as a PurePoly using checked sparse diagonal blocks."""
-        from ._charpoly import characteristic_polynomial
+        """Return det(xI-A) from checked polynomial cells or rational blocks."""
+        from ._charpoly import characteristic_polynomial, polynomial_characteristic_polynomial
 
+        checked = polynomial_characteristic_polynomial(self, x)
+        if checked is not None:
+            return checked
         return characteristic_polynomial(self, x, dense=False)
 
     def eigenvals(self):
