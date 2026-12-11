@@ -1629,10 +1629,12 @@ pub fn metered_sqrt_floor<M: BudgetMeter>(
 /// Cancellation-first mathematical floor `degree`th root with an exactness result.
 ///
 /// Degree zero and even-degree roots of negative integers publish `None`. The positive-magnitude
-/// search uses an exclusive power-of-two upper bound and a capped exponent comparator, so no
-/// candidate power larger than the input magnitude is ever materialized. Negative odd inexact
-/// roots are adjusted away from zero to preserve mathematical floor semantics. Every classified
-/// result or domain refusal passes a final checkpoint before publication.
+/// search uses an exclusive power-of-two upper bound and capped powers, so no candidate power
+/// larger than the input magnitude is ever materialized. Large roots of relatively small degree
+/// use decreasing integer Newton iteration; smaller roots retain a simple binary search.
+/// Negative odd inexact roots are adjusted away from zero to preserve mathematical floor
+/// semantics. Every classified result or domain refusal passes a final checkpoint before
+/// publication, and both strategies share the caller's cumulative meter.
 pub fn metered_nth_root_floor<M: BudgetMeter>(
     value: &BigInt,
     degree: u32,
@@ -1743,6 +1745,14 @@ fn metered_positive_nth_root_floor<M: BudgetMeter>(
 
     let upper_bits = magnitude.bits().div_ceil(u64::from(degree));
     let mut high = metered_power_of_two(upper_bits, meter)?;
+    // Newton's initial contraction depends on the degree, whereas bisection visits one
+    // candidate per root bit. Retain the reference search for short or high-degree roots;
+    // the large, low-degree lane avoids thousands of full-width power comparisons in
+    // high-precision rational root enclosures. This is a deterministic size policy, not
+    // an architecture-specific multiplication crossover or a competitive performance claim.
+    if upper_bits >= 64 && u64::from(degree) <= upper_bits / 4 {
+        return metered_newton_nth_root_floor(magnitude, degree, high, meter);
+    }
     let mut low = BigInt::one();
     let two = BigInt::from(2i64);
     let two_divisor = NonZeroBigInt::new(&two).expect("the constant two is nonzero");
@@ -1760,6 +1770,50 @@ fn metered_positive_nth_root_floor<M: BudgetMeter>(
             std::cmp::Ordering::Equal => return Ok((midpoint, true)),
             std::cmp::Ordering::Greater => high = midpoint,
         }
+    }
+}
+
+/// Decreasing integer Newton iteration starting strictly above the positive real root.
+///
+/// For x > 0, weighted AM-GM gives ((d-1)*x + n/x^(d-1))/d >= n^(1/d).
+/// Replacing the inner quotient by its floor does not change the outer integer floor, so
+/// no iterate falls below floor(n^(1/d)). Above that floor, n/x^(d-1) < x and the next
+/// integer iterate strictly decreases. The first nondecreasing step therefore identifies
+/// the floor, including the possible integer Newton cycle at a non-power. Its quotient
+/// and remainder establish exactness without constructing another full candidate power.
+fn metered_newton_nth_root_floor<M: BudgetMeter>(
+    magnitude: &BigInt,
+    degree: u32,
+    mut current: BigInt,
+    meter: &mut M,
+) -> Result<(BigInt, bool), MeterError> {
+    let degree_value = BigInt::from(degree);
+    let degree_divisor = NonZeroBigInt::new(&degree_value).expect("root degree is positive");
+    let previous_degree = BigInt::from(degree - 1);
+    loop {
+        meter.checkpoint()?;
+        meter.charge(Dimension::ComputeSteps, 1)?;
+        // A denominator above n makes the quotient zero. Capping avoids allocating
+        // x^(d-1) beyond the original input even on the first, coarse iterate.
+        let (quotient, division_exact) =
+            match metered_power_capped(&current, degree - 1, magnitude, meter)? {
+                Some(power) => {
+                    let divisor =
+                        NonZeroBigInt::new(&power).expect("a positive root power is nonzero");
+                    let (quotient, remainder) = metered_div_rem_nonzero(magnitude, divisor, meter)?;
+                    (quotient, remainder.is_zero())
+                }
+                None => (BigInt::zero(), false),
+            };
+        let weighted = metered_multiply(&current, &previous_degree, meter)?;
+        let numerator = metered_add(&weighted, &quotient, meter)?;
+        let (next, _) = metered_div_rem_nonzero(&numerator, degree_divisor, meter)?;
+        if metered_cmp(&next, &current, meter)? != std::cmp::Ordering::Less {
+            let exact = division_exact
+                && metered_cmp(&quotient, &current, meter)? == std::cmp::Ordering::Equal;
+            return Ok((current, exact));
+        }
+        current = next;
     }
 }
 
@@ -1787,6 +1841,20 @@ fn metered_compare_power_to_limit<M: BudgetMeter>(
     limit: &BigInt,
     meter: &mut M,
 ) -> Result<std::cmp::Ordering, MeterError> {
+    match metered_power_capped(base, exponent, limit, meter)? {
+        Some(power) => metered_cmp(&power, limit, meter),
+        None => Ok(std::cmp::Ordering::Greater),
+    }
+}
+
+/// Exact positive integer power, or None as soon as it is established to exceed the cap.
+/// Every intermediate power is admitted against the same cap before multiplication.
+fn metered_power_capped<M: BudgetMeter>(
+    base: &BigInt,
+    exponent: u32,
+    limit: &BigInt,
+    meter: &mut M,
+) -> Result<Option<BigInt>, MeterError> {
     debug_assert!(*base > BigInt::zero());
     debug_assert!(exponent > 0);
     debug_assert!(*limit > BigInt::zero());
@@ -1799,19 +1867,19 @@ fn metered_compare_power_to_limit<M: BudgetMeter>(
         meter.charge(Dimension::ComputeSteps, 1)?;
         if remaining & 1 == 1 {
             let Some(product) = metered_multiply_capped(&result, &factor, limit, meter)? else {
-                return Ok(std::cmp::Ordering::Greater);
+                return Ok(None);
             };
             result = product;
         }
         remaining >>= 1;
         if remaining != 0 {
             let Some(square) = metered_multiply_capped(&factor, &factor, limit, meter)? else {
-                return Ok(std::cmp::Ordering::Greater);
+                return Ok(None);
             };
             factor = square;
         }
     }
-    metered_cmp(&result, limit, meter)
+    Ok(Some(result))
 }
 
 fn metered_multiply_capped<M: BudgetMeter>(
@@ -5039,6 +5107,58 @@ mod tests {
         assert_terminal_shape(&Some((BigInt::from(-3), false)), 3, |meter| {
             metered_nth_root_floor(&BigInt::from(-9), 3, meter)
         });
+    }
+
+    #[test]
+    fn integer_newton_matches_independent_scalar_floors_and_power_boundaries() {
+        // Exercise the new kernel directly, including sizes where the public strategy
+        // intentionally retains bisection. This covers capped denominators and cycles.
+        for degree in 3u32..=12 {
+            for value in 2i64..=512 {
+                let magnitude = BigInt::from(value);
+                let upper_bits = magnitude.bits().div_ceil(u64::from(degree)) as u32;
+                let expected = scalar_nth_root_floor(i128::from(value), degree)
+                    .map(|(root, exact)| (BigInt::from(root as i64), exact))
+                    .unwrap();
+                assert_eq!(
+                    metered_newton_nth_root_floor(
+                        &magnitude,
+                        degree,
+                        BigInt::one() << upper_bits,
+                        &mut Unbounded,
+                    ),
+                    Ok(expected),
+                    "magnitude={value}, degree={degree}",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn integer_newton_observes_every_safe_point_and_terminal_publication() {
+        for (value, degree, upper) in [(7, 3, 4), (27, 3, 4), (28, 3, 4), (63, 5, 4)] {
+            assert_cancels_at_every_checkpoint(|meter| {
+                let result = metered_newton_nth_root_floor(
+                    &BigInt::from(value),
+                    degree,
+                    BigInt::from(upper),
+                    meter,
+                )?;
+                metered_finish(result, meter)
+            });
+        }
+        // The public lane also observes cancellation after the negative floor adjustment.
+        let root = (BigInt::one() << 64u32) + 1i64;
+        for delta in [0i64, 1] {
+            let value = -(&BigInt::pow(&root, 3) + delta);
+            let expected = Some((
+                if delta == 0 { -&root } else { -(&root + 1i64) },
+                delta == 0,
+            ));
+            assert_terminal_cancellation(&expected, |meter| {
+                metered_nth_root_floor(&value, 3, meter)
+            });
+        }
     }
 
     #[test]

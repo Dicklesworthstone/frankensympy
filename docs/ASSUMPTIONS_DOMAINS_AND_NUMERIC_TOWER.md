@@ -210,6 +210,17 @@ The project needs a pure-Rust, memory-safe arbitrary-precision substrate with no
 - coefficient-height accounting;
 - portable deterministic serialization.
 
+`metered_nth_root_floor` uses an exclusive bit-length upper bound and capped
+integer powers. Roots with at least 64 candidate bits and at least four times
+as many candidate bits as their degree use decreasing integer Newton
+iteration; shorter or higher-degree roots retain binary search. The integer
+Newton map never falls below the mathematical floor, and its final quotient
+and remainder establish whether the root is exact. Both strategies preserve
+negative odd-root floor semantics and use the same cumulative caller meter,
+including final cancellation before publication. This enables large
+low-degree roots within finite work envelopes; it is not a benchmark or
+compatibility-profile certification.
+
 ### 9.2 Rational requirements
 
 - canonical denominator positivity;
