@@ -1,4 +1,4 @@
-//! Bounded exact polynomial linear systems, inverses and integer powers.
+//! Bounded exact polynomial linear systems, inverses, powers and determinants.
 //!
 //! The constant-coefficient lane checks L A = I, X = L B and A X = B. Separate
 //! child modules handle triangular systems, constant-determinant inverses and
@@ -6,12 +6,15 @@
 //! powers require an independent coefficient-dot replay. All acceptance uses
 //! original sources and exact coefficient identities. No numerical sampling,
 //! symbolic simplifier, or generator rank flag grants acceptance.
+//! Characteristic polynomials and determinants use independent Berkowitz
+//! reference checking of Faddeev--LeVerrier proposals.
 //!
 //! This is a bounded in-process reference check over Q(i)[x_1, ..., x_k],
 //! not a portable proof-kernel certificate. Symbols are formal commuting
 //! coordinates, keyed by their complete typed identity.
 
 mod affine;
+mod charpoly;
 mod power;
 mod triangular;
 mod unit_pivot;

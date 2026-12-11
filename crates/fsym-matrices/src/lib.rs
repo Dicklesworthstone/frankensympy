@@ -937,7 +937,9 @@ impl Matrix {
     /// by fraction-free Bareiss elimination. Closed Gaussian-rational sources
     /// use independently checked LU through dimension32 with cumulative work
     /// limits. Larger matrices over Q[x] use checked determinant specializations
-    /// with band recurrences or exact polynomial interpolation.
+    /// with band recurrences or exact polynomial interpolation. Bounded
+    /// multivariate Q(i) polynomial matrices use characteristic coefficients
+    /// checked independently by division-free Berkowitz recursion.
     /// Other symbolic matrices retain bounded Laplace expansion, which makes
     /// no unproved symbolic pivot decision.
     pub fn det(&self) -> Result<Expr, MatrixError> {
@@ -958,10 +960,17 @@ impl Matrix {
         if self.has_gaussian_rational_syntax_with_meter(&mut fsym_budget::Unbounded)? {
             return self.metered_gaussian_det(&mut fsym_budget::Unbounded);
         }
+        if self.rows > MAX_DETERMINANT_DIMENSION
+            && let Some(det) = self.univariate_polynomial_det()?
+        {
+            return Ok(det);
+        }
+        if self.rows <= MAX_CHARACTERISTIC_POLYNOMIAL_DIMENSION
+            && self.has_polynomial_rhs_syntax_with_meter(&mut fsym_budget::Unbounded)?
+        {
+            return self.metered_polynomial_det(&mut fsym_budget::Unbounded);
+        }
         if self.rows > MAX_DETERMINANT_DIMENSION {
-            if let Some(det) = self.univariate_polynomial_det()? {
-                return Ok(det);
-            }
             return Err(MatrixError::ResourceLimit(format!(
                 "Laplace determinant expansion supports dimensions up to {MAX_DETERMINANT_DIMENSION}"
             )));
@@ -1489,9 +1498,9 @@ impl Matrix {
 
     /// Coefficients of `det(λI − A)` in descending powers of `λ`.
     ///
-    /// Uses Faddeev–LeVerrier: exact for numeric entries and valid as
-    /// symbolic expressions otherwise; division by the loop index stays
-    /// inside exact rationals.
+    /// Symbolic polynomial and Gaussian sources use independently checked,
+    /// bounded exact coefficients over Q(i). Other sources retain
+    /// Faddeev–LeVerrier: division by the loop index stays inside exact rationals.
     pub fn char_poly(&self) -> Result<Vec<Expr>, MatrixError> {
         self.validate_shape()?;
         if self.rows != self.cols {
@@ -1502,6 +1511,14 @@ impl Matrix {
             return Err(MatrixError::ResourceLimit(format!(
                 "characteristic polynomial supports dimensions up to {MAX_CHARACTERISTIC_POLYNOMIAL_DIMENSION}"
             )));
+        }
+        if !self
+            .data
+            .iter()
+            .all(|entry| matches!(entry, Expr::Integer(_) | Expr::Rational(_)))
+            && self.has_polynomial_rhs_syntax_with_meter(&mut fsym_budget::Unbounded)?
+        {
+            return self.metered_polynomial_charpoly(&mut fsym_budget::Unbounded);
         }
         // M starts as the identity; coefficients collected descending
         // (c_n first), reversed by callers that need ascending order.
@@ -3179,7 +3196,7 @@ mod tests {
         let m = Matrix::new(2, 2, vec![a.clone(), b.clone(), c.clone(), d.clone()]).unwrap();
         let det = m.det().unwrap();
         assert_eq!(
-            det,
+            simplify(&det),
             Expr::Add(vec![
                 Expr::Mul(vec![a, d]),
                 Expr::Mul(vec![Expr::from_i64(-1), b, c]),
@@ -3854,10 +3871,12 @@ mod tests {
             )
         );
         symbolic_large.data[72] = Expr::symbol("y");
-        assert!(matches!(
-            symbolic_large.det(),
-            Err(MatrixError::ResourceLimit(_))
-        ));
+        // The multivariate polynomial lane now admits [[x,x],[y,1]] too.
+        let expected = Expr::symbol("x") - Expr::symbol("x") * Expr::symbol("y");
+        assert_eq!(
+            simplify(&symbolic_large.det().unwrap()),
+            simplify(&expected)
+        );
     }
 
     #[test]
