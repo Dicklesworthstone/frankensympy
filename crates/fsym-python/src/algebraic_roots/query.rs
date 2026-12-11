@@ -169,7 +169,7 @@ pub fn complex_roots_decimal_native(
         )
         .map_err(|error| match error {
             ComplexRootError::UnsupportedDistinctDegree => PyNotImplementedError::new_err(
-                "high-precision mixed or nonreal nroots supports square-free degree at most four",
+                "high-precision mixed or nonreal nroots requires rational factors of degree at most four",
             ),
             other => crate::to_value_error(other),
         })?;

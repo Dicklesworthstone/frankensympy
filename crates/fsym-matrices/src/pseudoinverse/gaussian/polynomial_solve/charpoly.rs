@@ -330,9 +330,12 @@ impl Matrix {
         let mut work = Work::new(meter);
         let candidate = generate(self, &mut work)?;
         let mut checked = verify(self, &candidate, &mut work)?;
-        let last = checked.entries.pop().ok_or_else(|| {
-            MatrixError::ArithmeticInvariantViolation("empty characteristic coefficient vector")
-        })?;
+        let last = checked
+            .entries
+            .pop()
+            .ok_or(MatrixError::ArithmeticInvariantViolation(
+                "empty characteristic coefficient vector",
+            ))?;
         let determinant = if self.rows.is_multiple_of(2) {
             last
         } else {
@@ -341,9 +344,11 @@ impl Matrix {
         let mut entries = work.vector(1)?;
         entries.push(determinant);
         let mut values = publish(entries, checked.generators, &mut work)?;
-        let value = values.pop().ok_or_else(|| {
-            MatrixError::ArithmeticInvariantViolation("empty polynomial determinant publication")
-        })?;
+        let value = values
+            .pop()
+            .ok_or(MatrixError::ArithmeticInvariantViolation(
+                "empty polynomial determinant publication",
+            ))?;
         work.tick(1)?;
         Ok(value)
     }

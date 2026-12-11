@@ -276,8 +276,9 @@ def test_native_complex_input_bounds_refuse_incomplete_or_unbounded_requests(coe
 
 
 def test_native_complex_distinct_degree_refusal_keeps_its_own_error_type():
-    source = [_native_expr(s.Integer(value)) for value in (1, 0, 0, 0, 0, 1)]
-    with pytest.raises(NotImplementedError, match="square-free degree at most four"):
+    # x**5-2 is irreducible by Eisenstein, so no admitted low-degree factors exist.
+    source = [_native_expr(s.Integer(value)) for value in (-2, 0, 0, 0, 0, 1)]
+    with pytest.raises(NotImplementedError, match="rational factors of degree at most four"):
         _native.complex_roots_decimal_native(source, 30)
 
 

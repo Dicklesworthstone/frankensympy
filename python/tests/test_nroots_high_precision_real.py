@@ -91,7 +91,7 @@ def test_linear_rational_half_even_ties_remain_exact(offset, rounded_offset):
     assert values(result) == [expected]
 
 
-@pytest.mark.parametrize("polynomial", [lambda x: x**5+1, lambda x: (x-2)*(x**4+1), lambda x: x**6-2])
+@pytest.mark.parametrize("polynomial", [lambda x: x**5-2, lambda x: x**6-2])
 def test_unsupported_nonreal_degree_refuses_before_any_decimal_publication(monkeypatch, polynomial):
     import sympy.core as core
     x = s.Symbol("incomplete_real_subset")

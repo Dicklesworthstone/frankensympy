@@ -314,7 +314,7 @@ fn constants_original_trailing_zeros_and_invalid_universes_are_explicit() {
     ));
     for values in [
         vec![],
-        coefficients(&[1, 0, 0, 0, 0, 1]),
+        coefficients(&[-2, 0, 0, 0, 0, 1]),
         vec![BigRational::from_integer(BigInt::from(1) << 4096u32), q(1)],
     ] {
         assert!(
@@ -603,8 +603,7 @@ fn high_degree_support_rebinding_cannot_hide_an_omitted_root() {
 #[test]
 fn distinct_degree_and_original_input_bounds_remain_typed_refusals() {
     for original in [
-        coefficients(&[1, 0, 0, 0, 0, 1]),
-        fixture_product(&coefficients(&[-2, 1]), &coefficients(&[1, 0, 0, 0, 1])),
+        coefficients(&[-2, 0, 0, 0, 0, 1]),
         coefficients(&[-2, 0, 0, 0, 0, 0, 1]),
     ] {
         assert!(matches!(

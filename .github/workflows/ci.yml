@@ -151,6 +151,10 @@ jobs:
         run: cargo test --locked -p fsym-calculus --test lambert_series -j1
       - name: Exact Pell fundamental units and independent period checks
         run: cargo test --locked -p fsym-solvers --test pell -j1
+      - name: Complete complex roots from checked rational factors
+        run: |
+          cargo test --locked -p fsym-solvers --test complex_roots --test complex_roots_factorwise -j1
+          cargo test --locked -p fsym-solvers --lib factor_ownership_tests -j1
       - name: Build the full extension for public algebra and calculus regressions
         id: public_extension
         run: cargo build --locked -p fsym-python --features extension-module -j1
@@ -234,6 +238,7 @@ jobs:
               "python/tests/test_matrix_polynomial_coefficients.py",
               "python/tests/test_nroots_high_precision_real.py",
               "python/tests/test_nroots_high_precision_complex.py",
+              "python/tests/test_nroots_factorwise_complex.py",
           ]))
           PY
       - name: Public exact algebra, calculus and numerical solver regressions

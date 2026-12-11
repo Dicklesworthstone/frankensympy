@@ -2132,11 +2132,15 @@ def nroots(f: Any, n: int = 15, maxsteps: int = 50, cleanup: bool = True) -> lis
     Mixed or nonreal polynomials of original degree at most 64 and square-free
     degree at most four use complete exact real/imaginary polynomial-system
     verification and independently checked algebraic component rounding.
-    Original multiplicities and exact zero
-    components are preserved. These results are displayed with real roots
+    Larger square-free sources can compose rational factors of degree at most
+    four within the native factorization bounds and a 2048-bit coefficient
+    envelope. Exact original products, factor coprimality, multiplicities and
+    coordinate ownership are independently checked before returning any roots.
+    The unsplit path retains its 4096-bit coefficient bound. Original
+    multiplicities and exact zero components are preserved. Results have real roots
     first, then by their rounded real and imaginary components; this is not
-    an exact ordering contract for nonreal algebraic roots. Higher square-free
-    degrees and exhausted exact-algebra envelopes refuse explicitly.
+    an exact ordering contract for nonreal algebraic roots. Unsupported larger
+    factors and exhausted exact-algebra envelopes refuse explicitly.
 
     Requests up to 15 digits retain the binary64 lane. It honors the
     iteration limit and raises the local ArithmeticError subclass

@@ -12,10 +12,14 @@
 //! checked algebraic enclosure and decimal-rounding boundary.
 //!
 //! This is an in-process composition of existing receipts, not a portable new
-//! proof-kernel certificate. Original degree is at most sixty-four, while the
-//! reduced root source remains degree at most four and the quotient degree at
-//! most sixteen. Modular composition keeps original derivatives bounded; a
-//! separate reference Taylor jet checks their exact vanishing orders.
+//! proof-kernel certificate. Original degree is at most sixty-four, while
+//! each reduced root source remains degree at most four and the quotient degree
+//! at most sixteen. A larger source may compose rational factors inside the
+//! explicit factorization envelope. An independent metered product, square-free
+//! and coprimality check binds their exponents to the original polynomial;
+//! every root retains its own factor's RUR. Modular composition keeps original
+//! derivatives bounded; a separate reference Taylor jet checks their exact
+//! vanishing orders in the unsplit path.
 //! Shape recognition and all existing work/growth limits remain explicit errors.
 
 #![forbid(unsafe_code)]
@@ -29,8 +33,11 @@ use fsym_core::real_roots::{
     MAX_REAL_ROOT_DEGREE, MAX_REAL_ROOT_DIGITS, RealRootError, real_root_polynomial_zero,
 };
 use fsym_core::{BigInt, BigRational, Expr, Symbol};
-use fsym_polys::{MultivariatePoly, PolyError, UnivariatePoly, metered_square_free_decomposition};
-use num_traits::Zero;
+use fsym_polys::{
+    CompleteFactorization, MAX_FACTOR_COEFF_BITS, MultivariatePoly, PolyError, UnivariatePoly,
+    metered_propose_complete_factorization, metered_square_free_decomposition,
+};
+use num_traits::{One, Zero};
 use thiserror::Error;
 
 use crate::SolverError;
@@ -44,11 +51,15 @@ pub const MAX_COMPLEX_ROOT_DEGREE: usize = 4;
 /// Maximum original degree; repeated factors do not enlarge the RUR envelope.
 pub const MAX_COMPLEX_ROOT_INPUT_DEGREE: usize = MAX_REAL_ROOT_DEGREE;
 pub const MAX_COMPLEX_ROOT_INPUT_BITS: u64 = 4096;
+/// Additional coefficient bound for the rational factor-composition lane.
+/// The existing unsplit lane retains its 4096-bit admission.
+pub const MAX_COMPLEX_ROOT_FACTOR_BITS: u64 = MAX_FACTOR_COEFF_BITS as u64;
 pub const MAX_COMPLEX_ROOT_DIGITS: u32 = MAX_REAL_ROOT_DIGITS;
 const MAX_QUOTIENT_DEGREE: usize = MAX_COMPLEX_ROOT_DEGREE * MAX_COMPLEX_ROOT_DEGREE;
 const MAX_WORK_BITS: u64 = 32_768;
 const MAX_COMPUTE: u64 = 200_000_000;
 const MAX_MEMORY: u64 = 512 * 1024 * 1024;
+const MAX_FACTOR_SYMBOL_BYTES: usize = 1024;
 
 type Poly = Vec<BigRational>;
 type Terms = BTreeMap<Vec<u32>, BigRational>;
@@ -62,7 +73,7 @@ pub enum ComplexRootError {
     InvalidPrecision,
     #[error("complex-root resource limit exceeded: {0}")]
     ResourceLimit(&'static str),
-    #[error("nonreal polynomial roots require a reduced root source of degree at most four")]
+    #[error("nonreal polynomial roots require rational factors of degree at most four")]
     UnsupportedDistinctDegree,
     #[error("complex-root representation could not be established within its bounded search")]
     UnsupportedRepresentation,
@@ -85,6 +96,7 @@ pub enum ComplexRootError {
 /// receipts also expose exact rational enclosing intervals.
 #[derive(Debug, Clone)]
 pub struct VerifiedComplexRoot {
+    representation_index: usize,
     parameter_index: usize,
     multiplicity: usize,
     real: VerifiedAlgebraicValue,
@@ -92,6 +104,12 @@ pub struct VerifiedComplexRoot {
 }
 
 impl VerifiedComplexRoot {
+    /// Index into [`VerifiedComplexRoots::representations`]. A parameter index
+    /// is meaningful only inside this particular representation.
+    pub fn representation_index(&self) -> usize {
+        self.representation_index
+    }
+
     pub fn parameter_index(&self) -> usize {
         self.parameter_index
     }
@@ -114,16 +132,43 @@ impl VerifiedComplexRoot {
     }
 }
 
+/// One exact source segment and its accepted real-system representation.
+/// In the unsplit path the source is the original polynomial and the outer
+/// multiplicity is one. In the factorwise path the source is a square-free
+/// rational factor and the multiplicity is its independently checked exponent
+/// in the original polynomial.
+#[derive(Debug, Clone)]
+pub struct VerifiedComplexRootFactor {
+    coefficients: Poly,
+    multiplicity: usize,
+    representation: VerifiedRealRurSystem,
+}
+
+impl VerifiedComplexRootFactor {
+    pub fn coefficients(&self) -> &[BigRational] {
+        &self.coefficients
+    }
+
+    pub fn multiplicity(&self) -> usize {
+        self.multiplicity
+    }
+
+    pub fn representation(&self) -> &VerifiedRealRurSystem {
+        &self.representation
+    }
+}
+
 /// A complete complex root set bound to every original input coefficient.
 ///
 /// Roots are real first, then sorted by the exact rational values of the
-/// returned rounded real/imaginary decimals. Ties retain RUR parameter order.
+/// returned rounded real/imaginary decimals. Ties retain source-segment order,
+/// then RUR parameter order within each segment.
 /// This is display ordering, not a claim of exact complex-algebraic root order.
 #[derive(Debug, Clone)]
 pub struct VerifiedComplexRoots {
     coefficients: Poly,
     precision: u32,
-    representation: Option<VerifiedRealRurSystem>,
+    representations: Vec<VerifiedComplexRootFactor>,
     roots: Vec<VerifiedComplexRoot>,
 }
 
@@ -136,9 +181,16 @@ impl VerifiedComplexRoots {
         self.precision
     }
 
-    /// A nonzero constant has an empty root set and needs no real RUR.
+    /// The sole real RUR when there is exactly one source segment. Constants
+    /// and factorwise results with multiple RURs return `None`; callers that
+    /// support composition must use `representations()` and each root's
+    /// `representation_index()` instead.
     pub fn representation(&self) -> Option<&VerifiedRealRurSystem> {
-        self.representation.as_ref()
+        (self.representations.len() == 1).then(|| &self.representations[0].representation)
+    }
+
+    pub fn representations(&self) -> &[VerifiedComplexRootFactor] {
+        &self.representations
     }
 
     pub fn roots(&self) -> &[VerifiedComplexRoot] {
@@ -352,6 +404,221 @@ impl<M: BudgetMeter> Work<'_, M> {
         trim(&mut result);
         Ok(result)
     }
+}
+
+fn admit_factor_symbol(variable: &Symbol, work: &mut Work<'_, impl BudgetMeter>) -> Result<()> {
+    if variable.name.len() > MAX_FACTOR_SYMBOL_BYTES {
+        return Err(ComplexRootError::ResourceLimit(
+            "factor generator name exceeds 1024 bytes",
+        ));
+    }
+    // The optional typed identity has fixed size; only the printed name has
+    // variable-sized comparison/copy work. Admit it before either operation.
+    work.charge(
+        variable.name.len() as u64 + 1,
+        variable.name.len() as u64 + 64,
+    )
+}
+
+fn factor_shape(
+    factor: &UnivariatePoly,
+    variable: &Symbol,
+    work: &mut Work<'_, impl BudgetMeter>,
+) -> Result<()> {
+    admit_factor_symbol(variable, work)?;
+    admit_factor_symbol(&factor.gen_sym, work)?;
+    if factor.gen_sym != *variable || factor.coeffs.len() < 2 {
+        return Err(ComplexRootError::InvalidCertificate(
+            "factor generator or degree",
+        ));
+    }
+    if factor.coeffs.len() > MAX_COMPLEX_ROOT_DEGREE + 1 {
+        return Err(ComplexRootError::UnsupportedDistinctDegree);
+    }
+    for value in &factor.coeffs {
+        if bits(value) > MAX_COMPLEX_ROOT_FACTOR_BITS {
+            return Err(ComplexRootError::ResourceLimit(
+                "factor coefficient exceeds 2048 bits",
+            ));
+        }
+        work.scalar(value)?;
+    }
+    if !factor.coeffs.last().is_some_and(One::is_one) {
+        return Err(ComplexRootError::InvalidCertificate("factor is not monic"));
+    }
+    Ok(())
+}
+
+/// Reference Euclidean test, independent of modular factor generation. Small
+/// monic factor degrees bound every polynomial division in this verifier.
+fn verify_coprime(
+    left: &[BigRational],
+    right: &[BigRational],
+    work: &mut Work<'_, impl BudgetMeter>,
+) -> Result<()> {
+    let mut left = work.copy(left)?;
+    let mut right = work.copy(right)?;
+    while !right.iter().all(Zero::is_zero) {
+        let (_, remainder) = work.division(&left, &right)?;
+        left = right;
+        right = remainder;
+    }
+    if left.len() != 1 || left[0].is_zero() {
+        return Err(ComplexRootError::InvalidCertificate(
+            "factors are not square-free and pairwise coprime",
+        ));
+    }
+    Ok(())
+}
+
+/// Independently accept the exact factor product used by complex-root
+/// composition. No irreducibility claim is needed or accepted: monic,
+/// square-free, pairwise coprime factors of degree <=4 and their positive
+/// exponents must reconstruct every original coefficient. These conditions
+/// make the union of the complete factor root sets complete for the original
+/// polynomial, with precisely the claimed multiplicities.
+pub fn verify_complex_root_factorization(
+    values: &[BigRational],
+    variable: &Symbol,
+    proposal: &CompleteFactorization,
+    meter: &mut impl BudgetMeter,
+) -> Result<()> {
+    let mut capped = Capped {
+        inner: meter,
+        used: [0; 3],
+    };
+    let mut work = Work { meter: &mut capped };
+    admit_factor_symbol(variable, &mut work)?;
+    let original = input(values, &mut work)?;
+    let degree = original.len() - 1;
+    if degree == 0 || proposal.factors.is_empty() || proposal.factors.len() > degree {
+        return Err(ComplexRootError::InvalidCertificate("factor count"));
+    }
+    for value in &original {
+        if bits(value) > MAX_COMPLEX_ROOT_FACTOR_BITS {
+            return Err(ComplexRootError::ResourceLimit(
+                "factorwise input coefficient exceeds 2048 bits",
+            ));
+        }
+    }
+    work.scalar(&proposal.scale)?;
+    if proposal.scale != *original.last().unwrap() {
+        return Err(ComplexRootError::InvalidCertificate("factor leading scale"));
+    }
+    // Admit every shape and weighted degree before exponentiation or product
+    // storage, including malformed candidates supplied directly to this API.
+    let mut weighted_degree = 0usize;
+    for factor in &proposal.factors {
+        factor_shape(&factor.poly, variable, &mut work)?;
+        if factor.multiplicity == 0 || factor.multiplicity > degree {
+            return Err(ComplexRootError::InvalidCertificate("factor multiplicity"));
+        }
+        weighted_degree += (factor.poly.coeffs.len() - 1) * factor.multiplicity;
+        if weighted_degree > degree {
+            return Err(ComplexRootError::InvalidCertificate(
+                "factor weighted degree",
+            ));
+        }
+    }
+    if weighted_degree != degree {
+        return Err(ComplexRootError::InvalidCertificate(
+            "incomplete factor degree",
+        ));
+    }
+    for (index, factor) in proposal.factors.iter().enumerate() {
+        let coefficients = &factor.poly.coeffs;
+        let mut derivative = work.zeros(coefficients.len() - 1)?;
+        for power in 1..coefficients.len() {
+            derivative[power - 1] =
+                work.multiply(&coefficients[power], &BigRational::from(power as i64))?;
+        }
+        verify_coprime(coefficients, &derivative, &mut work)?;
+        for previous in &proposal.factors[..index] {
+            verify_coprime(coefficients, &previous.poly.coeffs, &mut work)?;
+        }
+    }
+    let mut product = work.copy(std::slice::from_ref(&proposal.scale))?;
+    for factor in &proposal.factors {
+        for _ in 0..factor.multiplicity {
+            product = work.product(&product, &factor.poly.coeffs)?;
+        }
+    }
+    work.charge(product.len() as u64, 64)?;
+    if product != original {
+        return Err(ComplexRootError::InvalidCertificate(
+            "factor product differs from original",
+        ));
+    }
+    work.meter.checkpoint()?;
+    Ok(())
+}
+
+fn propose_factorization(
+    original: &[BigRational],
+    root_source: &[BigRational],
+    variable: &Symbol,
+    work: &mut Work<'_, impl BudgetMeter>,
+) -> Result<CompleteFactorization> {
+    for value in original.iter().chain(root_source) {
+        if bits(value) > MAX_COMPLEX_ROOT_FACTOR_BITS {
+            return Err(ComplexRootError::ResourceLimit(
+                "factorwise input coefficient exceeds 2048 bits",
+            ));
+        }
+    }
+    // Factor only the reduced source. Applying Yun to a degree-64 repeated
+    // polynomial would spend its conservative growth envelope unnecessarily.
+    // Exact reconstruction of original, not this proposal, grants acceptance.
+    let mut reduced = work.zeros(root_source.len())?;
+    for (target, value) in reduced.iter_mut().zip(root_source) {
+        *target = work.divide(value, root_source.last().unwrap())?;
+        if bits(target) > MAX_COMPLEX_ROOT_FACTOR_BITS {
+            return Err(ComplexRootError::ResourceLimit(
+                "factorwise normalized coefficient exceeds 2048 bits",
+            ));
+        }
+    }
+    admit_factor_symbol(variable, work)?;
+    work.charge(
+        variable.name.len() as u64 + 1,
+        variable.name.len() as u64 + 256,
+    )?;
+    let polynomial = UnivariatePoly::new(variable.clone(), reduced);
+    let mut proposal = metered_propose_complete_factorization(&polynomial, work.meter)?;
+    if proposal.factors.is_empty() || proposal.factors.len() >= original.len() {
+        return Err(ComplexRootError::InvalidCertificate(
+            "proposed factor count",
+        ));
+    }
+    for factor in &proposal.factors {
+        factor_shape(&factor.poly, variable, work)?;
+    }
+    let mut remainder = work.copy(original)?;
+    for factor in &mut proposal.factors {
+        let mut multiplicity = 0;
+        while remainder.len() >= factor.poly.coeffs.len() {
+            let (quotient, residual) = work.division(&remainder, &factor.poly.coeffs)?;
+            if !residual.iter().all(Zero::is_zero) {
+                break;
+            }
+            multiplicity += 1;
+            remainder = quotient;
+        }
+        if multiplicity == 0 {
+            return Err(ComplexRootError::InvalidCertificate(
+                "proposed factor does not divide original",
+            ));
+        }
+        factor.multiplicity = multiplicity;
+    }
+    work.scalar(original.last().unwrap())?;
+    proposal.scale = original.last().unwrap().clone();
+    if remainder.len() != 1 || remainder[0] != proposal.scale {
+        return Err(ComplexRootError::InvalidCertificate(
+            "proposed factors omit original roots",
+        ));
+    }
+    Ok(proposal)
 }
 
 /// Independent reference reduction uses one coefficient shift at a time,
@@ -967,9 +1234,11 @@ fn decimal_value(text: &str, work: &mut Work<'_, impl BudgetMeter>) -> Result<Bi
 /// Produce the complete root set of a nonzero rational polynomial, with
 /// original multiplicities and correctly rounded component decimals.
 ///
-/// Coefficients are ascending. Original degree <=64 and reduced root-source
-/// degree <=4, coefficient height <=4096 bits, precision 1..=512, and all
-/// preexisting RUR/algebraic limits apply. Every
+/// Coefficients are ascending. Original degree <=64, reduced source degree
+/// <=4, coefficient height <=4096 bits and precision 1..=512 are admitted by
+/// the unsplit path. Larger reduced sources require a bounded rational
+/// decomposition into factors of degree <=4 and coefficients <=2048 bits.
+/// All preexisting factorization/RUR/algebraic limits apply. Every
 /// phase uses cumulative separate caller meters. Failure returns no partial
 /// list, and no binary64 approximation or numerical cleanup is used.
 pub fn metered_complex_root_decimals(
@@ -1007,18 +1276,10 @@ pub fn metered_complex_root_decimals(
         return Ok(VerifiedComplexRoots {
             coefficients: original,
             precision: digits,
-            representation: None,
+            representations: Vec::new(),
             roots: Vec::new(),
         });
     }
-    Work {
-        meter: &mut generator,
-    }
-    .charge(2, 512)?;
-    let variables = [
-        Symbol::new("_fsym_complex_real"),
-        Symbol::new("_fsym_complex_imaginary"),
-    ];
     let root_source = propose_root_source(
         &polynomial,
         &mut Work {
@@ -1031,21 +1292,60 @@ pub fn metered_complex_root_decimals(
         ));
     }
     if root_source.len() > MAX_COMPLEX_ROOT_DEGREE + 1 {
-        return Err(ComplexRootError::UnsupportedDistinctDegree);
+        return compose_factor_roots(
+            original,
+            &polynomial,
+            &root_source,
+            digits,
+            &mut generator,
+            &mut verifier,
+        );
     }
-    let sources = split_binomial(
+    let (component, roots) = solve_component(
+        &polynomial,
         &root_source,
-        &variables,
-        &mut Work {
-            meter: &mut generator,
-        },
+        digits,
+        0,
+        1,
+        &mut generator,
+        &mut verifier,
     )?;
+    Work {
+        meter: &mut generator,
+    }
+    .charge(1, 512)?;
+    finish_result(
+        original,
+        digits,
+        vec![component],
+        roots,
+        &mut generator,
+        &mut verifier,
+    )
+}
+
+type RootWithKeys = (VerifiedComplexRoot, BigRational, BigRational);
+
+#[allow(clippy::too_many_arguments)]
+fn solve_component(
+    polynomial: &[BigRational],
+    root_source: &[BigRational],
+    digits: u32,
+    representation_index: usize,
+    factor_multiplicity: usize,
+    generator: &mut impl BudgetMeter,
+    verifier: &mut impl BudgetMeter,
+) -> Result<(VerifiedComplexRootFactor, Vec<RootWithKeys>)> {
+    Work { meter: generator }.charge(2, 512)?;
+    let variables = [
+        Symbol::new("_fsym_complex_real"),
+        Symbol::new("_fsym_complex_imaginary"),
+    ];
+    let sources = split_binomial(root_source, &variables, &mut Work { meter: generator })?;
     // Account for coefficient storage and expression nodes before converting
     // either source; fixed-size estimates alone miss large rational inputs.
     for source in &sources {
-        let mut work = Work {
-            meter: &mut generator,
-        };
+        let mut work = Work { meter: generator };
         work.charge(2, 512)?;
         for coefficient in source.terms().values() {
             work.charge(64, 2048)?;
@@ -1054,41 +1354,23 @@ pub fn metered_complex_root_decimals(
     }
     let equations = [sources[0].to_expr()?, sources[1].to_expr()?];
     let representation =
-        metered_solve_real_rur_system(&equations, &variables, &mut generator, &mut verifier)?
+        metered_solve_real_rur_system(&equations, &variables, generator, verifier)?
             .ok_or(ComplexRootError::UnsupportedRepresentation)?;
-    verify_source(
-        &polynomial,
-        &representation,
-        &mut Work {
-            meter: &mut verifier,
-        },
-    )?;
-    let multiplicities = propose_multiplicities(
-        &polynomial,
-        &representation,
-        &mut Work {
-            meter: &mut generator,
-        },
-    )?;
-    verify_complex_root_multiplicities(values, &representation, &multiplicities, &mut verifier)?;
+    verify_source(polynomial, &representation, &mut Work { meter: verifier })?;
+    let multiplicities =
+        propose_multiplicities(polynomial, &representation, &mut Work { meter: generator })?;
+    verify_complex_root_multiplicities(polynomial, &representation, &multiplicities, verifier)?;
     let real_expression = coordinate_expression(
         &representation.coordinates()[0],
         representation.parameter(),
-        &mut Work {
-            meter: &mut generator,
-        },
+        &mut Work { meter: generator },
     )?;
     let imaginary_expression = coordinate_expression(
         &representation.coordinates()[1],
         representation.parameter(),
-        &mut Work {
-            meter: &mut generator,
-        },
+        &mut Work { meter: generator },
     )?;
-    Work {
-        meter: &mut generator,
-    }
-    .charge(
+    Work { meter: generator }.charge(
         multiplicities.len() as u64,
         multiplicities.len() as u64 * 512,
     )?;
@@ -1100,8 +1382,8 @@ pub fn metered_complex_root_decimals(
             representation.eliminant(),
             index,
             digits,
-            &mut generator,
-            &mut verifier,
+            generator,
+            verifier,
         )?
         .ok_or(ComplexRootError::InvalidCertificate(
             "real coordinate grammar",
@@ -1112,28 +1394,19 @@ pub fn metered_complex_root_decimals(
             representation.eliminant(),
             index,
             digits,
-            &mut generator,
-            &mut verifier,
+            generator,
+            verifier,
         )?
         .ok_or(ComplexRootError::InvalidCertificate(
             "imaginary coordinate grammar",
         ))?;
-        let real_key = decimal_value(
-            real.decimal(),
-            &mut Work {
-                meter: &mut generator,
-            },
-        )?;
-        let imaginary_key = decimal_value(
-            imaginary.decimal(),
-            &mut Work {
-                meter: &mut generator,
-            },
-        )?;
+        let real_key = decimal_value(real.decimal(), &mut Work { meter: generator })?;
+        let imaginary_key = decimal_value(imaginary.decimal(), &mut Work { meter: generator })?;
         roots.push((
             VerifiedComplexRoot {
+                representation_index,
                 parameter_index: index,
-                multiplicity,
+                multiplicity: multiplicity * factor_multiplicity,
                 real,
                 imaginary,
             },
@@ -1141,6 +1414,196 @@ pub fn metered_complex_root_decimals(
             imaginary_key,
         ));
     }
+    let coefficients = Work { meter: generator }.copy(polynomial)?;
+    Work { meter: generator }.charge(1, 512)?;
+    Ok((
+        VerifiedComplexRootFactor {
+            coefficients,
+            multiplicity: factor_multiplicity,
+            representation,
+        },
+        roots,
+    ))
+}
+
+/// Verify ownership after composing accepted factor receipts. A parameter
+/// index without its factor index would alias unrelated RURs; checking both
+/// receipt sources and exact coordinate expressions prevents that rebinding.
+fn verify_factor_owners(
+    representations: &[VerifiedComplexRootFactor],
+    roots: &[RootWithKeys],
+    digits: u32,
+    degree: usize,
+    work: &mut Work<'_, impl BudgetMeter>,
+) -> Result<()> {
+    if representations.is_empty()
+        || representations.len() > degree
+        || roots.is_empty()
+        || roots.len() > degree
+        || degree > MAX_COMPLEX_ROOT_INPUT_DEGREE
+    {
+        return Err(ComplexRootError::InvalidCertificate(
+            "factor root collection shape",
+        ));
+    }
+    let mut weighted_degree = 0;
+    for (component_index, component) in representations.iter().enumerate() {
+        let representation = &component.representation;
+        if component.coefficients.len() < 2
+            || component.coefficients.len() > MAX_COMPLEX_ROOT_DEGREE + 1
+            || component.multiplicity == 0
+            || component.multiplicity > degree
+            || representation.roots().intervals().len() != component.coefficients.len() - 1
+        {
+            return Err(ComplexRootError::InvalidCertificate(
+                "factor root completeness",
+            ));
+        }
+        weighted_degree += (component.coefficients.len() - 1) * component.multiplicity;
+        if weighted_degree > degree {
+            return Err(ComplexRootError::InvalidCertificate(
+                "factor root multiplicities",
+            ));
+        }
+        verify_source(&component.coefficients, representation, work)?;
+        let expressions = [
+            coordinate_expression(
+                &representation.coordinates()[0],
+                representation.parameter(),
+                work,
+            )?,
+            coordinate_expression(
+                &representation.coordinates()[1],
+                representation.parameter(),
+                work,
+            )?,
+        ];
+        let mut count = 0;
+        for (position, (root, _, _)) in roots.iter().enumerate() {
+            work.charge(1, 64)?;
+            if root.representation_index != component_index {
+                continue;
+            }
+            count += 1;
+            if root.parameter_index >= representation.roots().intervals().len()
+                || root.multiplicity != component.multiplicity
+            {
+                return Err(ComplexRootError::InvalidCertificate(
+                    "factor root index or multiplicity",
+                ));
+            }
+            for (previous, _, _) in &roots[..position] {
+                work.charge(1, 64)?;
+                if previous.representation_index == component_index
+                    && previous.parameter_index == root.parameter_index
+                {
+                    return Err(ComplexRootError::InvalidCertificate(
+                        "duplicate factor root",
+                    ));
+                }
+            }
+            for (value, expression) in [&root.real, &root.imaginary].into_iter().zip(&expressions) {
+                for coefficient in value.defining_polynomial() {
+                    work.scalar(coefficient)?;
+                }
+                if value.index() != root.parameter_index
+                    || value.variable() != representation.parameter()
+                    || value.defining_polynomial() != representation.eliminant()
+                    || value.expression() != expression
+                    || value.precision() != digits
+                {
+                    return Err(ComplexRootError::InvalidCertificate(
+                        "algebraic component has a different RUR owner",
+                    ));
+                }
+            }
+        }
+        if count != representation.roots().intervals().len() {
+            return Err(ComplexRootError::InvalidCertificate("missing factor roots"));
+        }
+    }
+    if weighted_degree != degree
+        || roots
+            .iter()
+            .any(|(root, _, _)| root.representation_index >= representations.len())
+    {
+        return Err(ComplexRootError::InvalidCertificate(
+            "incomplete factor root ownership",
+        ));
+    }
+    work.meter.checkpoint()?;
+    Ok(())
+}
+
+fn compose_factor_roots(
+    original: Poly,
+    polynomial: &[BigRational],
+    root_source: &[BigRational],
+    digits: u32,
+    generator: &mut impl BudgetMeter,
+    verifier: &mut impl BudgetMeter,
+) -> Result<VerifiedComplexRoots> {
+    Work { meter: generator }.charge(1, 256)?;
+    let variable = Symbol::new("_fsym_complex_source");
+    let proposal = propose_factorization(
+        polynomial,
+        root_source,
+        &variable,
+        &mut Work { meter: generator },
+    )?;
+    verify_complex_root_factorization(polynomial, &variable, &proposal, verifier)?;
+    let distinct_degree: usize = proposal
+        .factors
+        .iter()
+        .map(|factor| factor.poly.coeffs.len() - 1)
+        .sum();
+    Work { meter: generator }.charge(
+        (proposal.factors.len() + distinct_degree + 1) as u64,
+        (proposal.factors.len() + distinct_degree + 1) as u64 * 512,
+    )?;
+    let mut representations = Vec::with_capacity(proposal.factors.len());
+    let mut roots = Vec::with_capacity(distinct_degree);
+    // Both references are the same outer capped meters used for source
+    // reduction and factor generation. Neither intrinsic nor caller budgets
+    // restart for a later factor; any error aborts the entire composition.
+    for (index, factor) in proposal.factors.into_iter().enumerate() {
+        let (component, component_roots) = solve_component(
+            &factor.poly.coeffs,
+            &factor.poly.coeffs,
+            digits,
+            index,
+            factor.multiplicity,
+            generator,
+            verifier,
+        )?;
+        representations.push(component);
+        roots.extend(component_roots);
+    }
+    verify_factor_owners(
+        &representations,
+        &roots,
+        digits,
+        polynomial.len() - 1,
+        &mut Work { meter: verifier },
+    )?;
+    finish_result(
+        original,
+        digits,
+        representations,
+        roots,
+        generator,
+        verifier,
+    )
+}
+
+fn finish_result(
+    original: Poly,
+    digits: u32,
+    representations: Vec<VerifiedComplexRootFactor>,
+    mut roots: Vec<RootWithKeys>,
+    generator: &mut impl BudgetMeter,
+    verifier: &mut impl BudgetMeter,
+) -> Result<VerifiedComplexRoots> {
     // A fallible insertion sort keeps exact numeric comparisons metered.
     for position in 1..roots.len() {
         let mut index = position;
@@ -1149,17 +1612,11 @@ pub fn metered_complex_root_decimals(
             let right = &roots[index];
             let mut ordering = right.0.is_real().cmp(&left.0.is_real());
             if ordering == Ordering::Equal {
-                Work {
-                    meter: &mut generator,
-                }
-                .binary(&left.1, &right.1)?;
+                Work { meter: generator }.binary(&left.1, &right.1)?;
                 ordering = left.1.cmp(&right.1);
             }
             if ordering == Ordering::Equal {
-                Work {
-                    meter: &mut generator,
-                }
-                .binary(&left.2, &right.2)?;
+                Work { meter: generator }.binary(&left.2, &right.2)?;
                 ordering = left.2.cmp(&right.2);
             }
             if ordering != Ordering::Greater {
@@ -1169,17 +1626,95 @@ pub fn metered_complex_root_decimals(
             index -= 1;
         }
     }
-    Work {
-        meter: &mut generator,
-    }
-    .charge(roots.len() as u64 + 1, roots.len() as u64 * 256 + 128)?;
+    Work { meter: generator }.charge(roots.len() as u64 + 1, roots.len() as u64 * 256 + 128)?;
     let result = VerifiedComplexRoots {
         coefficients: original,
         precision: digits,
-        representation: Some(representation),
+        representations,
         roots: roots.into_iter().map(|(root, _, _)| root).collect(),
     };
     generator.checkpoint()?;
     verifier.checkpoint()?;
     Ok(result)
+}
+
+#[cfg(test)]
+mod factor_ownership_tests {
+    use super::*;
+    use fsym_budget::Unbounded;
+
+    fn reject(result: &VerifiedComplexRoots) {
+        let roots: Vec<_> = result
+            .roots
+            .iter()
+            .cloned()
+            .map(|root| (root, BigRational::zero(), BigRational::zero()))
+            .collect();
+        assert!(
+            verify_factor_owners(
+                &result.representations,
+                &roots,
+                result.precision,
+                6,
+                &mut Work {
+                    meter: &mut Unbounded
+                }
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn factorwise_reference_rejects_rebound_rur_owners_and_missing_roots() {
+        // (x^2+1)(x^2+2)(x^2+3), using literal independently expanded input.
+        let original: Vec<_> = [6, 0, 11, 0, 6, 0, 1]
+            .into_iter()
+            .map(BigRational::from)
+            .collect();
+        let accepted =
+            metered_complex_root_decimals(&original, 12, &mut Unbounded, &mut Unbounded).unwrap();
+        let first = 0;
+        let other = accepted
+            .roots
+            .iter()
+            .position(|root| {
+                root.representation_index != accepted.roots[first].representation_index
+            })
+            .unwrap();
+        let mut swapped_indices = accepted.clone();
+        let owner = swapped_indices.roots[first].representation_index;
+        swapped_indices.roots[first].representation_index =
+            swapped_indices.roots[other].representation_index;
+        swapped_indices.roots[other].representation_index = owner;
+        reject(&swapped_indices);
+
+        let mut foreign_coordinate = accepted.clone();
+        foreign_coordinate.roots[first].imaginary =
+            foreign_coordinate.roots[other].imaginary.clone();
+        reject(&foreign_coordinate);
+
+        let mut swapped_representations = accepted.clone();
+        let other_representation = swapped_representations.representations[1]
+            .representation
+            .clone();
+        swapped_representations.representations[1].representation = swapped_representations
+            .representations[0]
+            .representation
+            .clone();
+        swapped_representations.representations[0].representation = other_representation;
+        reject(&swapped_representations);
+
+        let mut duplicate = accepted.clone();
+        duplicate.roots[first] = duplicate.roots[other].clone();
+        reject(&duplicate);
+        let mut wrong_multiplicity = accepted.clone();
+        wrong_multiplicity.roots[first].multiplicity += 1;
+        reject(&wrong_multiplicity);
+        let mut wrong_index = accepted.clone();
+        wrong_index.roots[first].parameter_index = usize::MAX;
+        reject(&wrong_index);
+        let mut missing = accepted;
+        missing.roots.pop();
+        reject(&missing);
+    }
 }

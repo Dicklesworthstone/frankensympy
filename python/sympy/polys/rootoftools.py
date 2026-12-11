@@ -615,13 +615,16 @@ def _nroots_original_interfaces():
 def _high_precision_nroots(source, digits, maxsteps):
     """Complete numerical roots using existing exact native checks.
 
-    No factorization, binary64 candidate, proximity ordering or numerical
-    imaginary-part cleanup participates in this selected lane. All-real roots
-    retain their existing degree-64 isolation path. A nonreal polynomial of
-    original degree at most 64 and square-free degree at most four uses complete
-    real/imaginary polynomial-system verification followed by independently
-    checked algebraic decimals. Repeated factors do not enlarge that system;
-    their multiplicities are checked against the original polynomial.
+    All-real roots retain their existing degree-64 isolation path. A nonreal
+    polynomial of original degree at most 64 and square-free degree at most
+    four uses complete real/imaginary polynomial-system verification followed
+    by independently checked algebraic decimals. Larger square-free sources
+    may compose rational factors of degree at most four, within a separate
+    2048-bit coefficient and bounded-factorization envelope. The original
+    product, coprimality, multiplicities and per-factor coordinate ownership
+    are independently checked. The unsplit path retains its 4096-bit bound.
+    Repeated factors do not enlarge the individual real systems. No binary64
+    candidate or numerical imaginary-part cleanup participates.
     Each native operation retains its fixed work/growth/refinement envelope;
     the complex composition also charges the active request cumulatively.
     This adapter does not claim one native budget across the older real-root

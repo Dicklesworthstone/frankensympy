@@ -1973,10 +1973,13 @@ fn factor_squarefree_part(
     Ok((scale, out))
 }
 
-/// Complete bounded factorization over QQ/ZZ with per-factor irreducibility
-/// evidence. Outside the declared regime this refuses explicitly; it never
-/// returns a partial factorization presented as complete.
-pub fn metered_complete_factorization<M: BudgetMeter>(
+/// Propose a bounded QQ/ZZ factorization, without granting any certificate
+/// acceptance. The returned product, multiplicities, square-freeness,
+/// coprimality and optional irreducibility witnesses are all untrusted.
+/// Callers must independently verify the claims they use before publishing a
+/// result. This candidate-only entry lets governed compositions use their own
+/// metered, narrower verifier instead of the convenience verifier below.
+pub fn metered_propose_complete_factorization<M: BudgetMeter>(
     poly: &UnivariatePoly,
     meter: &mut M,
 ) -> Result<CompleteFactorization, PolyError> {
@@ -2026,9 +2029,21 @@ pub fn metered_complete_factorization<M: BudgetMeter>(
             }
         }
     }
-    let result = CompleteFactorization { scale, factors };
-    factor_work(meter, 32, 4 * poly.coeffs.len() as u64, 64)?;
-    verify_complete_factorization(poly, &result)?;
+    Ok(CompleteFactorization { scale, factors })
+}
+
+/// Complete bounded factorization over QQ/ZZ with per-factor irreducibility
+/// evidence. Outside the declared regime this refuses explicitly; it never
+/// returns a partial factorization presented as complete.
+pub fn metered_complete_factorization<M: BudgetMeter>(
+    poly: &UnivariatePoly,
+    meter: &mut M,
+) -> Result<CompleteFactorization, PolyError> {
+    let result = metered_propose_complete_factorization(poly, meter)?;
+    if poly.degree().unwrap_or(0) > 0 {
+        factor_work(meter, 32, 4 * poly.coeffs.len() as u64, 64)?;
+        verify_complete_factorization(poly, &result)?;
+    }
     Ok(result)
 }
 
