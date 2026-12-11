@@ -13,7 +13,10 @@ from sympy.ntheory.modular import crt, mod_inverse, solve_congruence
 
 
 def test_public_module_paths_and_builtin_integer_results():
-    assert crt is package_crt is sp.crt
+    # The pinned SymPy 1.14.0 top-level namespace has neither export.
+    assert not hasattr(sp, "crt")
+    assert not hasattr(sp, "solve_congruence")
+    assert crt is package_crt
     assert solve_congruence is package_solve_congruence
     for result in [
         crt([3, 5], [1, 2]),
