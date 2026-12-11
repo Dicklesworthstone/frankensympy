@@ -16,6 +16,181 @@ fn assert_canonical(value: &BigRational) {
     assert_eq!(gcd(value.numer(), value.denom()), BigInt::one());
 }
 
+#[test]
+fn greatest_rational_powers_preserve_units_sign_and_the_requested_degree_bound() {
+    for (source, cap, expected) in [
+        (rational(0, 1), u32::MAX, None),
+        (rational(1, 1), u32::MAX, None),
+        (rational(-1, 1), u32::MAX, None),
+        (rational(64, 1), u32::MAX, Some((rational(2, 1), 6))),
+        (rational(1, 64), u32::MAX, Some((rational(1, 2), 6))),
+        (rational(-1, 64), u32::MAX, Some((rational(-1, 4), 3))),
+        (rational(64, 729), u32::MAX, Some((rational(2, 3), 6))),
+        (rational(-64, 729), u32::MAX, Some((rational(-4, 9), 3))),
+        (rational(4096, 729), 5, Some((rational(16, 9), 3))),
+        (rational(16, 81), 3, Some((rational(4, 9), 2))),
+        (rational(16, 81), 1, None),
+        (rational(16, 81), 0, None),
+        (rational(-16, 81), u32::MAX, None),
+        (rational(8, 81), u32::MAX, None),
+        (rational(6, 25), u32::MAX, None),
+        (rational(72, 243), 9, Some((rational(2, 3), 3))),
+    ] {
+        let actual = source.greatest_perfect_power_up_to(cap);
+        assert_eq!(actual, expected, "source {source}, cap {cap}");
+        assert_eq!(
+            source.metered_greatest_perfect_power_up_to(cap, &mut Unbounded),
+            Ok(expected),
+        );
+        if let Some((base, degree)) = actual {
+            assert_canonical(&base);
+            assert_eq!(base.pow(degree as i32), Ok(source));
+        }
+    }
+}
+
+#[test]
+fn maximal_rational_powers_match_independent_complete_small_base_enumeration() {
+    use std::collections::BTreeMap;
+
+    fn reduced(mut numerator: i64, mut denominator: i64) -> (i64, i64) {
+        let (mut a, mut b) = (numerator.abs(), denominator);
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        numerator /= a;
+        denominator /= a;
+        (numerator, denominator)
+    }
+
+    // Every nontrivial root of a reduced coefficient at most64 has magnitude
+    // at most8. Enumerating bases therefore gives an independent complete
+    // oracle, without relying on native root tests or the implementation's scan.
+    let mut powers = BTreeMap::new();
+    for numerator in -8_i64..=8 {
+        for denominator in 1_i64..=8 {
+            if numerator == 0 || numerator.abs() == denominator {
+                continue;
+            }
+            for degree in 2..=8_u32 {
+                let value = reduced(numerator.pow(degree), denominator.pow(degree));
+                if value.0.abs() > 64 || value.1 > 64 {
+                    continue;
+                }
+                let base = reduced(
+                    if value.0 > 0 {
+                        numerator.abs()
+                    } else {
+                        numerator
+                    },
+                    denominator,
+                );
+                for cap in degree..=8 {
+                    let entry = powers
+                        .entry((value.0, value.1, cap))
+                        .or_insert((base, degree));
+                    if degree > entry.1 {
+                        *entry = (base, degree);
+                    }
+                }
+            }
+        }
+    }
+    for numerator in -64_i64..=64 {
+        for denominator in 1_i64..=64 {
+            let value = reduced(numerator, denominator);
+            let source = rational(numerator, denominator);
+            for cap in 0..=8 {
+                let expected = powers
+                    .get(&(value.0, value.1, cap))
+                    .map(|&((num, den), degree)| (rational(num, den), degree));
+                assert_eq!(
+                    source.metered_greatest_perfect_power_up_to(cap, &mut Unbounded),
+                    Ok(expected),
+                    "source {source}, cap {cap}",
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn rational_power_search_handles_large_coefficients_and_mismatched_exponents() {
+    for (numerator_degree, denominator_degree, expected_degree) in
+        [(128_u32, 128_u32, 128_u32), (120, 84, 12), (127, 128, 1)]
+    {
+        let source = BigRational::new(
+            BigInt::from(3).pow(numerator_degree),
+            BigInt::from(5).pow(denominator_degree),
+        );
+        let actual = source
+            .metered_greatest_perfect_power_up_to(u32::MAX, &mut Unbounded)
+            .unwrap();
+        if expected_degree == 1 {
+            assert_eq!(actual, None);
+        } else {
+            let expected = BigRational::new(
+                BigInt::from(3).pow(numerator_degree / expected_degree),
+                BigInt::from(5).pow(denominator_degree / expected_degree),
+            );
+            assert_eq!(actual, Some((expected, expected_degree)));
+        }
+    }
+}
+
+#[test]
+fn rational_power_search_uses_one_meter_and_checks_every_terminal_publication() {
+    for source in [
+        rational(64, 729),
+        rational(-64, 729),
+        rational(8, 81),
+        rational(0, 1),
+    ] {
+        let mut measured = TraceMeter::default();
+        let expected = source
+            .metered_greatest_perfect_power_up_to(u32::MAX, &mut measured)
+            .unwrap();
+        for checkpoint in 1..=measured.checkpoints {
+            let mut cancelled = TraceMeter {
+                cancel_at: Some(checkpoint),
+                ..TraceMeter::default()
+            };
+            assert_eq!(
+                source.metered_greatest_perfect_power_up_to(u32::MAX, &mut cancelled),
+                Err(RationalArithmeticError::Meter(MeterError::Cancelled)),
+                "source {source}, checkpoint {checkpoint}",
+            );
+            assert_eq!(cancelled.checkpoints, checkpoint);
+        }
+        let limits = BudgetLimits {
+            dimensions: measured.spent,
+            verifier_pool: 0,
+        };
+        let mut exact = Budget::new(limits);
+        assert_eq!(
+            source.metered_greatest_perfect_power_up_to(u32::MAX, &mut exact),
+            Ok(expected),
+        );
+        for dimension in Dimension::ALL {
+            if measured.spent[dimension.index()] == 0 {
+                continue;
+            }
+            let mut refused_limits = limits;
+            refused_limits.dimensions[dimension.index()] -= 1;
+            let mut refused = Budget::new(refused_limits);
+            assert!(
+                matches!(
+                    source.metered_greatest_perfect_power_up_to(u32::MAX, &mut refused),
+                    Err(RationalArithmeticError::Meter(MeterError::Budget(
+                        BudgetError::Exhausted { .. }
+                    )))
+                ),
+                "source {source}, dimension {dimension:?}"
+            );
+        }
+    }
+}
+
 #[derive(Default)]
 struct TraceMeter {
     spent: [u64; DIMENSION_COUNT],

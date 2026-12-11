@@ -466,6 +466,84 @@ impl BigRational {
         )
     }
 
+    /// Returns a rational base and the greatest exponent in `2..=max_degree`
+    /// whose power equals this value, or `None` if that complete search fails.
+    ///
+    /// Negative values require odd exponents. Zero and the two unit rationals
+    /// have no nontrivial maximal decomposition and return `None`. A unit
+    /// numerator imposes no exponent bound: for example, `1/64` is `(1/2)^6`.
+    /// This convenience lane is unbounded; owned requests should use
+    /// [`Self::metered_greatest_perfect_power_up_to`].
+    pub fn greatest_perfect_power_up_to(&self, max_degree: u32) -> Option<(Self, u32)> {
+        self.metered_greatest_perfect_power_up_to(max_degree, &mut Unbounded)
+            .expect("an unbounded exact-root search cannot refuse or cancel")
+    }
+
+    /// Cancellation-first maximal perfect-power decomposition of a reduced rational.
+    ///
+    /// Each nonunit coefficient bounds the exponent by its magnitude bit count
+    /// minus one. Candidate degrees are tested in descending order, using the
+    /// smaller nonunit coefficient first so a failed integer root avoids all
+    /// work on the other coefficient. Both roots must be exact. Their canonical
+    /// ratio needs no additional GCD normalization.
+    ///
+    /// All candidate searches, coefficient storage and final publication share
+    /// the caller's meter. Exhaustion and cancellation remain typed failures,
+    /// never an absent decomposition. This is exact real arithmetic and grants
+    /// no principal-complex rewriting rule or proof-kernel evidence.
+    pub fn metered_greatest_perfect_power_up_to<M: BudgetMeter>(
+        &self,
+        max_degree: u32,
+        meter: &mut M,
+    ) -> Result<Option<(Self, u32)>, RationalArithmeticError> {
+        meter.checkpoint()?;
+        let numerator_bits = self.numer().bits();
+        let denominator_bits = self.denom().bits();
+        if max_degree < 2 || self.is_zero() || (numerator_bits <= 1 && denominator_bits <= 1) {
+            return rational_metered_finish(None, meter);
+        }
+        let coefficient_bound = [numerator_bits, denominator_bits]
+            .into_iter()
+            .filter(|&bits| bits > 1)
+            .map(|bits| bits - 1)
+            .min()
+            .expect("a nonzero nonunit rational has a nonunit coefficient");
+        let mut degree = max_degree.min(u32::try_from(coefficient_bound).unwrap_or(u32::MAX));
+        let degree_step = if self.is_negative() { 2 } else { 1 };
+        if self.is_negative() && degree.is_multiple_of(2) {
+            degree = degree.saturating_sub(1);
+        }
+        let numerator_first =
+            numerator_bits > 1 && (denominator_bits <= 1 || numerator_bits <= denominator_bits);
+        let (first, second) = if numerator_first {
+            (self.numer(), self.denom())
+        } else {
+            (self.denom(), self.numer())
+        };
+        while degree > degree_step {
+            meter.checkpoint()?;
+            meter.charge(Dimension::ComputeSteps, 1)?;
+            if let Some((first_root, true)) = metered_nth_root_floor(first, degree, meter)?
+                && let Some((second_root, true)) = metered_nth_root_floor(second, degree, meter)?
+            {
+                let (numerator, denominator) = if numerator_first {
+                    (first_root, second_root)
+                } else {
+                    (second_root, first_root)
+                };
+                return rational_metered_finish(
+                    Some((
+                        Self(num_rational::Ratio::new_raw(numerator, denominator)),
+                        degree,
+                    )),
+                    meter,
+                );
+            }
+            degree -= degree_step;
+        }
+        rational_metered_finish(None, meter)
+    }
+
     /// Returns the reciprocal.
     ///
     /// # Panics
