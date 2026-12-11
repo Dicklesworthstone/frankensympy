@@ -5,20 +5,31 @@ from __future__ import annotations
 from typing import Any, Optional, Sequence, Tuple
 from .. import _exact_integer_value, _not_integer_message
 from ..core import (
-    Integer, _active_callback_session, _invoke_supervised_callback, _native,
+    _active_callback_session, _invoke_supervised_callback, _native,
 )
 
 _MAX_CONGRUENCES = 1024
 
 
-def mod_inverse(a: Any, m: Any) -> Integer:
-    """Compute the modular multiplicative inverse of a modulo m."""
-    a_int = int(a)
-    m_int = int(m)
-    if m_int <= 1:
-        raise ValueError(f"modulus must be > 1, got {m_int}")
-    res_str = _native.mod_inverse_fn(str(a_int), str(m_int))
-    return Integer(int(res_str))
+def mod_inverse(a: Any, m: Any) -> int:
+    """Return the exact integer inverse with the sign of the modulus.
+
+    Admit built-in integers and supported SymPy Integer atoms through 65536
+    bits per input. Binary transit, inversion and publication share bounded
+    native work and the captured caller budget. The result is a built-in int;
+    a proved non-inverse raises ValueError, and resource refusal remains an
+    error. Moduli +/-1 have no inverse in the pinned profile. A zero modulus
+    raises ZeroDivisionError for a = +/-1 and ValueError otherwise.
+    """
+    session = _active_callback_session()
+    _charge(session)
+    a_int = _exact_integer_value(a)
+    if a_int is None:
+        raise ValueError(_not_integer_message(a))
+    m_int = _exact_integer_value(m)
+    if m_int is None:
+        raise ValueError(_not_integer_message(m))
+    return _native.mod_inverse_fn(a_int, m_int, session=session)
 
 
 def _charge(session: Any, steps: int = 0) -> None:

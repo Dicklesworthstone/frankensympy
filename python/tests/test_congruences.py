@@ -7,8 +7,9 @@ import pytest
 import sympy as sp
 from sympy.core import _native, supervised_callback_session
 from sympy.ntheory import crt as package_crt
+from sympy.ntheory import mod_inverse as package_mod_inverse
 from sympy.ntheory import solve_congruence as package_solve_congruence
-from sympy.ntheory.modular import crt, solve_congruence
+from sympy.ntheory.modular import crt, mod_inverse, solve_congruence
 
 
 def test_public_module_paths_and_builtin_integer_results():
@@ -265,4 +266,174 @@ def test_native_refusal_is_not_retried_as_a_python_fallback(monkeypatch):
         crt([6, 8], [2, 6])
     with pytest.raises(RuntimeError, match="injected exact congruence refusal"):
         solve_congruence((2, 6), (6, 8))
+
+
+def test_inverse_public_paths_exact_sources_and_builtin_results():
+    assert mod_inverse is package_mod_inverse is sp.mod_inverse
+    for value, modulus, expected in [
+        (3, 11, 4),
+        (-3, 11, 7),
+        (3, -11, -7),
+        (-3, -11, -4),
+        (sp.Integer(7), sp.Integer(26), 15),
+        (sp.Rational(6, 2), sp.Integer(11), 4),
+        (sp.S.One, sp.Integer(-11), -10),
+    ]:
+        actual = mod_inverse(value, modulus)
+        assert type(actual) is int and actual == expected
+
+
+def test_inverse_small_signed_values_match_independent_residue_enumeration():
+    for modulus in range(-12, 13):
+        if abs(modulus) <= 1:
+            continue
+        for value in range(-16, 17):
+            candidate = next(
+                (x for x in range(abs(modulus))
+                 if (value*x) % abs(modulus) == 1),
+                None,
+            )
+            if candidate is None:
+                with pytest.raises(ValueError, match="does not exist"):
+                    mod_inverse(value, modulus)
+            else:
+                expected = candidate if modulus > 0 else candidate - abs(modulus)
+                assert mod_inverse(value, modulus) == expected
+
+
+@pytest.mark.parametrize("value,modulus", [
+    (0, 0), (2, 0), (-2, 0), (0, 1), (1, 1), (-1, 1),
+    (0, -1), (1, -1), (-1, -1), (2, 4), (2, -4),
+])
+def test_inverse_absence_and_unit_moduli_keep_value_errors(value, modulus):
+    with pytest.raises(ValueError, match="does not exist"):
+        mod_inverse(value, modulus)
+
+
+@pytest.mark.parametrize("value", [-1, 1])
+def test_inverse_zero_modulus_units_keep_the_pinned_zero_division_error(value):
+    with pytest.raises(ZeroDivisionError, match="integer modulo by zero"):
+        mod_inverse(value, 0)
+
+
+def test_inverse_five_thousand_digit_sources_and_results_use_binary_transit():
+    power = 10**5000
+    modulus = power + 1
+    assert mod_inverse(2, modulus) == (modulus + 1)//2
+    assert mod_inverse(2, -modulus) == (1 - modulus)//2
+    assert mod_inverse(power - 1, power) == power - 1
+    assert mod_inverse(power + 3, 7) == 3
+    with pytest.raises(ValueError, match="does not exist"):
+        mod_inverse(power, 2*power)
+
+
+@pytest.mark.parametrize("value", [
+    True, False, 3.0, 3.5, "3", sp.Float(3), sp.Rational(3, 2),
+])
+def test_inverse_integer_profile_rejects_lossy_or_noninteger_sources(value):
+    with pytest.raises(ValueError):
+        mod_inverse(value, 11)
+    with pytest.raises(ValueError):
+        mod_inverse(3, value)
+    with pytest.raises(ValueError):
+        mod_inverse(0, value)
+
+
+def test_inverse_custom_converters_and_representations_are_never_invoked():
+    calls = []
+
+    class CustomInteger(int):
+        def __int__(self):
+            calls.append("int")
+            raise AssertionError("custom integer conversion")
+
+        def __index__(self):
+            calls.append("index")
+            raise AssertionError("custom index conversion")
+
+        def __str__(self):
+            calls.append("str")
+            raise AssertionError("custom string conversion")
+
+        def __repr__(self):
+            calls.append("repr")
+            raise AssertionError("custom representation")
+
+    for arguments in [(CustomInteger(3), 11), (3, CustomInteger(11))]:
+        with pytest.raises(ValueError, match="not an integer"):
+            mod_inverse(*arguments)
+    assert calls == []
+
+
+@pytest.mark.parametrize("arguments,expected", [
+    ((3, 11), ("value", 4)),
+    ((3, -11), ("value", -7)),
+    ((2, 4), ("absent",)),
+    ((0, 1), ("absent",)),
+    ((1, -1), ("absent",)),
+    ((2, 0), ("absent",)),
+    ((-1, 0), ("zero",)),
+])
+def test_inverse_work_and_math_errors_share_the_cumulative_request(arguments, expected):
+    def outcome():
+        try:
+            return ("value", mod_inverse(*arguments))
+        except ZeroDivisionError:
+            return ("zero",)
+        except ValueError as error:
+            assert "does not exist" in str(error)
+            return ("absent",)
+
+    with supervised_callback_session(max_nested_steps=100_000_000) as measured:
+        assert outcome() == expected
+        cost = measured.consumed_nested_steps
+        assert cost > 0 and not measured.cancelled
+        assert outcome() == expected
+        assert measured.consumed_nested_steps == 2*cost
+    with supervised_callback_session(max_nested_steps=cost) as exact:
+        assert outcome() == expected
+        assert exact.consumed_nested_steps == cost and not exact.cancelled
+    with supervised_callback_session(max_nested_steps=cost - 1) as short:
+        with pytest.raises(ValueError, match="nested native request budget exhausted"):
+            mod_inverse(*arguments)
+        assert short.cancelled
+        spent = short.consumed_nested_steps
+        with pytest.raises(RuntimeError, match="cancelled|tainted"):
+            mod_inverse(*arguments)
+        assert short.consumed_nested_steps == spent
+
+
+@pytest.mark.parametrize("arguments", [
+    (3, 11), (3, -11), (2, 4), (0, 1), (0, -1),
+    (1, 0), (-1, 0), (0, 0), (True, 11),
+])
+def test_inverse_cancellation_precedes_success_absence_and_admission(arguments):
+    with supervised_callback_session(max_nested_steps=100_000) as session:
+        session.cancel()
+        with pytest.raises(RuntimeError, match="cancelled|tainted"):
+            mod_inverse(*arguments)
+        assert session.consumed_nested_steps == 0
+
+
+def test_inverse_source_limits_precede_trivial_domains_and_remain_terminal():
+    oversized = 1 << 65536
+    for arguments in [(oversized, 3), (2, oversized), (0, -oversized),
+                      (oversized, 0), (oversized, 1)]:
+        with supervised_callback_session(max_nested_steps=100_000) as session:
+            with pytest.raises(RuntimeError, match="source exceeds 65536 bits"):
+                mod_inverse(*arguments)
+            assert session.cancelled
+            spent = session.consumed_nested_steps
+            with pytest.raises(RuntimeError, match="cancelled|tainted"):
+                mod_inverse(3, 11)
+            assert session.consumed_nested_steps == spent
+
+
+def test_inverse_native_refusal_has_no_unmetered_python_retry(monkeypatch):
+    def stopped(*_args, **_kwargs):
+        raise RuntimeError("injected modular inverse refusal")
+
+    monkeypatch.setattr(_native, "mod_inverse_fn", stopped)
+    with pytest.raises(RuntimeError, match="injected modular inverse refusal"):
+        mod_inverse(3, 11)
 

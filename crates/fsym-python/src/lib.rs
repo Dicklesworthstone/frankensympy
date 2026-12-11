@@ -2071,19 +2071,6 @@ fn is_primitive_root_fn(g: u64, p: u64) -> PyResult<bool> {
     fsym_ntheory::is_primitive_root(g, p).map_err(ntheory::group_error)
 }
 
-/// Modular inverse of a modulo m using extended GCD.
-#[pyfunction]
-fn mod_inverse_fn(a_str: &str, m_str: &str) -> PyResult<String> {
-    let a_big = a_str.trim().parse::<BigInt>().map_err(to_value_error)?;
-    let m_big = m_str.trim().parse::<BigInt>().map_err(to_value_error)?;
-    match fsym_ntheory::mod_inverse(&a_big, &m_big) {
-        Some(inv) => Ok(inv.to_string()),
-        None => Err(pyo3::exceptions::PyValueError::new_err(format!(
-            "inverse of {a_str} mod {m_str} does not exist"
-        ))),
-    }
-}
-
 mod algebraic_roots;
 pub mod assumptions;
 pub mod binding;
@@ -2611,7 +2598,7 @@ fn fsym_python(m: &Bound<'_, PyModule>) -> PyResult<()> {
         integer_roots::rational_perfect_power_fn,
         m
     )?)?;
-    m.add_function(wrap_pyfunction!(mod_inverse_fn, m)?)?;
+    m.add_function(wrap_pyfunction!(congruences::mod_inverse_fn, m)?)?;
     m.add_function(wrap_pyfunction!(congruences::crt_fn, m)?)?;
     m.add_function(wrap_pyfunction!(congruences::solve_congruence_fn, m)?)?;
     m.add_function(wrap_pyfunction!(evalf_expr, m)?)?;

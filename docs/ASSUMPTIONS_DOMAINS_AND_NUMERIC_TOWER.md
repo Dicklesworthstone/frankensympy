@@ -474,6 +474,39 @@ APIs, mathematical certificates and broader profile closure are outside this
 slice. Native tests live in `crates/fsym-python/src/congruences/tests.rs` and
 public regressions in `python/tests/test_congruences.py`.
 
+### 9.8 Public exact integer modular inverses
+
+`mod_inverse(a, m)` admits exact built-in integers and supported exact SymPy
+integer atoms, and returns a built-in integer representative with the sign of
+the modulus. It uses the modular owner's metered extended-GCD implementation
+on the positive modulus magnitude, then adjusts a negative-modulus result on
+the same request. Floats, booleans, strings and custom conversion hooks are
+not coerced into this integer domain.
+
+```python
+from sympy import mod_inverse
+
+assert mod_inverse(3, 11) == 4
+assert mod_inverse(3, -11) == -7
+assert mod_inverse(-3, 11) == 7
+assert mod_inverse(2, 10**5000 + 1) == (10**5000 + 2) // 2
+```
+
+The native boundary uses binary integer transit, with the same 65536-bit
+per-scalar limit and shared 64-million-step, 128-MiB cumulative-byte and
+one-million-allocation limits as the integer-root and congruence requests.
+Input import, modulus normalization, inverse construction, sign adjustment
+and output publication consume one ledger. An active supervised caller is
+captured once; resource refusal and cancellation remain terminal errors.
+Supported shell integer-atom extraction remains outside native counters.
+
+Noninvertible inputs and unit moduli raise `ValueError`. The pinned integer
+profile's zero-modulus distinction is retained: unit inputs raise
+`ZeroDivisionError`, while other inputs raise `ValueError`. Error messages do
+not decimal-format potentially large submitted integers. Noninteger rational
+modular inverses and broader compatibility closure are outside this slice.
+Native and public regressions share the congruence test files named above.
+
 ## 10. Numeric tower
 
 The semantic numeric tower distinguishes at least:

@@ -12,8 +12,8 @@ use crate::integer_request::{
 use fsym_budget::{BudgetMeter, Dimension};
 use fsym_core::BigInt;
 use fsym_core::arith::{
-    NonZeroBigInt, metered_crt_pair, metered_div_rem_nonzero, metered_extended_gcd, metered_mul,
-    metered_subtract,
+    NonZeroBigInt, metered_crt_pair, metered_div_rem_nonzero, metered_extended_gcd,
+    metered_mod_inverse, metered_mul, metered_subtract,
 };
 use pyo3::exceptions::{PyTypeError, PyUnboundLocalError, PyValueError, PyZeroDivisionError};
 use pyo3::prelude::*;
@@ -153,6 +153,36 @@ fn remainder(value: &BigInt, modulus: &BigInt, meter: &mut impl BudgetMeter) -> 
     } else {
         Ok(result)
     }
+}
+
+/// The pinned integer profile excludes moduli zero and +/-1. Its remaining
+/// representatives follow the original modulus sign, while the owned inverse
+/// kernel takes a positive modulus and returns a nonnegative representative.
+fn inverse_value(
+    value: &BigInt,
+    modulus: &BigInt,
+    meter: &mut impl BudgetMeter,
+) -> PyResult<Option<BigInt>> {
+    meter.checkpoint().map_err(meter_error)?;
+    let inverse = if modulus.bits() <= 1 {
+        None
+    } else {
+        let magnitude;
+        let positive_modulus = if modulus.is_negative() {
+            magnitude = metered_subtract(&BigInt::from(0), modulus, meter).map_err(meter_error)?;
+            &magnitude
+        } else {
+            modulus
+        };
+        match metered_mod_inverse(value, positive_modulus, meter).map_err(meter_error)? {
+            Some(inverse) if modulus.is_negative() => {
+                Some(metered_subtract(&inverse, positive_modulus, meter).map_err(meter_error)?)
+            }
+            inverse => inverse,
+        }
+    };
+    meter.checkpoint().map_err(meter_error)?;
+    Ok(inverse)
 }
 
 fn product_candidate(
@@ -323,6 +353,41 @@ fn publish<'py>(
         .map_err(meter_error)?;
     meter.checkpoint().map_err(meter_error)?;
     Ok(output)
+}
+
+/// Exact integer modular inverse with one request through binary publication.
+#[pyfunction]
+#[pyo3(signature = (value, modulus, session=None))]
+pub fn mod_inverse_fn<'py>(
+    py: Python<'py>,
+    value: &Bound<'py, PyAny>,
+    modulus: &Bound<'py, PyAny>,
+    session: Option<&PySupervisedCallbackSession>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let mut meter = IntegerRequestMeter::new(py, session, "modular inverse request");
+    let result = (|| {
+        let value = integer_source(value, &mut meter)?;
+        let modulus = integer_source(modulus, &mut meter)?;
+        let output = inverse_value(&value, &modulus, &mut meter)?
+            .map(|inverse| integer_output(&inverse, &mut meter))
+            .transpose()?;
+        // Mathematical absence and the pinned zero-modulus exception are
+        // published only after the same final accounting as a valid inverse.
+        meter
+            .charge(Dimension::ComputeSteps, 1)
+            .map_err(meter_error)?;
+        meter.checkpoint().map_err(meter_error)?;
+        match output {
+            Some(output) => Ok(output),
+            None if modulus.is_zero() && value.bits() == 1 => {
+                Err(PyZeroDivisionError::new_err("integer modulo by zero"))
+            }
+            None => Err(PyValueError::new_err(
+                "inverse does not exist for the admitted integers",
+            )),
+        }
+    })();
+    meter.finish(result)
 }
 
 #[pyfunction]

@@ -15,6 +15,9 @@ fn run(source: &str) {
         module
             .add_function(wrap_pyfunction!(solve_congruence_fn, &module).unwrap())
             .unwrap();
+        module
+            .add_function(wrap_pyfunction!(mod_inverse_fn, &module).unwrap())
+            .unwrap();
         module.add_class::<PySupervisedCallbackSession>().unwrap();
         let namespace = PyDict::new(py);
         namespace.set_item("native", &module).unwrap();
@@ -364,6 +367,194 @@ fn every_observed_arithmetic_checkpoint_can_abort_without_a_result() {
                 cancel_at: Some(cancel_at),
             };
             assert!(arithmetic_phases(case, &mut cancelled).is_err());
+            assert_eq!(cancelled.observed, cancel_at);
+        }
+    }
+}
+
+#[test]
+fn modular_inverse_matches_complete_signed_scalar_enumeration() {
+    run(r#"
+for value in range(-24, 25):
+    for modulus in range(-16, 17):
+        magnitude = abs(modulus)
+        candidate = next((x for x in range(magnitude)
+                          if magnitude > 1 and (value*x) % magnitude == 1), None)
+        if candidate is None:
+            expected_error = ZeroDivisionError if modulus == 0 and abs(value) == 1 else ValueError
+            try:
+                native.mod_inverse_fn(value, modulus)
+            except (ValueError, ZeroDivisionError) as error:
+                assert type(error) is expected_error, (value, modulus, type(error))
+                if expected_error is ValueError:
+                    assert 'does not exist' in str(error)
+            else:
+                raise AssertionError('nonexistent inverse became a result')
+        else:
+            expected = candidate if modulus > 0 else candidate - magnitude
+            actual = native.mod_inverse_fn(value, modulus)
+            assert type(actual) is int
+            assert actual == expected, (value, modulus, actual, expected)
+"#);
+}
+
+#[test]
+fn modular_inverse_binary_transit_preserves_five_thousand_digit_inputs_and_outputs() {
+    run(r#"
+power = 10 ** 5000
+modulus = power + 1
+half = (modulus + 1) // 2
+for value, period, expected in [
+    (2, modulus, half),
+    (-2, modulus, modulus - half),
+    (2, -modulus, half - modulus),
+    (-2, -modulus, -half),
+    (power - 1, power, power - 1),
+    (power + 3, 7, 3),
+]:
+    actual = native.mod_inverse_fn(value, period)
+    assert type(actual) is int and actual == expected
+    assert (value*actual - 1) % period == 0
+# Even absence is reported without formatting either enormous coefficient.
+try:
+    native.mod_inverse_fn(power, 2*power)
+except ValueError as error:
+    assert 'does not exist' in str(error)
+else:
+    raise AssertionError('noncoprime large sources acquired an inverse')
+"#);
+}
+
+#[test]
+fn modular_inverse_admission_never_executes_custom_integer_hooks() {
+    run(r#"
+calls = []
+class ForeignInteger(int):
+    def __int__(self):
+        calls.append('int')
+        raise AssertionError('custom integer converter')
+    def __index__(self):
+        calls.append('index')
+        raise AssertionError('custom index converter')
+    def bit_length(self):
+        calls.append('bits')
+        raise AssertionError('custom size hook')
+    def to_bytes(self, *args, **kwargs):
+        calls.append('bytes')
+        raise AssertionError('custom byte hook')
+for bad in [True, False, 3.0, 3.5, '3', ForeignInteger(3), object()]:
+    for arguments in [(bad, 11), (3, bad), (0, bad), (bad, 1)]:
+        try:
+            native.mod_inverse_fn(*arguments)
+        except TypeError:
+            pass
+        else:
+            raise AssertionError('lossy or custom integer source admitted')
+assert calls == []
+"#);
+}
+
+#[test]
+fn modular_inverse_math_errors_and_values_share_exact_cumulative_publication_costs() {
+    run(r#"
+def outcome(arguments, session):
+    try:
+        return ('value', native.mod_inverse_fn(*arguments, session=session))
+    except ZeroDivisionError:
+        return ('zero',)
+    except ValueError as error:
+        assert 'does not exist' in str(error)
+        return ('absent',)
+
+for arguments, expected in [
+    ((3, 11), ('value', 4)),
+    ((3, -11), ('value', -7)),
+    ((-3, -11), ('value', -4)),
+    ((2, 4), ('absent',)),
+    ((0, 1), ('absent',)),
+    ((1, -1), ('absent',)),
+    ((2, 0), ('absent',)),
+    ((-1, 0), ('zero',)),
+]:
+    measured = native.SupervisedCallbackSession(max_nested_steps=100_000_000)
+    assert outcome(arguments, measured) == expected
+    cost = measured.consumed_nested_steps
+    assert cost > 0 and not measured.cancelled
+    assert outcome(arguments, measured) == expected
+    assert measured.consumed_nested_steps == 2*cost
+    exact = native.SupervisedCallbackSession(max_nested_steps=cost)
+    assert outcome(arguments, exact) == expected
+    assert exact.consumed_nested_steps == cost and not exact.cancelled
+    short = native.SupervisedCallbackSession(max_nested_steps=cost - 1)
+    try:
+        native.mod_inverse_fn(*arguments, session=short)
+    except ValueError as error:
+        assert 'nested native request budget exhausted' in str(error)
+    else:
+        raise AssertionError('modular inverse publication escaped its budget')
+    assert short.cancelled
+    spent = short.consumed_nested_steps
+    try:
+        native.mod_inverse_fn(*arguments, session=short)
+    except RuntimeError as error:
+        assert 'cancelled' in str(error) or 'tainted' in str(error)
+    else:
+        raise AssertionError('refused inverse request restarted')
+    assert short.consumed_nested_steps == spent
+"#);
+}
+
+#[test]
+fn modular_inverse_cancellation_precedes_results_absence_and_domain_errors() {
+    run(r#"
+for arguments in [(3, 11), (3, -11), (2, 4), (1, 0), (-1, 0),
+                  (0, 0), (0, 1), (0, -1), (True, 11), (1 << 65536, 0)]:
+    session = native.SupervisedCallbackSession(max_nested_steps=100_000)
+    session.cancel()
+    try:
+        native.mod_inverse_fn(*arguments, session=session)
+    except RuntimeError as error:
+        assert 'cancelled' in str(error) or 'tainted' in str(error)
+    else:
+        raise AssertionError('cancelled inverse request published a result')
+    assert session.consumed_nested_steps == 0
+"#);
+}
+
+#[test]
+fn modular_inverse_source_caps_precede_copying_and_trivial_classification() {
+    run(r#"
+assert native.mod_inverse_fn(1 << 65535, 3) == 2
+large = 1 << 65536
+for arguments in [(large, 3), (2, large), (0, -large), (large, 0), (large, 1)]:
+    session = native.SupervisedCallbackSession(max_nested_steps=100_000)
+    try:
+        native.mod_inverse_fn(*arguments, session=session)
+    except RuntimeError as error:
+        assert 'source exceeds 65536 bits' in str(error)
+    else:
+        raise AssertionError('oversized inverse source was copied or classified')
+    assert session.cancelled
+    if arguments[0] == large:
+        assert session.consumed_nested_steps == 0
+"#);
+}
+
+#[test]
+fn modular_inverse_every_arithmetic_checkpoint_prevents_partial_publication() {
+    Python::initialize();
+    for (value, modulus) in [(3, 11), (3, -11), (-3, -11), (2, 4), (1, 0), (0, -1)] {
+        let value = BigInt::from(value);
+        let modulus = BigInt::from(modulus);
+        let mut completed = Checkpoints::default();
+        inverse_value(&value, &modulus, &mut completed).unwrap();
+        assert!(completed.observed > 0);
+        for cancel_at in 1..=completed.observed {
+            let mut cancelled = Checkpoints {
+                observed: 0,
+                cancel_at: Some(cancel_at),
+            };
+            assert!(inverse_value(&value, &modulus, &mut cancelled).is_err());
             assert_eq!(cancelled.observed, cancel_at);
         }
     }
