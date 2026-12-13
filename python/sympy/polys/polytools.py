@@ -26,7 +26,7 @@ from ..core import (
     _wrap,
 )
 # Eagerly retain builtin implementations before the first lazy eval import.
-from . import _coefficient_queries, _composition, _evaluation_owners, _interpolation, _reduced
+from . import _calculus, _coefficient_queries, _composition, _evaluation_owners, _interpolation, _reduced
 
 
 _GENS_ORDER = {
@@ -259,18 +259,27 @@ class Poly(Basic):
         return evaluate(self, args, auto)
 
     def diff(self, *specs: Any) -> "Poly":
-        """Differentiate polynomial."""
+        """Differentiate in the declared axes, retaining class and domain.
+
+        Each specification is a generator or a (generator, order) pair.
+        Integer selectors index the original axes; they are not scalar
+        derivative counts. Exact QQ/ZZ results undergo coefficient checking.
+        """
         if _finitefield.is_finite(self):
             return _finitefield.derivative(self, specs)
-        from ..core import diff
-        return self._like(diff(self.as_expr(), *(specs or (self.gen,))))
+        return _calculus.calculus(self, specs)
 
-    def integrate(self, *specs: Any) -> "Poly":
-        """Integrate polynomial."""
+    def integrate(self, *specs: Any, auto: bool = True) -> "Poly":
+        """Return a zero-constant polynomial primitive in the selected axes.
+
+        QQ/ZZ primitives retain the original typed generators and Poly class.
+        By default ZZ is promoted to QQ; auto=False requires exact division in
+        the original coefficient ring. Specifications have the same axis/order
+        meaning as diff, including nonpositive orders as no-ops.
+        """
         if _finitefield.is_finite(self):
             return _finitefield.unsupported(self, "integration")
-        from ..integrals import integrate
-        return Poly(integrate(self.as_expr(), *(specs or (self.gen,))), *self._gens)
+        return _calculus.calculus(self, specs, integration=True, auto=auto)
 
     def subs(self, *args: Any, **kwargs: Any) -> Any:
         """Substitute into polynomial expression."""
