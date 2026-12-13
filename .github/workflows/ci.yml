@@ -199,6 +199,7 @@ jobs:
               "python/tests/test_numeric_hybrid_callbacks.py",
               "python/tests/test_integer_roots.py",
               "python/tests/test_congruences.py",
+              "python/tests/test_polynomial_interpolation.py",
           ]))
           PY
       - name: Public polynomial matrix and complex-root regressions

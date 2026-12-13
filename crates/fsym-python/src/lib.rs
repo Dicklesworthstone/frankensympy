@@ -2102,6 +2102,7 @@ mod pde;
 mod pell;
 mod polynomial_composition;
 mod polynomial_evaluation;
+mod polynomial_interpolation;
 mod polynomial_laplace;
 mod polynomial_queries;
 mod polynomial_relations;
@@ -2415,6 +2416,7 @@ fn fsym_python(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m
     )?)?;
     polynomial_evaluation::register(m)?;
+    polynomial_interpolation::register(m)?;
     polynomial_queries::register(m)?;
     m.add_function(wrap_pyfunction!(poly_sqf_list_native, m)?)?;
     m.add_function(wrap_pyfunction!(

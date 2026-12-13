@@ -26,7 +26,7 @@ from ..core import (
     _wrap,
 )
 # Eagerly retain builtin implementations before the first lazy eval import.
-from . import _coefficient_queries, _composition, _evaluation_owners, _reduced
+from . import _coefficient_queries, _composition, _evaluation_owners, _interpolation, _reduced
 
 
 _GENS_ORDER = {
@@ -1422,8 +1422,16 @@ def invert(f: Any, g: Any, *gens: Any, **kwargs: Any) -> Any:
 
 
 def interpolate(data: Any, x: Any) -> Any:
-    """Lagrange interpolating polynomial: values at 1..n, (x, y) pairs or a
-    dict {x: y} (upstream ``interpolate``)."""
+    """Interpolate values at 1..n, coordinate pairs, or a dictionary.
+
+    Exact rational data at up to 64 distinct nodes use checked native
+    coefficients for built-in Symbol/Dummy targets. Source coefficients are
+    bounded to 4096 bits; conservative arithmetic growth and request limits
+    may refuse work. Empty data retains the conventional zero result.
+    """
+    checked = _interpolation.interpolate_entry(data, x)
+    if checked is not NotImplemented:
+        return checked
     from ..core import Integer as _Integer, expand, sympify as _sympify
 
     if isinstance(data, dict):
