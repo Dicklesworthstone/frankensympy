@@ -54,9 +54,10 @@ impl<'py, 'session> IntegerRequestMeter<'py, 'session> {
         if self.failure.is_none() {
             self.failure = Some(error);
             if let Some(session) = self.session {
-                // Preserve the first refusal even if ownership validation
-                // itself fails while marking the captured request terminal.
-                let _ = session.cancel(self.py);
+                // Mark the captured request terminal without invoking the
+                // ownership probe again. That probe may be the failed effect;
+                // cleanup must neither run it twice nor lose the stop state.
+                session.cancel_captured_request();
             }
         }
         MeterError::Cancelled

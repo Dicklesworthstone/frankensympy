@@ -324,3 +324,128 @@ for function, arguments in [
     assert session.cancelled
 "#);
 }
+
+#[test]
+fn failed_ownership_probe_stops_integer_requests_without_cleanup_reentry() {
+    run(r#"
+import threading
+original_ident = threading.get_ident
+for repeated in (False, True):
+    for function, arguments in [
+        (native.integer_nth_root_fn, (68, 3)),
+        (native.perfect_power_fn, (64,)),
+        (native.rational_perfect_power_fn, (8, 27)),
+    ]:
+        session = native.SupervisedCallbackSession(max_nested_steps=100_000)
+        marker = LookupError('integer ownership probe failed')
+        probes = []
+        def failing_ident():
+            probes.append(True)
+            if repeated or len(probes) == 1:
+                raise marker
+            return original_ident()
+        caught = None
+        threading.get_ident = failing_ident
+        try:
+            try:
+                function(*arguments, session=session)
+            except BaseException as error:
+                caught = error
+        finally:
+            threading.get_ident = original_ident
+        assert caught is marker
+        assert probes == [True], 'failure cleanup reran an unknown ownership effect'
+        assert session.cancelled
+        assert not session.unknown_effect_tainted
+        assert session.consumed_nested_steps == 0
+        assert session.current_reentrancy_depth == 0
+        for _ in range(2):
+            try:
+                function(*arguments, session=session)
+            except RuntimeError as error:
+                assert 'cancelled' in str(error) or 'tainted' in str(error)
+            else:
+                raise AssertionError('failed ownership request was restarted')
+        assert session.consumed_nested_steps == 0
+        assert probes == [True]
+"#);
+}
+
+#[test]
+fn caught_integer_ownership_failures_cannot_publish_outer_callback_results() {
+    run(r#"
+import threading
+original_ident = threading.get_ident
+for repeated in (False, True):
+    for once in (False, True):
+        session = native.SupervisedCallbackSession(max_nested_steps=100_000)
+        marker = LookupError('nested integer ownership probe failed')
+        probes, callbacks = [], []
+        def failing_ident():
+            probes.append(True)
+            if repeated or len(probes) == 1:
+                raise marker
+            return original_ident()
+        def callback():
+            callbacks.append(True)
+            caught = None
+            threading.get_ident = failing_ident
+            try:
+                try:
+                    native.integer_nth_root_fn(68, 3, session=session)
+                except BaseException as error:
+                    caught = error
+            finally:
+                threading.get_ident = original_ident
+            assert caught is marker
+            return 4
+        def invoke():
+            if once:
+                return session.invoke_once('integer-root', 'owner', 'args', 1, callback, ())
+            return session.invoke_fresh('integer-root', 'owner', 1, callback, ())
+        for _ in range(2):
+            try:
+                invoke()
+            except RuntimeError as error:
+                assert 'unknown' in str(error) or 'cancelled' in str(error)
+            else:
+                raise AssertionError('caught native failure published a callback result')
+        assert callbacks == [True]
+        assert probes == [True], 'cleanup must not repeat the failed ownership probe'
+        assert session.cancelled and session.unknown_effect_tainted
+        assert session.current_reentrancy_depth == 0
+        assert session.cached_effect_count() == 0
+        assert session.invocations == 1
+        assert session.consumed_nested_steps == 0
+        assert all(row[3] != 'ok' for row in session.trace())
+"#);
+}
+
+#[test]
+fn foreign_thread_integer_failure_cannot_cancel_the_owners_request() {
+    run(r#"
+import threading
+session = native.SupervisedCallbackSession(max_nested_steps=100_000)
+assert native.integer_nth_root_fn(68, 3, session=session) == (4, False)
+consumed = session.consumed_nested_steps
+failures, results = [], []
+def wrong_owner():
+    try:
+        results.append(native.integer_nth_root_fn(125, 3, session=session))
+    except BaseException as error:
+        failures.append(error)
+worker = threading.Thread(target=wrong_owner)
+worker.start()
+worker.join(timeout=5)
+assert not worker.is_alive()
+assert results == [] and len(failures) == 1
+assert isinstance(failures[0], RuntimeError)
+assert 'ownership violation' in str(failures[0])
+assert not session.cancelled and not session.unknown_effect_tainted
+assert session.consumed_nested_steps == consumed
+assert session.current_reentrancy_depth == 0
+assert session.invocations == 0 and session.cached_effect_count() == 0
+assert native.integer_nth_root_fn(68, 3, session=session) == (4, False)
+assert session.consumed_nested_steps == 2 * consumed
+"#);
+}

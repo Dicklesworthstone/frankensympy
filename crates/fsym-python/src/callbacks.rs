@@ -201,6 +201,7 @@ struct CallbackSessionState {
 /// and refuses any subsequent retry or fallback.
 #[pyclass(name = "SupervisedCallbackSession", module = "fsym_python")]
 pub struct PySupervisedCallbackSession {
+    owner_native_thread: std::thread::ThreadId,
     #[pyo3(get)]
     pub owner_thread_id: u64,
     #[pyo3(get)]
@@ -221,6 +222,23 @@ pub struct PySupervisedCallbackSession {
 }
 
 impl PySupervisedCallbackSession {
+    /// Irreversibly stop an already captured native request without executing
+    /// Python. Failure cleanup must still latch when a live ownership probe
+    /// raises, and must not replace the original exception by probing again.
+    /// This private path can only refuse work on the captured native thread;
+    /// a foreign thread's failed request cannot cancel the owner's session.
+    /// Public cancellation still verifies Python ownership before this latch.
+    pub(crate) fn cancel_captured_request(&self) {
+        if std::thread::current().id() != self.owner_native_thread {
+            return;
+        }
+        let mut st = self.state.lock().expect("session state lock");
+        st.cancelled = true;
+        if st.current_reentrancy_depth > 0 {
+            st.unknown_effect_tainted = true;
+        }
+    }
+
     /// Charge one native work unit atomically without changing the legacy
     /// public callback accounting contract. Ownership checks can execute
     /// Python, so inspect and commit the ledger only after they return.
@@ -281,6 +299,7 @@ impl PySupervisedCallbackSession {
             ));
         }
         Ok(Self {
+            owner_native_thread: std::thread::current().id(),
             owner_thread_id,
             owner_interpreter_id,
             max_reentrancy_depth,
@@ -353,11 +372,7 @@ impl PySupervisedCallbackSession {
     /// auto-retry or fallback can execute after cancellation.
     pub fn cancel(&self, py: Python<'_>) -> PyResult<()> {
         self.verify_ownership(py)?;
-        let mut st = self.state.lock().expect("session state lock");
-        st.cancelled = true;
-        if st.current_reentrancy_depth > 0 {
-            st.unknown_effect_tainted = true;
-        }
+        self.cancel_captured_request();
         Ok(())
     }
 

@@ -259,3 +259,124 @@ def test_source_size_refusal_is_distinct_from_nonexistence():
         perfect_power(oversized)
     with pytest.raises(RuntimeError, match="source exceeds 65536 bits"):
         perfect_power(sp.Rational(1, oversized))
+
+
+@pytest.mark.parametrize("repeated", [False, True])
+@pytest.mark.parametrize("name,arguments", [
+    ("integer_nth_root_fn", (68, 3)),
+    ("perfect_power_fn", (64,)),
+    ("rational_perfect_power_fn", (8, 27)),
+])
+def test_failed_ownership_probe_preserves_error_and_stops_request(name, arguments, repeated):
+    import threading
+
+    original_ident = threading.get_ident
+    marker = LookupError("integer ownership probe failed")
+    probes = []
+
+    def failing_ident():
+        probes.append(True)
+        if repeated or len(probes) == 1:
+            raise marker
+        return original_ident()
+
+    native_call = getattr(_native, name)
+    with supervised_callback_session(max_nested_steps=100_000) as session:
+        caught = None
+        threading.get_ident = failing_ident
+        try:
+            try:
+                native_call(*arguments, session=session)
+            except BaseException as error:
+                caught = error
+        finally:
+            threading.get_ident = original_ident
+
+        assert caught is marker
+        assert probes == [True]
+        assert session.cancelled
+        assert not session.unknown_effect_tainted
+        assert session.current_reentrancy_depth == 0
+        assert session.consumed_nested_steps == 0
+        for _ in range(2):
+            with pytest.raises(RuntimeError, match="cancelled|tainted"):
+                native_call(*arguments, session=session)
+        assert probes == [True]
+        assert session.consumed_nested_steps == 0
+
+
+@pytest.mark.parametrize("repeated", [False, True])
+@pytest.mark.parametrize("once", [False, True])
+def test_caught_integer_ownership_failure_refuses_outer_publication(repeated, once):
+    import threading
+
+    original_ident = threading.get_ident
+    marker = LookupError("nested integer ownership probe failed")
+    probes, calls = [], []
+
+    def failing_ident():
+        probes.append(True)
+        if repeated or len(probes) == 1:
+            raise marker
+        return original_ident()
+
+    with supervised_callback_session(max_nested_steps=100_000) as session:
+        def callback():
+            calls.append(True)
+            caught = None
+            threading.get_ident = failing_ident
+            try:
+                try:
+                    _native.integer_nth_root_fn(68, 3, session=session)
+                except BaseException as error:
+                    caught = error
+            finally:
+                threading.get_ident = original_ident
+            assert caught is marker
+            return 4
+
+        def invoke():
+            if once:
+                return session.invoke_once("integer-root", "owner", "args", 1, callback, ())
+            return session.invoke_fresh("integer-root", "owner", 1, callback, ())
+
+        for _ in range(2):
+            with pytest.raises(RuntimeError, match="unknown|cancelled"):
+                invoke()
+        assert calls == [True]
+        assert probes == [True]
+        assert session.cancelled and session.unknown_effect_tainted
+        assert session.current_reentrancy_depth == 0
+        assert session.cached_effect_count() == 0
+        assert session.invocations == 1
+        assert session.consumed_nested_steps == 0
+        assert all(row[3] != "ok" for row in session.trace())
+
+
+def test_foreign_thread_failure_preserves_the_owners_integer_request():
+    import threading
+
+    with supervised_callback_session(max_nested_steps=100_000) as session:
+        assert _native.integer_nth_root_fn(68, 3, session=session) == (4, False)
+        consumed = session.consumed_nested_steps
+        failures, results = [], []
+
+        def wrong_owner():
+            try:
+                results.append(_native.integer_nth_root_fn(125, 3, session=session))
+            except BaseException as error:
+                failures.append(error)
+
+        worker = threading.Thread(target=wrong_owner)
+        worker.start()
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+        assert results == [] and len(failures) == 1
+        assert isinstance(failures[0], RuntimeError)
+        assert "ownership violation" in str(failures[0])
+        assert not session.cancelled and not session.unknown_effect_tainted
+        assert session.consumed_nested_steps == consumed
+        assert session.current_reentrancy_depth == 0
+        assert session.invocations == 0 and session.cached_effect_count() == 0
+        assert _native.integer_nth_root_fn(68, 3, session=session) == (4, False)
+        assert session.consumed_nested_steps == 2 * consumed
