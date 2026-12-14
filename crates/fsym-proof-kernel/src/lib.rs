@@ -17,6 +17,7 @@
 pub mod capsule;
 pub mod claim;
 pub mod elementary_rational_definite;
+pub mod exponential_tail;
 pub mod groebner;
 pub mod hermitian_inertia;
 pub mod integer_hermite;
