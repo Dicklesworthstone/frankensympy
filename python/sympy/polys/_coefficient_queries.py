@@ -14,7 +14,7 @@ from ..core import (
     _lift_native_result, _native, _native_expr,
     _surface_binding_key, _symbol_binding,
 )
-from ..core._function_capabilities import _owner_matches, _owner_record
+from ..core._function_capabilities import _implementation, _owner_matches, _owner_record
 from . import _finitefield as retained
 from ._evaluation_owners import require_original_owners
 from .polyerrors import CoercionFailed, DomainError, PolynomialError
@@ -24,6 +24,7 @@ _NATIVE_TERMS = getattr(_native, "polynomial_terms_native", None)
 _NATIVE_GENERIC = getattr(_native, "polynomial_query_generic_source_native", None)
 _POLY_OWNERS = ()
 _MRO = type.__dict__["__mro__"]
+_DICT = type.__dict__["__dict__"]
 _VALUE_SLOT = Basic.__dict__["_value"]
 _SESSION_TYPE = _native.SupervisedCallbackSession
 _SESSION_CHARGE = _SESSION_TYPE.charge_nested_steps_atomic
@@ -34,19 +35,42 @@ _SESSION_CANCELLED = _SESSION_TYPE.cancelled
 _SESSION_TAINTED = _SESSION_TYPE.unknown_effect_tainted
 
 
+def _projection_record(cls):
+    """Resolve the public expression projection without invoking descriptors."""
+    for owner in _MRO.__get__(cls):
+        namespace = _DICT.__get__(owner)
+        if "as_expr" in namespace:
+            return owner, _implementation(namespace["as_expr"])
+    return None, ()
+
+
+def _projection_matches(cls, recorded):
+    try:
+        owner, implementation = _projection_record(cls)
+    except ValueError:
+        return False
+    expected_owner, expected = recorded
+    return (owner is expected_owner and len(implementation) == len(expected)
+            and all(actual is previous for actual, previous in zip(implementation, expected)))
+
+
 def register_poly_owners(*classes):
     global _POLY_OWNERS
     if _POLY_OWNERS:
         raise RuntimeError("polynomial query owners were already registered")
-    _POLY_OWNERS = tuple((cls, _MRO.__get__(cls), _owner_record(cls)) for cls in classes)
+    # Function capability records cover scalar hooks but intentionally omit
+    # as_expr. Bind its resolved owner and body separately: public Poly
+    # results must retain their expression projection through publication.
+    _POLY_OWNERS = tuple((cls, _MRO.__get__(cls), _owner_record(cls), _projection_record(cls))
+                         for cls in classes)
 
 
 def _interfaces(*, native=True):
     require_original_owners()
-    for cls, parents, record in _POLY_OWNERS:
+    for cls, parents, record, projection in _POLY_OWNERS:
         current = _MRO.__get__(cls)
         if (len(current) != len(parents) or any(a is not b for a, b in zip(current, parents))
-                or not _owner_matches(cls, record)):
+                or not _owner_matches(cls, record) or not _projection_matches(cls, projection)):
             raise TypeError("coefficient queries require original built-in polynomial owners")
     if native:
         for name, original in (("polynomial_terms_native", _NATIVE_TERMS),

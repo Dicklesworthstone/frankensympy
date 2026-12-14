@@ -555,3 +555,64 @@ def test_final_publication_callback_cannot_cancel_or_change_interface_owners(mon
         with pytest.raises(error, match="cancelled|original"):
             left.subresultants(right)
         assert changed
+
+
+@native_only
+@pytest.mark.parametrize("cls, owner, mutation", (
+    (sp.Poly, sp.Poly, "replacement"),
+    (sp.Poly, sp.Poly, "code"),
+    (sp.PurePoly, sp.Poly, "replacement"),
+    (sp.PurePoly, sp.Poly, "code"),
+    (sp.PurePoly, sp.PurePoly, "replacement"),
+    (sp.PurePoly, sp.PurePoly, "same_function"),
+))
+def test_final_publication_retains_expression_projection_owner_and_body(
+        monkeypatch, cls, owner, mutation):
+    from sympy.polys import _subresultants
+
+    x = sp.Symbol("x")
+    left, right = cls(x**2 + 1, x), cls(x**2 - 1, x)
+    projection = sp.Poly.__dict__["as_expr"]
+    unchanged = _subresultants._Publication.unchanged
+    changed = False
+
+    def replacement(self):
+        return 99
+
+    def mutate(publication):
+        nonlocal changed
+        unchanged(publication)
+        if not changed:
+            changed = True
+            if mutation == "code":
+                monkeypatch.setattr(projection, "__code__", replacement.__code__)
+                assert sp.Poly.__dict__["as_expr"] is projection
+            elif mutation == "same_function":
+                # Identical function identity still changes inherited MRO ownership.
+                monkeypatch.setattr(owner, "as_expr", projection)
+                assert owner.__dict__["as_expr"] is projection
+            else:
+                monkeypatch.setattr(owner, "as_expr", replacement)
+
+    monkeypatch.setattr(_subresultants._Publication, "unchanged", mutate)
+    with pytest.raises(TypeError, match="original.*polynomial owners"):
+        left.subresultants(right)
+    assert changed
+
+
+@native_only
+@pytest.mark.parametrize("cls", CLASSES)
+def test_polynomial_expression_projection_admission_never_invokes_descriptors(monkeypatch, cls):
+    x = sp.Symbol("x")
+    polynomial = cls(x**2 + 1, x)
+    calls = []
+
+    class ForbiddenProjection:
+        def __get__(self, instance, owner):
+            calls.append(True)
+            raise AssertionError("projection descriptor executed during owner admission")
+
+    monkeypatch.setattr(cls, "as_expr", ForbiddenProjection())
+    with pytest.raises(TypeError, match="original.*polynomial owners"):
+        polynomial.coeffs()
+    assert calls == []
