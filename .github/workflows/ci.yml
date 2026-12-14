@@ -143,6 +143,7 @@ jobs:
           test_files = [Path(name).resolve() for name in (
               "python/tests/test_polynomial_calculus.py",
               "python/tests/test_polynomial_arithmetic.py",
+              "python/tests/test_polynomial_normalization.py",
           )]
           venv.EnvBuilder(with_pip=True).create(directory)
           interpreter = directory / "bin" / "python"
@@ -244,6 +245,7 @@ jobs:
               "python/tests/test_polynomial_interpolation.py",
               "python/tests/test_polynomial_calculus.py",
               "python/tests/test_polynomial_arithmetic.py",
+              "python/tests/test_polynomial_normalization.py",
           ]))
           PY
       - name: Public polynomial matrix and complex-root regressions

@@ -46,3 +46,7 @@ class GeneratorsNeeded(GeneratorsError):
 
 class ExactQuotientFailed(PolynomialError):
     """Polynomial division has a nonzero remainder."""
+
+
+class ComputationFailed(BasePolynomialError):
+    """A polynomial operation cannot infer the generators it requires."""

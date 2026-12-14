@@ -253,52 +253,6 @@ def _coordinates(values, count):
 _NORMALIZATIONS = ("content", "primitive", "clear_denoms", "clear_denoms_to_ring")
 
 
-def _normalize_rational(state, rows, operation, session):
-    """Normalize the checked sparse support in its original ordered ring."""
-    from math import gcd, lcm
-    from ..core import Rational
-
-    common_num, common_den = 0, 1
-    for _, coefficient in rows:
-        p, q = coefficient.p, coefficient.q
-        _charge(session, 1 + (abs(p).bit_length() + q.bit_length() + common_den.bit_length()) // 64)
-        common_num = gcd(common_num, p)
-        common_den = lcm(common_den, q)
-        if common_den.bit_length() > 4096:
-            raise ValueError("polynomial content denominator exceeds 4096 bits")
-    content = Rational(common_num, common_den)
-    if operation == "content":
-        return content
-
-    # Clearing denominators multiplies by their lcm. A primitive part
-    # additionally divides every numerator by their nonnegative gcd.
-    primitive = operation == "primitive"
-    if not primitive and common_den == 1 and (
-        not state.namespace["_domain_given"] or state.namespace["_domain"] == "ZZ"
-    ):
-        return Integer(1), state.polynomial
-    divisor = (common_num or 1) if primitive else 1
-    terms = []
-    for powers, coefficient in rows:
-        _charge(session, len(powers) + 1)
-        value = (coefficient.p // divisor) * (common_den // coefficient.q)
-        if value.bit_length() > 4096:
-            raise ValueError("normalized polynomial coefficient exceeds 4096 bits")
-        if value:
-            factors = [gen if exponent == 1 else gen**exponent
-                       for gen, exponent in zip(state.gens, powers) if exponent]
-            terms.append(Mul(Integer(value), *factors) if factors else Integer(value))
-    expression = Add(*terms) if terms else Integer(0)
-    if operation == "clear_denoms_to_ring":
-        domain = "ZZ"
-    elif state.namespace["_domain_given"]:
-        domain = state.namespace["_domain"]
-    else:
-        domain = "QQ" if common_den != 1 else "ZZ"
-    result = type(state.polynomial)(expression, *state.gens, domain=domain)
-    return (content if primitive else Integer(common_den)), result
-
-
 def _query_result(operation, rows, count, coordinates, session):
     if operation == "terms":
         return rows
@@ -326,6 +280,9 @@ def _query_result(operation, rows, count, coordinates, session):
 
 def query(polynomial, operation, argument=None, order=None):
     """Read a coefficient view while retaining source and query controls."""
+    if operation in _NORMALIZATIONS:
+        from ._normalization import normalize
+        return normalize(polynomial, operation)
     session = _active_callback_session()
     if session is not None and type(session) is not _SESSION_TYPE:
         raise TypeError("coefficient queries require an original SupervisedCallbackSession")
@@ -358,10 +315,6 @@ def _query(polynomial, operation, argument, order, session):
 
     legacy = _legacy_selected(state, legacy_domain)
     if legacy:
-        if operation in _NORMALIZATIONS:
-            _state_unchanged(state)
-            _current(session)
-            return NotImplemented
         if order != "lex":
             raise NotImplementedError("parameter coefficient queries currently support lex order")
         # This is the existing unverified coefficient surface, selected from
@@ -437,10 +390,7 @@ def _query(polynomial, operation, argument, order, session):
                 for monomial, coefficient in raw]
     rows = rows or [((0,) * len(state.gens), Integer(0))]
     unchanged()
-    if operation in _NORMALIZATIONS:
-        result = _normalize_rational(state, rows, operation, session)
-    else:
-        result = _query_result(operation, rows, len(state.gens), powers, session)
+    result = _query_result(operation, rows, len(state.gens), powers, session)
     unchanged()
     return result
 

@@ -26,7 +26,7 @@ from ..core import (
     _wrap,
 )
 # Eagerly retain builtin implementations before the first lazy eval import.
-from . import _arithmetic, _calculus, _coefficient_queries, _composition, _evaluation_owners, _interpolation, _reduced
+from . import _arithmetic, _calculus, _coefficient_queries, _composition, _evaluation_owners, _interpolation, _normalization, _reduced
 
 
 _GENS_ORDER = {
@@ -482,10 +482,21 @@ class Poly(Basic):
             return cls(poly, *gens, **kwargs)
         return cls(poly.as_expr(), *(gens or poly.gens), **kwargs)
 
-    def monic(self) -> "Poly":
-        """Return the monic associate of this polynomial."""
+    def monic(self, auto: bool = True) -> "Poly":
+        """Normalize the leading coefficient in the complete ordered ring.
+
+        Exact ZZ coefficients promote to QQ by default. With ``auto=False``,
+        every coefficient must be exactly divisible in the original domain.
+        """
+        if type(auto) is not bool:
+            raise TypeError("auto must be a bool")
         if _finitefield.is_finite(self):
             return _finitefield.operation(self, "monic")
+        exact = _normalization.normalize(self, "monic", auto=auto)
+        if exact is not NotImplemented:
+            return exact
+        if not auto:
+            raise NotImplementedError("generic polynomial monic with auto=False is unsupported")
         if self._parametric:
             lc = self.leading_coeff()
             out = Integer(0)
@@ -1524,11 +1535,9 @@ def EC(f: Any, *gens: Any) -> Any:
     return p.EC()
 
 
-def monic(f: Any) -> Any:
-    """Return monic polynomial."""
-    if not isinstance(f, Poly):
-        return Poly(f).monic().as_expr()
-    return f.monic()
+def monic(f: Any, *gens: Any, **args: Any) -> Any:
+    """Return a monic expression or Poly in the selected ordered ring."""
+    return _normalization.monic_entry(f, gens, args)
 
 
 def gcd(a: Any, b: Any, *gens: Any, **kwargs: Any) -> Any:
