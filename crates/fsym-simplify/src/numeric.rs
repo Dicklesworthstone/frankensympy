@@ -1314,6 +1314,25 @@ impl<M: BudgetMeter + ?Sized> Normalizer<'_, M> {
                 self.charge(name.len(), name.len(), 1)?;
                 Ok(Expr::Function(name.clone(), arguments))
             }
+            Expr::Function(name, values)
+                if matches!(name.as_str(), "_fsym_min_select" | "_fsym_max_select")
+                    && !values.is_empty()
+                    && values.len() % 2 == 0 =>
+            {
+                // The first half chooses a numerical branch. Preserve each
+                // original operation and domain exactly; normalizing it can
+                // change a binary64 winner. Only derivative values normalize.
+                let middle = values.len() / 2;
+                let mut arguments = self.buffer(values.len())?;
+                for source in &values[..middle] {
+                    arguments.push(self.clone_expr(source)?);
+                }
+                for derivative in &values[middle..] {
+                    arguments.push(self.normalize(derivative, depth + 1)?);
+                }
+                self.charge(name.len(), name.len(), 1)?;
+                Ok(Expr::Function(name.clone(), arguments))
+            }
             Expr::Function(name, arguments) => {
                 let arguments = self.normalize_children(arguments, depth)?;
                 if arguments.len() == 1 && arguments[0].is_zero() {

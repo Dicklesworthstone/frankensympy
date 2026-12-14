@@ -1821,6 +1821,34 @@ pub fn compiled_expression_matches_with_meter<M: BudgetMeter + ?Sized>(
                 }
                 Expr::Function(name, arguments) => {
                     admit_compilation_name(name, self.meter)?;
+                    if matches!(
+                        name.as_str(),
+                        "Min" | "Max" | "_fsym_min_select" | "_fsym_max_select"
+                    ) {
+                        let selection =
+                            matches!(name.as_str(), "_fsym_min_select" | "_fsym_max_select");
+                        if arguments.is_empty() || (selection && arguments.len() % 2 == 1) {
+                            return Err(CompileError::UnsupportedFunction(compilation_diagnostic(
+                                "nonempty Min/Max operands with equal selector halves",
+                                self.meter,
+                            )?));
+                        }
+                        // Independent ordered traversal binds every original
+                        // argument and derivative to the exact instruction.
+                        for argument in arguments {
+                            charge_compilation_work(self.meter, 1, 0, 0)?;
+                            if !self.visit(argument, depth + 1)? {
+                                return Ok(false);
+                            }
+                        }
+                        let operation = match name.as_str() {
+                            "Min" => CompiledOp::Min(arguments.len()),
+                            "Max" => CompiledOp::Max(arguments.len()),
+                            "_fsym_min_select" => CompiledOp::MinSelect(arguments.len() / 2),
+                            _ => CompiledOp::MaxSelect(arguments.len() / 2),
+                        };
+                        return self.take(operation);
+                    }
                     if name == "Piecewise" {
                         return self.piecewise(arguments, depth);
                     }

@@ -133,7 +133,13 @@ fn operation_fingerprint(operation: &CompiledOp) -> u64 {
     std::mem::discriminant(operation).hash(&mut hash);
     match operation {
         CompiledOp::LoadConst(value) | CompiledOp::Pow(value) => value.to_bits().hash(&mut hash),
-        CompiledOp::LoadVar(index) | CompiledOp::Add(index) | CompiledOp::Mul(index) => {
+        CompiledOp::LoadVar(index)
+        | CompiledOp::Add(index)
+        | CompiledOp::Mul(index)
+        | CompiledOp::Min(index)
+        | CompiledOp::Max(index)
+        | CompiledOp::MinSelect(index)
+        | CompiledOp::MaxSelect(index) => {
             index.hash(&mut hash);
         }
         _ => {}
@@ -144,7 +150,11 @@ fn operation_fingerprint(operation: &CompiledOp) -> u64 {
 fn arity(operation: &CompiledOp) -> Option<usize> {
     match operation {
         CompiledOp::LoadConst(_) | CompiledOp::LoadVar(_) => Some(0),
-        CompiledOp::Add(count) | CompiledOp::Mul(count) => Some(*count),
+        CompiledOp::Add(count)
+        | CompiledOp::Mul(count)
+        | CompiledOp::Min(count)
+        | CompiledOp::Max(count) => Some(*count),
+        CompiledOp::MinSelect(count) | CompiledOp::MaxSelect(count) => count.checked_mul(2),
         CompiledOp::PowPositive
         | CompiledOp::Atan2
         | CompiledOp::Atan2DerivativeY

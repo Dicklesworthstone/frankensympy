@@ -91,6 +91,13 @@ pub const RULE_DIFF_ABS_D1: &str = "diff_abs_d1_nonzero_real";
 pub const RULE_DIFF_SQRT: &str = "diff_sqrt";
 /// Formal real derivative on open regions where each reached predicate is stable.
 pub const RULE_DIFF_PIECEWISE: &str = "diff_piecewise_stable_real";
+/// Numeric-only branch derivatives for finite real extrema. A selector retains
+/// every original operand and is defined only where one operand strictly wins;
+/// this identity does not establish differentiability at a branch tie.
+pub const RULE_DIFF_EXTREMUM: &str = "diff_extremum_strict_real";
+/// Differentiate the values of a guarded extremum selector without changing
+/// its original source operands or the unique-winner domain obligation.
+pub const RULE_DIFF_EXTREMUM_SELECT: &str = "diff_extremum_select_strict_real";
 pub const RULE_DIFF_GENERAL: &str = "diff_general";
 
 /// Constructs the canonical diff application node: $\frac{\partial}{\partial \text{var}}(\text{expr})$.
@@ -179,9 +186,33 @@ fn reference_piecewise_branches(expr: &Expr) -> Option<&[Expr]> {
     }
 }
 
+fn reference_extremum_selection<'a>(
+    name: &str,
+    arguments: &'a [Expr],
+) -> Option<(&'a [Expr], &'a [Expr])> {
+    if matches!(name, "_fsym_min_select" | "_fsym_max_select")
+        && !arguments.is_empty()
+        && arguments.len().is_multiple_of(2)
+    {
+        Some(arguments.split_at(arguments.len() / 2))
+    } else {
+        None
+    }
+}
+
 fn classify_diff_rule_with_form(expr: &Expr, var: &Symbol, form: DerivativeForm) -> &'static str {
     if form == DerivativeForm::Numeric && reference_piecewise_branches(expr).is_some() {
         return RULE_DIFF_PIECEWISE;
+    }
+    if form == DerivativeForm::Numeric
+        && let Expr::Function(name, arguments) = expr
+    {
+        if matches!(name.as_str(), "Min" | "Max") && !arguments.is_empty() {
+            return RULE_DIFF_EXTREMUM;
+        }
+        if reference_extremum_selection(name, arguments).is_some() {
+            return RULE_DIFF_EXTREMUM_SELECT;
+        }
     }
     if form == DerivativeForm::Numeric
         && let Expr::Function(name, arguments) = expr
@@ -691,6 +722,16 @@ fn reference_eliminate_zero_products(expr: &Expr) -> Expr {
             name.clone(),
             vec![reference_eliminate_zero_products(&pair[0]), pair[1].clone()],
         ),
+        Expr::Function(name, arguments)
+            if reference_extremum_selection(name, arguments).is_some() =>
+        {
+            let (sources, values) = arguments.split_at(arguments.len() / 2);
+            let mut preserved = sources.to_vec();
+            preserved.extend(values.iter().map(reference_eliminate_zero_products));
+            // The source half selects an open branch and retains all original
+            // domains. Even zero-valued derivatives must not erase that half.
+            Expr::Function(name.clone(), preserved)
+        }
         Expr::Function(name, args) => Expr::Function(
             name.clone(),
             args.iter().map(reference_eliminate_zero_products).collect(),
@@ -989,6 +1030,39 @@ fn reference_unsimplified_diff_with<E>(
                 ));
             }
             Expr::Function(name.clone(), result)
+        }
+        Expr::Function(name, arguments)
+            if form == DerivativeForm::Numeric
+                && matches!(name.as_str(), "Min" | "Max")
+                && !arguments.is_empty() =>
+        {
+            let mut selection = arguments.clone();
+            for argument in arguments {
+                selection.push(reference_sub_derivative(argument, var)?);
+            }
+            Expr::Function(
+                if name == "Min" {
+                    "_fsym_min_select"
+                } else {
+                    "_fsym_max_select"
+                }
+                .to_string(),
+                selection,
+            )
+        }
+        Expr::Function(name, arguments)
+            if form == DerivativeForm::Numeric
+                && reference_extremum_selection(name, arguments).is_some() =>
+        {
+            let (sources, values) = arguments.split_at(arguments.len() / 2);
+            let mut selection = sources.to_vec();
+            for value in values {
+                selection.push(reference_sub_derivative(value, var)?);
+            }
+            // On a strict winning branch the selector is exactly that value.
+            // Differentiating the source comparison would invent a derivative
+            // of a switching surface; it must remain a guard instead.
+            Expr::Function(name.clone(), selection)
         }
         Expr::Function(name, args)
             if form == DerivativeForm::Symbolic
@@ -2392,6 +2466,32 @@ fn verify_rule_reduction_semantics_with<E: From<KernelError>>(
                 }).into());
             }
         }
+        RULE_DIFF_EXTREMUM | RULE_DIFF_EXTREMUM_SELECT => {
+            let valid_source = if let Expr::Function(name, arguments) = expr {
+                if rule_name == RULE_DIFF_EXTREMUM {
+                    matches!(name.as_str(), "Min" | "Max") && !arguments.is_empty()
+                } else {
+                    reference_extremum_selection(name, arguments).is_some()
+                }
+            } else {
+                false
+            };
+            if form != DerivativeForm::Numeric || !valid_source {
+                return Err((KernelError::InvalidDefinitionalReduction {
+                    rule_name: rule_name.to_string(),
+                    reason: "Extremum derivatives require their exact nonempty numeric source"
+                        .to_string(),
+                })
+                .into());
+            }
+            let expected = differentiate(expr, var, true)?;
+            if deriv != &expected {
+                return Err((KernelError::InvalidDefinitionalReduction {
+                    rule_name: rule_name.to_string(),
+                    reason: "Extremum derivative must preserve every ordered source operand and its independently differentiated branch value".to_string(),
+                }).into());
+            }
+        }
         RULE_DIFF_GENERAL => {
             // Unsupported derivatives are represented by the unevaluated
             // derivative term.  This establishes only reflexive equality; it
@@ -2530,6 +2630,179 @@ mod tests {
         let (deriv_y, tree_y) = verified_diff(&expr, &y);
         assert_eq!(deriv_y, Expr::from_i64(1));
         assert!(verify_diff_derivation(&tree_y, &expr, &y, &deriv_y).is_ok());
+    }
+
+    #[test]
+    fn numeric_extremum_proofs_preserve_all_sources_and_branch_derivatives() {
+        let variable = Symbol::new("extremum_proof_x");
+        let x = Expr::Sym(variable.clone());
+        let sources = vec![
+            x.clone(),
+            Expr::pow(x.clone(), Expr::from_i64(2)),
+            Expr::from_i64(3),
+        ];
+        for (name, selector) in [("Min", "_fsym_min_select"), ("Max", "_fsym_max_select")] {
+            let source = Expr::Function(name.to_string(), sources.clone());
+            let mut expected_arguments = sources.clone();
+            expected_arguments.extend([
+                Expr::from_i64(1),
+                Expr::Mul(vec![Expr::from_i64(2), x.clone()]),
+                Expr::from_i64(0),
+            ]);
+            let expected = Expr::Function(selector.to_string(), expected_arguments);
+            let (derivative, proof) = verified_numeric_diff(&source, &variable);
+            assert_eq!(derivative, expected);
+            verify_numeric_diff_derivation(&proof, &source, &variable, &derivative).unwrap();
+
+            let mut expected_second_arguments = sources.clone();
+            expected_second_arguments.extend([
+                Expr::from_i64(0),
+                Expr::from_i64(2),
+                Expr::from_i64(0),
+            ]);
+            let (second, second_proof) = verified_numeric_diff(&derivative, &variable);
+            assert_eq!(
+                second,
+                Expr::Function(selector.to_string(), expected_second_arguments)
+            );
+            verify_numeric_diff_derivation(&second_proof, &derivative, &variable, &second).unwrap();
+
+            let (third, third_proof) = verified_numeric_diff(&second, &variable);
+            let mut expected_third_arguments = sources.clone();
+            expected_third_arguments.extend([
+                Expr::from_i64(0),
+                Expr::from_i64(0),
+                Expr::from_i64(0),
+            ]);
+            assert_eq!(
+                third,
+                Expr::Function(selector.to_string(), expected_third_arguments)
+            );
+            verify_numeric_diff_derivation(&third_proof, &second, &variable, &third).unwrap();
+
+            // Current numeric selectors cannot be laundered into a historical
+            // recipe or an unconditional public symbolic derivative claim.
+            assert!(
+                verify_pre_atan2_numeric_diff_reduction(&source, &variable, &derivative).is_err()
+            );
+            assert!(
+                verify_pre_inverse_numeric_diff_reduction(&source, &variable, &derivative).is_err()
+            );
+            assert!(verify_legacy_numeric_diff_reduction(&source, &variable, &derivative).is_err());
+            let (symbolic, symbolic_proof) = verified_diff(&source, &variable);
+            assert_eq!(symbolic, make_diff_term(&source, &variable));
+            verify_diff_derivation(&symbolic_proof, &source, &variable, &symbolic).unwrap();
+        }
+    }
+
+    #[test]
+    fn numeric_extremum_verifier_rejects_coherently_forged_selectors() {
+        let variable = Symbol::new("extremum_forgery_x");
+        let x = Expr::Sym(variable.clone());
+        let twice_x = Expr::Mul(vec![Expr::from_i64(2), x.clone()]);
+        let source = Expr::Function("Min".to_string(), vec![x.clone(), twice_x.clone()]);
+        let valid_arguments = vec![
+            x.clone(),
+            twice_x.clone(),
+            Expr::from_i64(1),
+            Expr::from_i64(2),
+        ];
+        let forgeries = [
+            Expr::Function("_fsym_max_select".to_string(), valid_arguments),
+            Expr::Function(
+                "_fsym_min_select".to_string(),
+                vec![
+                    twice_x.clone(),
+                    x.clone(),
+                    Expr::from_i64(1),
+                    Expr::from_i64(2),
+                ],
+            ),
+            Expr::Function(
+                "_fsym_min_select".to_string(),
+                vec![x.clone(), twice_x, Expr::from_i64(2), Expr::from_i64(1)],
+            ),
+            Expr::Function(
+                "_fsym_min_select".to_string(),
+                vec![x.clone(), Expr::from_i64(1)],
+            ),
+            Expr::Function(
+                "_fsym_min_select".to_string(),
+                vec![x, Expr::from_i64(1), Expr::from_i64(2)],
+            ),
+            Expr::from_i64(1),
+            Expr::from_i64(0),
+        ];
+        for forged in forgeries {
+            // Rebuild the envelope to agree with the forgery. Rejection must
+            // come from the independent mathematical rule, not stale metadata.
+            let (claimed, tree) =
+                derivative_tree(&source, &variable, forged, DerivativeForm::Numeric);
+            assert!(matches!(
+                verify_numeric_diff_derivation(&tree, &source, &variable, &claimed),
+                Err(KernelError::InvalidDefinitionalReduction { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn numeric_extremum_cleanup_keeps_original_guard_domains() {
+        let variable = Symbol::new("extremum_domain_x");
+        let x = Expr::Sym(variable.clone());
+        let guarded_zero = Expr::Mul(vec![
+            Expr::from_i64(0),
+            Expr::pow(x.clone(), Expr::from_i64(-1)),
+        ]);
+        let source = Expr::Function("Max".to_string(), vec![guarded_zero.clone(), x.clone()]);
+        let expected = Expr::Function(
+            "_fsym_max_select".to_string(),
+            vec![
+                guarded_zero.clone(),
+                x.clone(),
+                Expr::from_i64(0),
+                Expr::from_i64(1),
+            ],
+        );
+        let (derivative, proof) = verified_numeric_diff(&source, &variable);
+        assert_eq!(derivative, expected);
+        assert_eq!(reference_eliminate_zero_products(&derivative), expected);
+        verify_numeric_diff_derivation(&proof, &source, &variable, &derivative).unwrap();
+
+        let erased = Expr::Function(
+            "_fsym_max_select".to_string(),
+            vec![Expr::from_i64(0), x, Expr::from_i64(0), Expr::from_i64(1)],
+        );
+        let (claimed, forged) =
+            derivative_tree(&source, &variable, erased, DerivativeForm::Numeric);
+        assert!(verify_numeric_diff_derivation(&forged, &source, &variable, &claimed).is_err());
+    }
+
+    #[test]
+    fn malformed_extremum_selectors_have_no_derivative_rule() {
+        let variable = Symbol::new("extremum_arity_x");
+        let x = Expr::Sym(variable.clone());
+        for source in [
+            Expr::Function("Min".to_string(), vec![]),
+            Expr::Function("Max".to_string(), vec![]),
+            Expr::Function("_fsym_min_select".to_string(), vec![]),
+            Expr::Function("_fsym_max_select".to_string(), vec![x.clone()]),
+            Expr::Function(
+                "_fsym_min_select".to_string(),
+                vec![x, Expr::from_i64(1), Expr::from_i64(2)],
+            ),
+        ] {
+            assert_eq!(
+                classify_diff_rule_with_form(&source, &variable, DerivativeForm::Numeric),
+                RULE_DIFF_GENERAL
+            );
+            let (claimed, proof) = derivative_tree(
+                &source,
+                &variable,
+                Expr::from_i64(0),
+                DerivativeForm::Numeric,
+            );
+            assert!(verify_numeric_diff_derivation(&proof, &source, &variable, &claimed).is_err());
+        }
     }
 
     #[test]

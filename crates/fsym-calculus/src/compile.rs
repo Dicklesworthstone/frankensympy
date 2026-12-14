@@ -539,6 +539,15 @@ pub enum CompiledOp {
     AsechSecondDerivative,
     AcschDerivative,
     AcschSecondDerivative,
+    /// Direct finite-real extrema, retaining every original operand. Appended
+    /// variants preserve the discriminants of existing binary artifacts.
+    Min(usize),
+    Max(usize),
+    /// A guarded derivative selector: n original operands followed by n
+    /// candidate derivative values. A unique strict original winner is
+    /// required; a tie never chooses an arbitrary derivative or subgradient.
+    MinSelect(usize),
+    MaxSelect(usize),
 }
 
 /// Bounded forward-only stack program evaluating an expression to an f64 value.
@@ -747,6 +756,25 @@ impl CompiledExpr {
                     return Err(EvalError::StackUnderflow);
                 }
                 Ok(depth - *count + 1)
+            }
+            CompiledOp::Min(count)
+            | CompiledOp::Max(count)
+            | CompiledOp::MinSelect(count)
+            | CompiledOp::MaxSelect(count) => {
+                if *count == 0 {
+                    return Err(EvalError::InvalidReductionArity {
+                        operation: "Min/Max",
+                    });
+                }
+                let arity = if matches!(op, CompiledOp::MinSelect(_) | CompiledOp::MaxSelect(_)) {
+                    count.checked_mul(2).ok_or(EvalError::DimensionOverflow)?
+                } else {
+                    *count
+                };
+                if depth < arity {
+                    return Err(EvalError::StackUnderflow);
+                }
+                Ok(depth - arity + 1)
             }
             CompiledOp::Pow(exponent) => {
                 if !exponent.is_finite() {
@@ -1123,6 +1151,31 @@ impl CompiledExpr {
             }
             Expr::Function(name, args) => {
                 admit_compilation_name(name, meter)?;
+                if matches!(
+                    name.as_str(),
+                    "Min" | "Max" | "_fsym_min_select" | "_fsym_max_select"
+                ) {
+                    let selector = name.starts_with("_fsym_");
+                    if args.is_empty() || (selector && args.len() % 2 != 0) {
+                        return Err(CompileError::UnsupportedFunction(compilation_diagnostic(
+                            "Min/Max requires nonempty operands and paired derivative selectors",
+                            meter,
+                        )?));
+                    }
+                    // Do not rewrite extrema through addition/subtraction:
+                    // that would overflow finite large operands and could
+                    // erase the domain of an unselected original child.
+                    for arg in args {
+                        Self::compile_recursive(arg, var_map, ops, depth + 1, meter)?;
+                    }
+                    let operation = match name.as_str() {
+                        "Min" => CompiledOp::Min(args.len()),
+                        "Max" => CompiledOp::Max(args.len()),
+                        "_fsym_min_select" => CompiledOp::MinSelect(args.len() / 2),
+                        _ => CompiledOp::MaxSelect(args.len() / 2),
+                    };
+                    return Self::push_op(ops, operation, meter);
+                }
                 if name == "Piecewise" {
                     return Self::compile_piecewise(args, var_map, ops, depth, meter);
                 }
@@ -1554,6 +1607,59 @@ impl CompiledExpr {
                         prod *= stack.pop().ok_or(EvalError::StackUnderflow)?;
                     }
                     stack.push(prod);
+                }
+                CompiledOp::Min(count)
+                | CompiledOp::Max(count)
+                | CompiledOp::MinSelect(count)
+                | CompiledOp::MaxSelect(count) => {
+                    let selector =
+                        matches!(op, CompiledOp::MinSelect(_) | CompiledOp::MaxSelect(_));
+                    let maximum = matches!(op, CompiledOp::Max(_) | CompiledOp::MaxSelect(_));
+                    let arity = if selector {
+                        count.checked_mul(2).ok_or(EvalError::DimensionOverflow)?
+                    } else {
+                        *count
+                    };
+                    if *count == 0 {
+                        return Err(EvalError::InvalidReductionArity {
+                            operation: "Min/Max",
+                        });
+                    }
+                    let start = stack
+                        .len()
+                        .checked_sub(arity)
+                        .ok_or(EvalError::StackUnderflow)?;
+                    let values = &stack[start..];
+                    let mut winner = 0usize;
+                    let mut tied = false;
+                    for (index, value) in values.iter().enumerate() {
+                        charge_evaluation_steps(meter, 1)?;
+                        // f64::min/max alone suppress NaN. Check all operands,
+                        // including losing derivatives, before any selection.
+                        if !value.is_finite() {
+                            return Err(EvalError::NonFiniteValue);
+                        }
+                        if index < *count && index != 0 {
+                            if (maximum && *value > values[winner])
+                                || (!maximum && *value < values[winner])
+                            {
+                                winner = index;
+                                tied = false;
+                            } else if *value == values[winner] {
+                                tied = true;
+                            }
+                        }
+                    }
+                    if tied && (smooth_only || selector) {
+                        return Err(EvalError::NonsmoothSource(if maximum {
+                            "Max"
+                        } else {
+                            "Min"
+                        }));
+                    }
+                    let result = values[winner + if selector { *count } else { 0 }];
+                    stack.truncate(start);
+                    stack.push(result);
                 }
                 CompiledOp::Neg => {
                     let v = stack.pop().ok_or(EvalError::StackUnderflow)?;

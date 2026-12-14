@@ -314,6 +314,39 @@ fn diff_unsimplified_using<E>(
             diff_subs(expr, args, var)
         }
         Expr::Function(name, args) => {
+            if stable_coth && matches!(name.as_str(), "Min" | "Max") && !args.is_empty() {
+                // Retain the exact comparison sources separately from their
+                // derivatives. Value evaluation may accept a tie; every
+                // derivative selector requires a unique strict winner.
+                let mut selected = args.clone();
+                for argument in args {
+                    selected.push(diff(argument, var)?);
+                }
+                return Ok(Expr::Function(
+                    if name == "Min" {
+                        "_fsym_min_select"
+                    } else {
+                        "_fsym_max_select"
+                    }
+                    .into(),
+                    selected,
+                ));
+            }
+            if stable_coth
+                && matches!(name.as_str(), "_fsym_min_select" | "_fsym_max_select")
+                && !args.is_empty()
+                && args.len() % 2 == 0
+            {
+                // On each strict open branch the selector is locally fixed.
+                // Higher derivatives retain the original comparison forest;
+                // differentiating it would introduce a spurious chain factor.
+                let count = args.len() / 2;
+                let mut selected = args[..count].to_vec();
+                for value in &args[count..] {
+                    selected.push(diff(value, var)?);
+                }
+                return Ok(Expr::Function(name.clone(), selected));
+            }
             // If all arguments are independent of var, then by the chain rule d(f(args))/d(var) = 0.
             if name != "Derivative" && name != "diff" {
                 let mut constant = true;
@@ -1239,6 +1272,16 @@ fn eliminate_zero_products(expr: &Expr) -> Expr {
             name.clone(),
             vec![eliminate_zero_products(&pair[0]), pair[1].clone()],
         ),
+        Expr::Function(name, args)
+            if matches!(name.as_str(), "_fsym_min_select" | "_fsym_max_select")
+                && !args.is_empty()
+                && args.len() % 2 == 0 =>
+        {
+            let middle = args.len() / 2;
+            let mut selected = args[..middle].to_vec();
+            selected.extend(args[middle..].iter().map(eliminate_zero_products));
+            Expr::Function(name.clone(), selected)
+        }
         Expr::Function(name, args) => Expr::Function(
             name.clone(),
             args.iter().map(eliminate_zero_products).collect(),
