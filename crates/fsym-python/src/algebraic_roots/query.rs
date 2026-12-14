@@ -129,11 +129,50 @@ fn rational(value: Option<&PyExpr>, meter: &mut impl BudgetMeter) -> PyResult<Op
     }))
 }
 
+enum CheckedComplexDecimals {
+    Algebraic(fsym_solvers::complex_roots::VerifiedComplexRoots),
+    Disks(fsym_core::complex_root_decimals::ComplexRootDecimalCertificate),
+}
+
+impl CheckedComplexDecimals {
+    fn len(&self) -> usize {
+        match self {
+            Self::Algebraic(receipt) => receipt.roots().len(),
+            Self::Disks(receipt) => receipt.roots().len(),
+        }
+    }
+
+    fn row(&self, index: usize) -> (&str, &str, usize) {
+        match self {
+            Self::Algebraic(receipt) => {
+                let root = &receipt.roots()[index];
+                (
+                    root.real().decimal(),
+                    root.imaginary().decimal(),
+                    root.multiplicity(),
+                )
+            }
+            Self::Disks(receipt) => {
+                let root = &receipt.roots()[index];
+                (
+                    root.real_decimal(),
+                    root.imaginary_decimal(),
+                    root.multiplicity(),
+                )
+            }
+        }
+    }
+}
+
 /// Complete bounded complex roots of exact rational coefficient input.
 ///
 /// The native composition checks both real equations, complete algebraic
 /// coordinate coverage, original multiplicities and component rounding before
-/// this bridge copies any decimal output. Both phases share the captured
+/// this bridge copies any decimal output. Sources outside that RUR degree
+/// envelope may use independently checked factor disks and endpoint rounding.
+/// Only a degree capability refusal selects that second lane: operational
+/// failures remain terminal, and both attempts retain the original meters.
+/// Both phases share the captured
 /// request's cumulative work ledger when one is active. Returned strings are
 /// rounded values, not a portable certificate or an exact complex-root order.
 #[pyfunction]
@@ -144,6 +183,10 @@ pub fn complex_roots_decimal_native(
     digits: u32,
     session: Option<PyRef<'_, PySupervisedCallbackSession>>,
 ) -> PyResult<Vec<(String, String, usize)>> {
+    use fsym_solvers::complex_root_disk_decimals::metered_complex_root_disk_decimals;
+    use fsym_solvers::complex_root_isolation::{
+        DEFAULT_COMPLEX_ROOT_ITERATIONS, MAX_COMPLEX_ROOT_ISOLATION_DEGREE,
+    };
     use fsym_solvers::complex_roots::{
         ComplexRootError, MAX_COMPLEX_ROOT_INPUT_DEGREE, metered_complex_root_decimals,
     };
@@ -161,35 +204,48 @@ pub fn complex_roots_decimal_native(
         // Reserve those copies before extracting Python-owned expressions.
         charge(&mut generator, values.len() + 1, (values.len() + 1) * 2048)?;
         let coefficients = super::coefficients(values)?;
-        let checked = metered_complex_root_decimals(
+        let checked = match metered_complex_root_decimals(
             &coefficients,
             digits,
             &mut generator,
             &mut verifier,
-        )
-        .map_err(|error| match error {
-            ComplexRootError::UnsupportedDistinctDegree => PyNotImplementedError::new_err(
-                "high-precision mixed or nonreal nroots requires rational factors of degree at most four",
-            ),
-            other => crate::to_value_error(other),
-        })?;
-        let bytes = checked.roots().iter().try_fold(0usize, |total, root| {
+        ) {
+            Ok(receipt) => Ok(CheckedComplexDecimals::Algebraic(receipt)),
+            Err(ComplexRootError::UnsupportedDistinctDegree)
+                if coefficients.len() <= MAX_COMPLEX_ROOT_ISOLATION_DEGREE + 1 =>
+            {
+                metered_complex_root_disk_decimals(
+                    &coefficients,
+                    digits,
+                    DEFAULT_COMPLEX_ROOT_ITERATIONS,
+                    &mut generator,
+                    &mut verifier,
+                )
+                .map(CheckedComplexDecimals::Disks)
+                .map_err(crate::to_value_error)
+            }
+            Err(error) => Err(match error {
+                ComplexRootError::UnsupportedDistinctDegree => PyNotImplementedError::new_err(
+                    "high-precision mixed or nonreal nroots requires degree at most 32 or rational factors of degree at most four",
+                ),
+                other => crate::to_value_error(other),
+            }),
+        }?;
+        let bytes = (0..checked.len()).try_fold(0usize, |total, index| {
+            let (real, imaginary, _) = checked.row(index);
             total
-                .checked_add(root.real().decimal().len())
-                .and_then(|value| value.checked_add(root.imaginary().decimal().len()))
+                .checked_add(real.len())
+                .and_then(|value| value.checked_add(imaginary.len()))
         });
         let bytes = bytes.ok_or_else(|| PyValueError::new_err("complex root output overflow"))?;
-        charge(&mut generator, checked.roots().len() + 1, bytes + 1024)?;
+        charge(&mut generator, checked.len() + 1, bytes + 1024)?;
         let mut result = Vec::new();
         result
-            .try_reserve_exact(checked.roots().len())
+            .try_reserve_exact(checked.len())
             .map_err(|_| PyValueError::new_err("complex root output allocation refused"))?;
-        for root in checked.roots() {
-            result.push((
-                root.real().decimal().to_owned(),
-                root.imaginary().decimal().to_owned(),
-                root.multiplicity(),
-            ));
+        for index in 0..checked.len() {
+            let (real, imaginary, multiplicity) = checked.row(index);
+            result.push((real.to_owned(), imaginary.to_owned(), multiplicity));
         }
         generator.checkpoint().map_err(crate::to_value_error)?;
         verifier.checkpoint().map_err(crate::to_value_error)?;

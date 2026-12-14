@@ -3932,7 +3932,11 @@ limits.
 
 `nroots` and `Poly.nroots` now support 16–512 significant digits for bounded
 exact QQ/ZZ univariate polynomials. All-real root sets admit degree at most
-64; mixed and nonreal root sets admit degree at most four.
+64. Mixed and nonreal root sets admit original degree at most 32 through
+independently checked complex disks, including irreducible factors above
+degree four and repeated roots. The existing algebraic-coordinate lane also
+admits degree at most 64 when exact rational factors each have degree at most
+four and its bounded factorization succeeds.
 
 ```python
 from sympy import Poly, Symbol, nroots
@@ -3944,6 +3948,9 @@ assert len(repeated) == 4
 complex_pair = nroots(x**2 + 2, n=80)
 mixed = Poly((x - 2)**2 * (x**2 + 1), x).nroots(n=60)
 assert len(complex_pair) == 2 and len(mixed) == 4
+quintic = nroots(x**5 - 2, n=70)
+repeated_quintic = Poly((x**5 - 2)**2, x).nroots(n=35)
+assert len(quintic) == 5 and len(repeated_quintic) == 10
 ```
 
 Native exact isolation establishes the complete real root count, ordering
@@ -3954,7 +3961,7 @@ rounding, including finite values outside binary64's range. Results retain
 their decimal text and requested precision; they are rounded approximations,
 not enclosing intervals or portable certificates.
 
-For a mixed or nonreal root set, the native lane first removes repeated
+For a mixed or nonreal root set, the algebraic-coordinate lane first removes repeated
 factors from a candidate root source. Independent exact divisibility checks
 in both directions establish that the original and reduced polynomials
 have the same roots. It then splits that source into exact real and imaginary
@@ -3963,12 +3970,25 @@ the complete set of algebraic coordinate pairs. Separate derivative checks
 recover original multiplicities, whose sum must equal the original polynomial
 degree. Real and
 imaginary components are then rounded from checked exact enclosures.
+
+If that lane explicitly refuses its degree envelope, original degree at most
+32 may use the complex-disk lane. A bounded square-free decomposition proposes
+factors and multiplicities. The independent checker reconstructs the complete
+original polynomial, proves complete simple-root coverage within each factor,
+and checks separation across factors. It then rounds both exact rational
+component bounds of each disk; a component is returned only when those bounds
+agree on the requested decimal. Exact polynomial symmetries prove axis-zero
+components. Floating seeds are only proposals; small numerical components are
+never silently erased. A decimal boundary that cannot be resolved within the
+bounded refinement allowance returns no partial result.
+
 Returned roots are displayed with real roots first, followed by the rounded
 real and imaginary components; this is not an exact algebraic ordering claim.
 
-Coefficients admit at most 4096 bits. Mixed or nonreal root sets above degree
-four refuse explicitly at these precisions, without returning an incomplete
-real subset. The existing path for requests up to
+The unsplit and disk lanes admit coefficients of at most 4096 bits; the
+factorwise algebraic-coordinate lane has a 2048-bit coefficient envelope.
+Sources outside the applicable degree, height or refinement bounds refuse
+explicitly, without returning an incomplete real subset. The existing path for requests up to
 15 digits remains available. High precision requests accept only the default
 `maxsteps=50`: the exact algorithm uses its existing bounded native work
 and refinement limits, rather than fifty numerical iterations. Nondefault
@@ -3976,7 +3996,8 @@ and refinement limits, rather than fifty numerical iterations. Nondefault
 root. Imaginary components disappear only when exact algebraic checks prove
 they are zero; tiny nonzero components are retained. The complex composition's
 generation, independent checks, refinement and public lifting charge the
-captured request cumulatively. The existing real-root preflight retains its
+captured request cumulatively, including both attempts when a degree refusal
+selects the disk lane. The existing real-root preflight retains its
 own native bounds. Resource exhaustion or cancellation remains terminal.
 
 The [numeric continuation record](artifacts/audit/2026-11-26-numeric-continuation-progress.json)

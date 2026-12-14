@@ -623,10 +623,17 @@ def _high_precision_nroots(source, digits, maxsteps):
     2048-bit coefficient and bounded-factorization envelope. The original
     product, coprimality, multiplicities and per-factor coordinate ownership
     are independently checked. The unsplit path retains its 4096-bit bound.
-    Repeated factors do not enlarge the individual real systems. No binary64
-    candidate or numerical imaginary-part cleanup participates.
+    Repeated factors do not enlarge the individual real systems. If that
+    representation explicitly refuses its degree envelope, original degree
+    at most 32 may instead use complete exact complex-root disks. Independent
+    product and disjointness checks establish every original multiplicity;
+    exact component bounds must agree on each reported decimal. Floating
+    seeds only propose disks. Exact symmetry establishes zero components;
+    numerical imaginary-part cleanup never grants acceptance.
     Each native operation retains its fixed work/growth/refinement envelope;
-    the complex composition also charges the active request cumulatively.
+    the complex composition also charges the active request cumulatively,
+    including the first representation attempt. Exhaustion, cancellation and
+    arithmetic failures never select a fresh algorithm or reset accounting.
     This adapter does not claim one native budget across the older real-root
     preflight and the new complex composition.
     """

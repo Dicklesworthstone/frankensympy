@@ -91,16 +91,26 @@ def test_linear_rational_half_even_ties_remain_exact(offset, rounded_offset):
     assert values(result) == [expected]
 
 
-@pytest.mark.parametrize("polynomial", [lambda x: x**5-2, lambda x: x**6-2])
-def test_unsupported_nonreal_degree_refuses_before_any_decimal_publication(monkeypatch, polynomial):
-    import sympy.core as core
+@pytest.mark.parametrize("degree", [5, 6])
+def test_higher_degree_nonreal_roots_publish_the_complete_set_not_a_real_subset(degree):
     x = s.Symbol("incomplete_real_subset")
-    source = polynomial(x)
-    def forbidden(*args, **kwargs):
-        raise AssertionError("a partial real-root list reached decimal publication")
-    monkeypatch.setattr(core, "_format_decimal", forbidden)
-    with pytest.raises(NotImplementedError, match="nonreal.*degree at most four"):
-        s.nroots(source, n=30)
+    roots = s.nroots(x**degree-2, n=30)
+    assert len(roots) == degree
+    components = [(Decimal(str(real)), Decimal(str(imaginary)))
+                  for real, imaginary in (root.as_real_imag() for root in roots)]
+    real_roots = [real for real, imaginary in components if imaginary == 0]
+    with localcontext() as context:
+        context.prec = 70
+        radius = Decimal(1)
+        for _ in range(20):
+            radius = ((degree-1)*radius + Decimal(2)/radius**(degree-1))/degree
+        context.prec = 30
+        radius = +radius
+    expected = [radius] if degree % 2 else [radius.copy_negate(), radius]
+    assert real_roots == expected
+    assert len(components) - len(real_roots) == 4
+    for real, imaginary in components:
+        assert (real, imaginary.copy_negate()) in components
 
 
 @pytest.mark.parametrize("maxsteps", [0, 1, 49, 51, 1000])

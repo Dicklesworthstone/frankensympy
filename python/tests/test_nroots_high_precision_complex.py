@@ -275,11 +275,14 @@ def test_native_complex_input_bounds_refuse_incomplete_or_unbounded_requests(coe
         _native.complex_roots_decimal_native(source, 30)
 
 
-def test_native_complex_distinct_degree_refusal_keeps_its_own_error_type():
-    # x**5-2 is irreducible by Eisenstein, so no admitted low-degree factors exist.
+def test_native_complex_degree_extension_accepts_the_previous_quintic_refusal():
+    # x**5-2 is irreducible by Eisenstein. The new independently checked disk
+    # path covers this formerly unsupported source without low-degree factors.
     source = [_native_expr(s.Integer(value)) for value in (-2, 0, 0, 0, 0, 1)]
-    with pytest.raises(NotImplementedError, match="rational factors of degree at most four"):
-        _native.complex_roots_decimal_native(source, 30)
+    rows = _native.complex_roots_decimal_native(source, 30)
+    assert len(rows) == 5
+    assert sum(multiplicity for _, _, multiplicity in rows) == 5
+    assert sum(imaginary == "0" for _, imaginary, _ in rows) == 1
 
 
 def test_native_complex_precision_failure_is_terminal():
