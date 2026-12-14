@@ -182,6 +182,8 @@ jobs:
         run: |
           cargo test --locked -p fsym-core --test complex_root_disks -j1
           cargo test --locked -p fsym-solvers --test complex_root_isolation -j1
+          cargo test --locked -p fsym-core --test complex_root_decimals -j1
+          cargo test --locked -p fsym-solvers --test complex_root_disk_decimals -j1
       - name: Certified convergent rational tails
         run: |
           cargo test --locked -p fsym-proof-kernel --test rational_compactification -j1
