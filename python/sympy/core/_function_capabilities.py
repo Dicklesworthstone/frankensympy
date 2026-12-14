@@ -27,7 +27,7 @@ _SEMANTIC_NAMES = frozenset({
     "_value", "_surface_args", "_struct_args",
     "__new__", "__init__", "__getattribute__", "__getattr__", "__setattr__",
     "__delattr__", "__eq__", "__hash__", "__call__", "__instancecheck__",
-    "__subclasscheck__", "_prop_handler",
+    "__subclasscheck__", "_prop_handler", "_pick_greater",
 })
 _IDENTITY_NAMES = (
     "__eq__", "__ne__", "__hash__", "_hashable_content",

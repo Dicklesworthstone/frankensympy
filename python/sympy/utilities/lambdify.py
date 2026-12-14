@@ -68,7 +68,7 @@ _CLOSED_NATIVE_FUNCTIONS = {
     "coth": "coth", "sech": "sech", "csch": "csch",
     "asinh": "asinh", "acosh": "acosh", "atanh": "atanh",
     "acoth": "acoth", "asech": "asech", "acsch": "acsch",
-    "exp": "exp", "log": "log", "Abs": "Abs",
+    "exp": "exp", "log": "log", "Abs": "Abs", "Min": "Min", "Max": "Max",
     "floor": "floor", "ceiling": "ceiling", "gamma": "gamma",
     "erf": "erf", "erfc": "erfc", "factorial": "factorial",
 }
@@ -211,6 +211,10 @@ def _math_acsch(value):
 
 
 def _require_numeric_function_arity(name, size):
+    if name in ("Min", "Max"):
+        if size < 1:
+            raise ValueError(f"{name} requires at least one numerical argument")
+        return
     if name == "LambertW":
         if size not in (1, 2):
             raise ValueError("LambertW requires one argument and an optional literal branch 0 or -1")
@@ -256,6 +260,7 @@ def _functions():
     )
     from ..functions.elementary.exponential import exp, log
     from ..functions.elementary.integers import floor, ceiling
+    from ..functions.elementary.miscellaneous import Min, Max
     from ..functions.special.gamma_functions import gamma
     from ..functions.special.error_functions import erf, erfc
     from ..functions.combinatorial.factorials import factorial
@@ -278,7 +283,10 @@ def _functions():
         # Preserve the registered source tag through receipts and transport.
         # The native compiler admits Abs directly; lowering it to the opaque
         # Python spelling "abs" would lose exact class and structural identity.
-        (Abs, ("Abs", abs)), (floor, ("floor", math.floor)), (ceiling, ("ceiling", math.ceil)),
+        (Abs, ("Abs", abs)),
+        (Min, ("Min", lambda *values: min(values))),
+        (Max, ("Max", lambda *values: max(values))),
+        (floor, ("floor", math.floor)), (ceiling, ("ceiling", math.ceil)),
         (gamma, ("gamma", math.gamma)), (erf, ("erf", math.erf)), (erfc, ("erfc", math.erfc)),
         (factorial, ("factorial", math.factorial)),
     ))
@@ -595,7 +603,7 @@ def _native_numeric_source(source, count, depth, *, inexact=None, opaque_tags=()
             kind = "function"
         children = node.args
         if kind == "function":
-            if name == "LambertW":
+            if name in ("LambertW", "Min", "Max"):
                 _require_numeric_function_arity(name, len(children))
             elif len(children) != (2 if name == "atan2" else 1):
                 raise ValueError("native numerical function has the wrong number of arguments")

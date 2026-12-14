@@ -165,6 +165,11 @@ jobs:
           PY
       - name: Governed integer roots and exact rational arithmetic
         run: cargo test --locked -p fsym-bigint -p fsym-modular -p fsym-rational -j1
+      - name: Compiled extrema and independent Min/Max certificates
+        run: |
+          cargo test --locked -p fsym-core --test minmax_enclosures -j1
+          cargo test --locked -p fsym-calculus --test extrema_programs -j1
+          cargo test --locked -p fsym-calculus --lib extremum -j1
       - name: Independently checked rational polynomial interpolation
         run: cargo test --locked -p fsym-polys --test interpolation -j1
       - name: Complete affine systems with polynomial right-hand sides
@@ -232,6 +237,7 @@ jobs:
               "python/tests/test_callback_ownership_lookup.py",
               "python/tests/test_numeric_hybrid_callbacks.py",
               "python/tests/test_integer_roots.py",
+              "python/tests/test_minmax_numeric.py",
               "python/tests/test_congruences.py",
               "python/tests/test_polynomial_interpolation.py",
               "python/tests/test_polynomial_calculus.py",
