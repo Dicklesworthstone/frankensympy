@@ -26,7 +26,7 @@ from ..core import (
     _wrap,
 )
 # Eagerly retain builtin implementations before the first lazy eval import.
-from . import _arithmetic, _calculus, _coefficient_queries, _composition, _evaluation_owners, _extended_gcd, _interpolation, _normalization, _reduced, _scalar_gcdex
+from . import _arithmetic, _calculus, _coefficient_queries, _composition, _evaluation_owners, _extended_gcd, _interpolation, _normalization, _reduced, _scalar_gcdex, _subresultants
 
 
 _GENS_ORDER = {
@@ -602,6 +602,15 @@ class Poly(Basic):
         if _finitefield.is_finite(self):
             return _finitefield.scalar_operation(self, "discriminant")
         return _polynomial_elimination(self, discriminant=True, _method=True)
+
+    def subresultants(self, other: Any) -> List["Poly"]:
+        """Return the checked subresultant PRS in a univariate ZZ/QQ ring."""
+        if _finitefield.is_finite(self):
+            return _finitefield.unsupported(self, "subresultant sequences")
+        result = _subresultants.polynomial_subresultants(self, other)
+        if result is NotImplemented:
+            raise NotImplementedError("subresultants require exact rational coefficients")
+        return result
 
     def gcd(self, other: Any) -> "Poly":
         """Checked greatest common divisor in the unified ZZ or QQ ring."""
@@ -1801,6 +1810,103 @@ def gcdex(f: Any, g: Any, *gens: Any, **kwargs: Any) -> Tuple[Any, Any, Any]:
 def half_gcdex(f: Any, g: Any, *gens: Any, **kwargs: Any) -> Tuple[Any, Any]:
     """Return a checked Bezout coefficient and canonical gcd modulo g."""
     return _extended_gcd_entry(f, g, gens, kwargs, "half_gcdex")
+
+
+def subresultants(f: Any, g: Any, *gens: Any, **kwargs: Any) -> List[Any]:
+    """Return the checked subresultant polynomial remainder sequence.
+
+    This exact profile supports univariate ZZ/QQ polynomials. Degree drops,
+    pseudo-remainder scaling, and termination are independently checked
+    before the complete expression or polynomial list is published.
+    """
+    from .polyerrors import CoercionFailed, ComputationFailed, GeneratorsError
+
+    unknown = kwargs.keys() - {"domain", "polys", "gens", "field"}
+    if unknown:
+        raise NotImplementedError("unsupported subresultants option %r" % min(unknown))
+    domain = kwargs.get("domain")
+    if domain is not None and (type(domain) is not str or domain not in ("ZZ", "QQ")):
+        raise NotImplementedError("subresultants domain selection supports ZZ and QQ")
+    field = kwargs.get("field")
+    polys = kwargs.get("polys")
+    for name, value in (("field", field), ("polys", polys)):
+        if value is not None and type(value) is not bool:
+            raise TypeError("%s must be a bool" % name)
+    if field is not None and domain is not None:
+        raise ValueError("field and domain cannot both select the coefficient domain")
+    if field:
+        domain = "QQ"
+    if _finitefield.is_finite(f) or _finitefield.is_finite(g):
+        raise NotImplementedError("prime-field subresultant sequences are not implemented")
+    axes = _finitefield._generator_tuple(gens, kwargs)
+    _arithmetic._interfaces()
+    values = (f, g)
+    states = tuple(_coefficient_queries._state(value)[0]
+                   if _finitefield._exact(value, (Poly, PurePoly)) else None for value in values)
+    originals = tuple(state.polynomial for state in states if state is not None)
+    mixed = (states[0] is None) != (states[1] is None)
+    sources = [state.expression if state is not None else value
+               for value, state in zip(values, states)]
+    return_polys = bool(originals) if polys is None else polys
+    for source, state in zip(sources, states):
+        if type(source) not in (int, str) and not isinstance(source, Basic):
+            raise TypeError("subresultants require exact expressions or polynomial operands")
+        if type(source) is not str and not _arithmetic._literal_tree(source):
+            if (state is not None and state.namespace["_domain_given"]
+                    and state.namespace["_domain"] in ("QQ", "ZZ")):
+                raise CoercionFailed("polynomial source is not in its declared QQ/ZZ domain")
+            raise NotImplementedError("subresultants require exact rational coefficients")
+    original_axes = tuple(variable for state in states if state is not None for variable in state.gens)
+    original = _finitefield._Retained(
+        [*(source for source in sources if type(source) is not str), *original_axes],
+        axes or next((state.gens for state in states if state is not None), ()),
+        tuple(state for state in states if state is not None),
+        _finitefield._generator_containers(gens, kwargs),
+    )
+    _arithmetic._admit_numeric_atoms(original)
+    _coefficient_queries._check_dummies(original)
+    original.unchanged()
+    for index, source in enumerate(sources):
+        if type(source) is int:
+            sources[index] = Integer(source)
+        elif type(source) is str:
+            if len(source) > 65_536:
+                raise ValueError("subresultants expression exceeds its text bound")
+            sources[index] = _wrap(_native_expr(source))
+        original.unchanged()
+    inferred = axes
+    if not inferred and any(state is None for state in states):
+        inferred = tuple(_sort_gens(set(original_axes).union(
+            *(source.free_symbols for source in sources))))
+        original.unchanged()
+        if not inferred:
+            raise ComputationFailed("subresultants failed without generators")
+    operands = []
+    for source, state in zip(sources, states):
+        coordinates = axes or (state.gens if state is not None else inferred)
+        if state is not None and any(variable not in coordinates for variable in state.gens):
+            raise GeneratorsError("subresultants must retain every original polynomial generator")
+        if state is not None and not mixed and coordinates == state.gens and domain is None:
+            operands.append(state.polynomial)
+            continue
+        inherited = state if not mixed else None
+        polynomial = object.__new__(type(state.polynomial) if inherited is not None else Poly)
+        object.__getattribute__(polynomial, "__dict__").update({
+            "_expr": source, "_gens": coordinates,
+            "_domain": (domain if domain is not None else inherited.namespace["_domain"]
+                        if inherited is not None else "QQ"),
+            "_domain_given": (domain is not None or inherited is not None
+                              and inherited.namespace["_domain_given"]),
+            "_extra_syms": inherited.namespace["_extra_syms"] if inherited is not None else frozenset(),
+        })
+        operands.append(polynomial)
+    original.unchanged()
+    result = _subresultants.polynomial_subresultants(
+        *operands, _states=originals, _originals=(original,), _polys=return_polys,
+    )
+    if result is NotImplemented:
+        raise NotImplementedError("subresultants require exact rational coefficients")
+    return result
 
 
 def _elimination_generator_union(left, right):
@@ -5051,6 +5157,7 @@ __all__ = [
     "sqf_list",
     "sqf_part",
     "sturm",
+    "subresultants",
     "together",
     "PurePoly",
     "terms_gcd",
