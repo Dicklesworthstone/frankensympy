@@ -171,6 +171,10 @@ jobs:
           cargo test --locked -p fsym-core --test minmax_enclosures -j1
           cargo test --locked -p fsym-calculus --test extrema_programs -j1
           cargo test --locked -p fsym-calculus --lib extremum -j1
+      - name: Certified complete complex polynomial roots
+        run: |
+          cargo test --locked -p fsym-core --test complex_root_disks -j1
+          cargo test --locked -p fsym-solvers --test complex_root_isolation -j1
       - name: Independently checked rational polynomial interpolation
         run: cargo test --locked -p fsym-polys --test interpolation -j1
       - name: Complete affine systems with polynomial right-hand sides

@@ -20,6 +20,7 @@ pub mod assume;
 pub mod ball;
 pub mod canonical;
 mod complex_decimal;
+pub mod complex_root_disks;
 pub mod dag;
 pub mod domain;
 pub mod elementary;
