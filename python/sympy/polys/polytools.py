@@ -26,7 +26,7 @@ from ..core import (
     _wrap,
 )
 # Eagerly retain builtin implementations before the first lazy eval import.
-from . import _arithmetic, _calculus, _coefficient_queries, _composition, _evaluation_owners, _extended_gcd, _interpolation, _normalization, _reduced, _scalar_gcdex, _sturm, _subresultants
+from . import _arithmetic, _calculus, _coefficient_queries, _composition, _evaluation_owners, _extended_gcd, _interpolation, _normalization, _rational_interpolation, _reduced, _scalar_gcdex, _sturm, _subresultants
 
 
 _GENS_ORDER = {

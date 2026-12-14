@@ -50,3 +50,7 @@ class ExactQuotientFailed(PolynomialError):
 
 class ComputationFailed(BasePolynomialError):
     """A polynomial operation cannot infer the generators it requires."""
+
+
+class OptionError(BasePolynomialError):
+    """An invalid option prevents the requested polynomial computation."""

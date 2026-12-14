@@ -2,7 +2,7 @@
 
 from .polyerrors import (
     CoercionFailed, DomainError, ExactQuotientFailed, GeneratorsError,
-    GeneratorsNeeded, NotAlgebraic, NotInvertible, PolynomialError, UnificationFailed,
+    GeneratorsNeeded, NotAlgebraic, NotInvertible, OptionError, PolynomialError, UnificationFailed,
 )
 
 from .polytools import (
@@ -58,6 +58,7 @@ from .polytools import (
     trailing_coeff,
 )
 from .numberfields import minimal_polynomial, minpoly
+from .polyfuncs import rational_interpolate
 
 __all__ = [
     "CoercionFailed",
@@ -67,6 +68,7 @@ __all__ = [
     "GeneratorsNeeded",
     "NotAlgebraic",
     "NotInvertible",
+    "OptionError",
     "PolynomialError",
     "UnificationFailed",
     "EC",
@@ -94,6 +96,7 @@ __all__ = [
     "ground_roots",
     "half_gcdex",
     "interpolate",
+    "rational_interpolate",
     "invert",
     "lcm",
     "monic",

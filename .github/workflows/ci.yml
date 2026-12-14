@@ -151,6 +151,8 @@ jobs:
               "python/tests/test_polynomial_subresultants_entry.py",
               "python/tests/test_polynomial_sturm.py",
               "python/tests/test_polynomial_sturm_entry.py",
+              "python/tests/test_rational_interpolation.py",
+              "python/tests/test_rational_interpolation_entry.py",
           )]
           venv.EnvBuilder(with_pip=True).create(directory)
           interpreter = directory / "bin" / "python"
@@ -307,6 +309,8 @@ jobs:
               "python/tests/test_polynomial_subresultants_entry.py",
               "python/tests/test_polynomial_sturm.py",
               "python/tests/test_polynomial_sturm_entry.py",
+              "python/tests/test_rational_interpolation.py",
+              "python/tests/test_rational_interpolation_entry.py",
           ]))
           PY
       - name: Public polynomial matrix and complex-root regressions
