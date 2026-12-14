@@ -1,0 +1,103 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-13",
+  "scope": "Complete simple polynomial root disks and convergent rational improper integrals",
+  "features": [
+    {
+      "name": "complete complex roots",
+      "generator_degree": [
+        1,
+        32
+      ],
+      "verifier_degree": [
+        1,
+        64
+      ],
+      "claim": "Complete disjoint rational disks, exactly one simple root each; exact Euclidean radius bound",
+      "excluded_claims": [
+        "CRootOf index convention",
+        "correctly rounded decimal components",
+        "repeated-root multiplicities"
+      ],
+      "resource_fix": "Dyadic candidate radii and separation-aware initial rounding; unchanged caps and checker inequalities"
+    },
+    {
+      "name": "improper rational quadrature",
+      "degree_limit": 32,
+      "claim": "Original-source-bound oriented integral enclosure with exact absolute width",
+      "domains": [
+        "finite rational anchor to positive infinity",
+        "negative infinity to finite rational anchor",
+        "whole real line split at zero",
+        "reversed endpoints"
+      ],
+      "excluded_claims": [
+        "principal values",
+        "integrable finite-endpoint singularities",
+        "portable improper receipt schema"
+      ],
+      "resource_fix": "Independently checked elimination of formal units and singleton wrappers; unchanged source guards and caps"
+    }
+  ],
+  "validation": [
+    {
+      "target": "fsym-core --test complex_root_disks",
+      "result": "15 passed",
+      "tested_head": "375e9e4269501f22146a44acf898296cab7f3728"
+    },
+    {
+      "target": "fsym-solvers --test complex_root_isolation",
+      "result": "11 passed",
+      "tested_source_blobs": [
+        "46e7644da9298f8f7b3f8ea1499766afbf08568a",
+        "9eed6a7657e9666cebbbd388e79a715ce12cee8f"
+      ],
+      "note": "Tested before final whitespace-only rustfmt"
+    },
+    {
+      "target": "fsym-proof-kernel --test rational_compactification",
+      "result": "5 passed",
+      "tested_source_blobs": [
+        "e6c1c023a4128bacb5c4517fbe4eb7e5d72a8fe4",
+        "2d32945154f2849f736f7575eaa459ff5d972994"
+      ]
+    },
+    {
+      "target": "fsym-calculus --test certified_improper_quadrature",
+      "result": "6 passed",
+      "tested_source_blobs": [
+        "422bc9a15fa8b7d46a873f0d9f94fada6edad8aa",
+        "6e415ad6ea0f0cbe3ba3592861fda39e42945ce7"
+      ]
+    },
+    {
+      "target": "changed native implementation/test/bridge files",
+      "result": "pinned rustfmt check passed"
+    },
+    {
+      "target": "six public Python files",
+      "result": "py_compile passed"
+    },
+    {
+      "target": "new public Python API runtime tests",
+      "result": "pending full extension build at this checkpoint",
+      "test_functions": 47
+    },
+    {
+      "target": "full workspace gates",
+      "result": "not claimed; earlier full extension build SIGKILL in asupersync; recovered worker used for focused native tests"
+    }
+  ],
+  "regression_fix": {
+    "commit": "6750e378b474c4b5e3c6198d42e30e0893a68269",
+    "issue": "Full-extension CI rejected direct Min/Max source APIs at typed ingress despite compiler/core support",
+    "change": "Recursively admit all operands of registered nonempty extrema; retain exact source domain and smoothness checks",
+    "execution": "pending updated full-extension run"
+  },
+  "claim_or_bead_promotion": false,
+  "feature_beads": [
+    "fra-7kf",
+    "fra-a5x",
+    "fra-campaign-jacobian-bundle-ukp"
+  ]
+}

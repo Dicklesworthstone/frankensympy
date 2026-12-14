@@ -6,11 +6,11 @@ use fsym_core::complex_root_disks::{
 };
 use fsym_core::{BigInt, BigRational};
 use fsym_solvers::complex_root_isolation::{
-    ComplexRootIsolationError, DEFAULT_COMPLEX_ROOT_ITERATIONS,
-    MAX_COMPLEX_ROOT_ISOLATION_DEGREE, MAX_COMPLEX_ROOT_ITERATIONS,
-    metered_isolate_complex_root_disks, propose_complex_root_disks_with_meter,
+    ComplexRootIsolationError, DEFAULT_COMPLEX_ROOT_ITERATIONS, MAX_COMPLEX_ROOT_ISOLATION_DEGREE,
+    MAX_COMPLEX_ROOT_ITERATIONS, metered_isolate_complex_root_disks,
+    propose_complex_root_disks_with_meter,
 };
-use num_traits::{One, Zero};
+use num_traits::Zero;
 
 fn q(value: i64) -> BigRational {
     BigRational::from(value)
@@ -71,7 +71,12 @@ fn quintic_and_septic_roots_have_complete_exact_high_precision_disks() {
         let certificate = solve(&source, 35);
         assert_receipt(&certificate, &source, 35);
         assert!(certificate.disks().iter().any(|disk| disk.im > disk.radius));
-        assert!(certificate.disks().iter().any(|disk| disk.im < -&disk.radius));
+        assert!(
+            certificate
+                .disks()
+                .iter()
+                .any(|disk| disk.im < -&disk.radius)
+        );
     }
 }
 
@@ -83,6 +88,43 @@ fn cyclotomic_and_degree_sixteen_sources_do_not_need_a_real_rur() {
         source[degree] = q(1);
         let certificate = solve(&source, 10);
         assert_receipt(&certificate, &source, 10);
+    }
+}
+
+#[test]
+fn decimal_tolerance_does_not_expand_binary_seed_noise_or_mixed_denominators() {
+    let source = polynomial(&[1, 0, 0, 0, 0, 1]);
+    let certificate = solve(&source, 10);
+    assert_receipt(&certificate, &source, 10);
+    for disk in certificate.disks() {
+        for coordinate in [&disk.re, &disk.im, &disk.radius] {
+            let denominator = coordinate.denom();
+            assert!(denominator.bits() <= 64);
+            assert_eq!(
+                denominator,
+                &(BigInt::one() << (denominator.bits() - 1) as u32)
+            );
+        }
+    }
+    // The real root -1 must not preserve meaningless floating imaginary
+    // residue as a high-denominator exact witness coordinate.
+    assert!(certificate.disks().iter().any(|disk| {
+        disk.im.is_zero() && &disk.re - &disk.radius <= q(-1) && &disk.re + &disk.radius >= q(-1)
+    }));
+}
+
+#[test]
+fn seed_rounding_uses_root_separation_and_keeps_very_small_nonzero_roots() {
+    let magnitude = BigRational::new(BigInt::one(), BigInt::one() << 200u32);
+    let source = vec![&magnitude * &magnitude, q(0), q(1)];
+    let certificate = solve(&source, 12);
+    assert_receipt(&certificate, &source, 12);
+    for imaginary in [-&magnitude, magnitude.clone()] {
+        assert!(certificate.disks().iter().any(|disk| {
+            let dr = &disk.re * &disk.re;
+            let di = &disk.im - &imaginary;
+            dr + &di * &di < &disk.radius * &disk.radius
+        }));
     }
 }
 
@@ -100,13 +142,21 @@ fn linear_roots_and_a_simple_zero_remain_exact_proposals() {
     let source = polynomial(&[-2, 3]);
     let certificate = solve(&source, 50);
     assert_receipt(&certificate, &source, 50);
-    assert_eq!(certificate.disks()[0].re, BigRational::new(2.into(), 3.into()));
+    assert_eq!(
+        certificate.disks()[0].re,
+        BigRational::new(2.into(), 3.into())
+    );
     assert!(certificate.disks()[0].im.is_zero());
 
     let source = polynomial(&[0, 1, 0, 0, 0, 0, 1]);
     let certificate = solve(&source, 18);
     assert_receipt(&certificate, &source, 18);
-    assert!(certificate.disks().iter().any(|disk| disk.re.is_zero() && disk.im.is_zero()));
+    assert!(
+        certificate
+            .disks()
+            .iter()
+            .any(|disk| disk.re.is_zero() && disk.im.is_zero())
+    );
 }
 
 #[test]
@@ -123,10 +173,9 @@ fn proposals_are_deterministic_and_replay_is_separate() {
     };
     let first = generate();
     assert_eq!(first, generate());
-    let certificate = verify_complex_root_disks_with_meter(
-        &source, &first, &tolerance(18), &mut Unbounded,
-    )
-    .unwrap();
+    let certificate =
+        verify_complex_root_disks_with_meter(&source, &first, &tolerance(18), &mut Unbounded)
+            .unwrap();
     assert_receipt(&certificate, &source, 18);
 }
 
@@ -138,17 +187,23 @@ fn malformed_and_out_of_envelope_requests_are_explicit() {
     for source in [vec![], polynomial(&[1]), polynomial(&[1, 1, 0])] {
         assert!(matches!(
             propose(&source, &tolerance(10), 128),
-            Err(ComplexRootIsolationError::Certificate(ComplexRootDiskError::InvalidPolynomial(_)))
+            Err(ComplexRootIsolationError::Certificate(
+                ComplexRootDiskError::InvalidPolynomial(_)
+            ))
         ));
     }
     assert!(matches!(
         propose(&polynomial(&[0]), &tolerance(10), 128),
-        Err(ComplexRootIsolationError::Certificate(ComplexRootDiskError::ZeroPolynomial))
+        Err(ComplexRootIsolationError::Certificate(
+            ComplexRootDiskError::ZeroPolynomial
+        ))
     ));
     for radius in [q(0), q(-1)] {
         assert!(matches!(
             propose(&polynomial(&[1, 0, 1]), &radius, 128),
-            Err(ComplexRootIsolationError::Certificate(ComplexRootDiskError::InvalidTolerance))
+            Err(ComplexRootIsolationError::Certificate(
+                ComplexRootDiskError::InvalidTolerance
+            ))
         ));
     }
     for iterations in [0, MAX_COMPLEX_ROOT_ITERATIONS + 1, usize::MAX] {
@@ -158,7 +213,11 @@ fn malformed_and_out_of_envelope_requests_are_explicit() {
         ));
     }
     assert!(matches!(
-        propose(&vec![q(1); MAX_COMPLEX_ROOT_ISOLATION_DEGREE + 2], &tolerance(10), 128),
+        propose(
+            &vec![q(1); MAX_COMPLEX_ROOT_ISOLATION_DEGREE + 2],
+            &tolerance(10),
+            128
+        ),
         Err(ComplexRootIsolationError::ResourceLimit(_))
     ));
     let huge = BigRational::from_integer(BigInt::one() << 4096u32);
@@ -178,13 +237,21 @@ fn repeated_roots_and_insufficient_iterations_never_return_partial_sets() {
     }
     assert!(matches!(
         propose_complex_root_disks_with_meter(
-            &polynomial(&[1, -1, 0, 0, 0, 1]), &tolerance(40), 1, &mut Unbounded,
+            &polynomial(&[1, -1, 0, 0, 0, 1]),
+            &tolerance(40),
+            1,
+            &mut Unbounded,
         ),
         Err(ComplexRootIsolationError::Inconclusive(_))
     ));
     let tiny = BigRational::new(BigInt::one(), BigInt::one() << 2048u32);
     assert!(matches!(
-        propose_complex_root_disks_with_meter(&[tiny, q(0), q(1)], &tolerance(10), 128, &mut Unbounded),
+        propose_complex_root_disks_with_meter(
+            &[tiny, q(0), q(1)],
+            &tolerance(10),
+            128,
+            &mut Unbounded
+        ),
         Err(ComplexRootIsolationError::Inconclusive(_))
     ));
 }
@@ -217,12 +284,25 @@ impl BudgetMeter for StopAt {
 fn cancellation_in_either_phase_never_publishes_a_receipt() {
     let source = polynomial(&[1, 0, 1]);
     let tol = tolerance(20);
-    let mut generation = StopAt { checkpoints: 0, stop: usize::MAX };
-    let mut verification = StopAt { checkpoints: 0, stop: usize::MAX };
-    metered_isolate_complex_root_disks(&source, &tol, 128, &mut generation, &mut verification).unwrap();
-    for (generator_phase, total) in [(true, generation.checkpoints), (false, verification.checkpoints)] {
+    let mut generation = StopAt {
+        checkpoints: 0,
+        stop: usize::MAX,
+    };
+    let mut verification = StopAt {
+        checkpoints: 0,
+        stop: usize::MAX,
+    };
+    metered_isolate_complex_root_disks(&source, &tol, 128, &mut generation, &mut verification)
+        .unwrap();
+    for (generator_phase, total) in [
+        (true, generation.checkpoints),
+        (false, verification.checkpoints),
+    ] {
         for stop in [1, total / 2, total - 1, total] {
-            let mut meter = StopAt { checkpoints: 0, stop };
+            let mut meter = StopAt {
+                checkpoints: 0,
+                stop,
+            };
             let result = if generator_phase {
                 metered_isolate_complex_root_disks(&source, &tol, 128, &mut meter, &mut Unbounded)
             } else {
@@ -242,27 +322,52 @@ fn adaptive_work_uses_cumulative_budgets_and_both_phases_are_required() {
     let unlimited = || Budget::new(BudgetLimits::uniform(u64::MAX, 0));
     let mut generation = unlimited();
     let mut verification = unlimited();
-    metered_isolate_complex_root_disks(&source, &tol, 128, &mut generation, &mut verification).unwrap();
+    metered_isolate_complex_root_disks(&source, &tol, 128, &mut generation, &mut verification)
+        .unwrap();
     let mut generation_limits = BudgetLimits::uniform(u64::MAX, 0);
     let mut verification_limits = BudgetLimits::uniform(u64::MAX, 0);
-    for dimension in [Dimension::ComputeSteps, Dimension::MemoryBytes, Dimension::AllocationCount] {
-        generation_limits.dimensions[dimension.index()] = u64::MAX - generation.remaining(dimension);
-        verification_limits.dimensions[dimension.index()] = u64::MAX - verification.remaining(dimension);
+    for dimension in [
+        Dimension::ComputeSteps,
+        Dimension::MemoryBytes,
+        Dimension::AllocationCount,
+    ] {
+        generation_limits.dimensions[dimension.index()] =
+            u64::MAX - generation.remaining(dimension);
+        verification_limits.dimensions[dimension.index()] =
+            u64::MAX - verification.remaining(dimension);
     }
     metered_isolate_complex_root_disks(
-        &source, &tol, 128,
-        &mut Budget::new(generation_limits), &mut Budget::new(verification_limits),
+        &source,
+        &tol,
+        128,
+        &mut Budget::new(generation_limits),
+        &mut Budget::new(verification_limits),
     )
     .expect("the measured cumulative allowances are sufficient");
     for generator_phase in [true, false] {
-        for dimension in [Dimension::ComputeSteps, Dimension::MemoryBytes, Dimension::AllocationCount] {
+        for dimension in [
+            Dimension::ComputeSteps,
+            Dimension::MemoryBytes,
+            Dimension::AllocationCount,
+        ] {
             let mut limits_g = generation_limits;
             let mut limits_v = verification_limits;
-            let target = if generator_phase { &mut limits_g } else { &mut limits_v };
+            let target = if generator_phase {
+                &mut limits_g
+            } else {
+                &mut limits_v
+            };
             target.dimensions[dimension.index()] -= 1;
-            assert!(metered_isolate_complex_root_disks(
-                &source, &tol, 128, &mut Budget::new(limits_g), &mut Budget::new(limits_v),
-            ).is_err());
+            assert!(
+                metered_isolate_complex_root_disks(
+                    &source,
+                    &tol,
+                    128,
+                    &mut Budget::new(limits_g),
+                    &mut Budget::new(limits_v),
+                )
+                .is_err()
+            );
         }
     }
 }

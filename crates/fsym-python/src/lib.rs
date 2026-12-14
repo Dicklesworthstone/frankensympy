@@ -2075,6 +2075,7 @@ mod algebraic_roots;
 pub mod assumptions;
 pub mod binding;
 pub mod callbacks;
+mod complex_root_disks;
 mod congruences;
 mod exact_integral;
 pub mod expr;
@@ -2087,6 +2088,7 @@ mod forward_mellin;
 mod fourier;
 pub mod geometry;
 mod ideal_operations;
+mod improper_quadrature;
 mod integer_request;
 mod integer_roots;
 mod lambert;
@@ -2178,6 +2180,8 @@ fn fsym_python(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<numeric::PyParametricRootCoverReceipt>()?;
     m.add_class::<numeric::PyParametricSensitivityReceipt>()?;
     m.add_class::<quadrature::PyIntegralEnclosureReceipt>()?;
+    m.add_class::<improper_quadrature::PyImproperIntegralEnclosureReceipt>()?;
+    m.add_class::<complex_root_disks::PyPolynomialRootDiskReceipt>()?;
     m.add_class::<exact_integral::PyExactRationalIntegralReceipt>()?;
     m.add_class::<callbacks::PySupervisedCallbackSession>()?;
     m.add_function(wrap_pyfunction!(callbacks::check_interpreter_support, m)?)?;
@@ -2480,6 +2484,18 @@ fn fsym_python(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m
     )?)?;
     m.add_function(wrap_pyfunction!(quadrature::certified_integral_native, m)?)?;
+    m.add_function(wrap_pyfunction!(
+        improper_quadrature::certified_improper_integral_native,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(
+        complex_root_disks::certified_polynomial_root_disks_native,
+        m
+    )?)?;
+    m.add_function(wrap_pyfunction!(
+        complex_root_disks::verify_polynomial_root_disks_native,
+        m
+    )?)?;
     m.add_function(wrap_pyfunction!(
         quadrature::artifact::replay_integral_certificate_native,
         m

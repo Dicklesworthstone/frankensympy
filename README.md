@@ -1254,6 +1254,85 @@ undefined user functions with the same names do not acquire native capability.
 
 ---
 
+## Complete polynomial roots in checked complex disks (development API)
+
+`certified_polynomial_roots` encloses every simple complex root of an exact
+rational polynomial of degree 1 through 32. Coefficients follow the descending
+order of `Poly.all_coeffs()`. The native generator uses floating proposals and
+exact rational refinement; an independent core checker proves that each disk
+contains exactly one root, that all disks are disjoint, and that their count
+equals the original degree.
+
+```python
+from fractions import Fraction
+from sympy import certified_polynomial_roots, verify_polynomial_root_disks
+
+roots = certified_polynomial_roots(
+    [1, 0, 0, 0, -1, 1], tolerance=Fraction(1, 10**30),  # x**5 - x + 1
+)
+assert roots.degree == len(roots.disks) == 5
+for real_center, imaginary_center, radius in roots.disks:
+    assert 0 < radius <= roots.absolute_tolerance
+
+replayed = verify_polynomial_root_disks(
+    roots.coefficients, roots.disks, tolerance=Fraction(1, 10**30),
+)
+assert replayed.disks == roots.disks
+```
+
+Every center and radius is rational. The radius bounds Euclidean distance to
+the unique enclosed root; there is no decimal component-rounding or `CRootOf`
+index claim. Replay admits degree 1 through 64 and runs no candidate generator.
+Repeated roots, failed refinement, unsupported input heights and exhausted
+budgets return no partial accepted set. Iteration is bounded at 1 through 1024
+sweeps, with a default of 128. Both public paths share a caller-owned
+`EvaluationBudget` across exact input preparation and native work; cancellation
+and resource exhaustion retain their operational exception types.
+
+## Certified rational improper integrals (development API)
+
+`certified_improper_integral` provides exact error bounds for convergent rational
+integrals over one or both infinite tails, including sources whose primitive is
+outside the existing exact elementary integration lane.
+
+```python
+from fractions import Fraction
+from sympy import Symbol, certified_improper_integral, oo
+
+x = Symbol("tail_x", real=True)
+tail = certified_improper_integral(
+    1 / (1 + x**4), (x, 0, oo), tolerance=Fraction(1, 10000),
+)
+lower, upper = tail.bounds
+assert upper - lower <= tail.absolute_tolerance
+assert tail.midpoint - tail.error_bound == lower
+assert tail.midpoint + tail.error_bound == upper
+
+whole_line = certified_improper_integral(1 / (1 + x*x), (x, -oo, oo))
+assert whole_line.piece_count == 2
+```
+
+The source must use exact rational coefficients, the single declared variable,
+addition, multiplication and literal integer powers, with numerator and
+denominator degree at most 32. A reciprocal substitution turns each infinite
+tail into a finite interval. A separate proof-kernel checker verifies the exact
+transformation and quadratic-or-faster decay, and the ordinary quadrature
+checker independently encloses every transformed cell. The full enclosure
+width is at most the requested tolerance; the midpoint error is at most half
+that width.
+
+Original reciprocal guards are checked before accepting any cancellation.
+Interior poles and undefined finite endpoints are refused, including poles in
+held zero products or outer zero powers. Whole-line integrals require both tails
+to converge separately. Reversed endpoints negate the enclosure. This API does
+not interpret a divergent integral as a Cauchy principal value or handle
+integrable finite-endpoint singularities. Its immutable improper receipt is
+distinct from a proper-integral receipt and currently remains in-process.
+
+Precision is bounded at 8 through 128 digits; `max_intervals` is bounded at
+1 through 1024 **per tail**. Preparation, rational source checks, proposal and
+independent verification consume the same cumulative `EvaluationBudget`.
+
 ## Min/Max numerical programs and exact real constraints (development API)
 
 Closed built-in `Min` and `Max` expressions now reach `compile_numeric`,

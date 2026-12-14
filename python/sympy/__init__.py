@@ -1700,6 +1700,12 @@ from .utilities._parametric_sensitivity import ParametricSensitivityReceipt
 from .utilities._certified_objective import (
     BoxExtremumReceipt, BoxOptimizationReceipt, ObjectiveEnclosure, StationaryPointReceipt,
 )
+from .polys._certified_roots import (
+    PolynomialRootDiskReceipt, certified_polynomial_roots, verify_polynomial_root_disks,
+)
+from .integrals.improper import (
+    ImproperIntegralEnclosureReceipt, certified_improper_integral,
+)
 
 
 def sstr(expr: Any) -> str:
@@ -3018,6 +3024,8 @@ __all__ = [
     "EvaluationBudget",
     "EvaluationBudgetExceeded",
     "EvaluationCancelled",
+    "PolynomialRootDiskReceipt", "certified_polynomial_roots", "verify_polynomial_root_disks",
+    "ImproperIntegralEnclosureReceipt", "certified_improper_integral",
     "NumericRootCandidate",
     "NumericParametricRootCandidate",
     "NumericLeastSquaresCandidate",

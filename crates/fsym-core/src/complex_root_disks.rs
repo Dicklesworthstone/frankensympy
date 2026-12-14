@@ -132,7 +132,12 @@ impl<M: BudgetMeter + ?Sized> BudgetMeter for Work<'_, M> {
             let slot = &mut next[dimension.index()];
             let remaining = dimension_limit(dimension).saturating_sub(*slot);
             if amount > remaining {
-                self.intrinsic_limit = Some("cumulative verifier work or allocation");
+                self.intrinsic_limit = Some(match dimension {
+                    Dimension::ComputeSteps => "cumulative verifier compute steps",
+                    Dimension::MemoryBytes => "cumulative verifier allocation bytes",
+                    Dimension::AllocationCount => "cumulative verifier allocation count",
+                    _ => "cumulative verifier resource limit",
+                });
                 return Err(BudgetError::Exhausted {
                     dimension,
                     requested: amount,
@@ -206,11 +211,7 @@ impl<M: BudgetMeter + ?Sized> Work<'_, M> {
         Ok(())
     }
 
-    fn preflight(
-        &mut self,
-        a: &BigRational,
-        b: &BigRational,
-    ) -> Result<(), ComplexRootDiskError> {
+    fn preflight(&mut self, a: &BigRational, b: &BigRational) -> Result<(), ComplexRootDiskError> {
         self.reserve(1, 0, 0)?;
         let growth = height(a).saturating_add(height(b)).saturating_add(1);
         if growth > MAX_COMPLEX_ROOT_WORK_BITS {
@@ -251,11 +252,7 @@ impl<M: BudgetMeter + ?Sized> Work<'_, M> {
             .map_err(|error| self.arithmetic_error(error))
     }
 
-    fn cmp(
-        &mut self,
-        a: &BigRational,
-        b: &BigRational,
-    ) -> Result<Ordering, ComplexRootDiskError> {
+    fn cmp(&mut self, a: &BigRational, b: &BigRational) -> Result<Ordering, ComplexRootDiskError> {
         self.reserve(1, 0, 0)?;
         if height(a).max(height(b)) > MAX_COMPLEX_ROOT_WORK_BITS {
             return Err(ComplexRootDiskError::ResourceLimit(
@@ -269,7 +266,9 @@ impl<M: BudgetMeter + ?Sized> Work<'_, M> {
     fn scalar_allocation(&mut self, value: &BigRational) -> Result<(), ComplexRootDiskError> {
         self.reserve(1, 0, 0)?;
         if height(value) > MAX_COMPLEX_ROOT_WORK_BITS {
-            return Err(ComplexRootDiskError::ResourceLimit("copied rational height"));
+            return Err(ComplexRootDiskError::ResourceLimit(
+                "copied rational height",
+            ));
         }
         let bytes = 32 + (value.numer().bits() + value.denom().bits()).div_ceil(8);
         self.reserve(1, bytes, 2)
@@ -278,16 +277,14 @@ impl<M: BudgetMeter + ?Sized> Work<'_, M> {
     fn copy(&mut self, value: &BigRational) -> Result<BigRational, ComplexRootDiskError> {
         self.scalar_allocation(value)?;
         let result = value.clone();
-        self.checkpoint()
-            .map_err(|error| self.meter_error(error))?;
+        self.checkpoint().map_err(|error| self.meter_error(error))?;
         Ok(result)
     }
 
     fn abs(&mut self, value: &BigRational) -> Result<BigRational, ComplexRootDiskError> {
         self.scalar_allocation(value)?;
         let result = value.abs();
-        self.checkpoint()
-            .map_err(|error| self.meter_error(error))?;
+        self.checkpoint().map_err(|error| self.meter_error(error))?;
         Ok(result)
     }
 
@@ -300,17 +297,12 @@ impl<M: BudgetMeter + ?Sized> Work<'_, M> {
         if length > MAX_COMPLEX_ROOT_DEGREE + 1 {
             return Err(ComplexRootDiskError::ResourceLimit("work vector length"));
         }
-        self.reserve(
-            1,
-            (length * std::mem::size_of::<T>()).max(1) as u64,
-            1,
-        )?;
+        self.reserve(1, (length * std::mem::size_of::<T>()).max(1) as u64, 1)?;
         let mut result = Vec::new();
         result
             .try_reserve_exact(length)
             .map_err(|_| ComplexRootDiskError::ResourceLimit("work vector allocation"))?;
-        self.checkpoint()
-            .map_err(|error| self.meter_error(error))?;
+        self.checkpoint().map_err(|error| self.meter_error(error))?;
         Ok(result)
     }
 
@@ -453,7 +445,9 @@ pub fn verify_complex_root_disks_with_meter<M: BudgetMeter + ?Sized>(
         return Err(ComplexRootDiskError::ZeroPolynomial);
     }
     if coefficients.len() > MAX_COMPLEX_ROOT_DEGREE + 1 {
-        return Err(ComplexRootDiskError::ResourceLimit("source polynomial degree"));
+        return Err(ComplexRootDiskError::ResourceLimit(
+            "source polynomial degree",
+        ));
     }
     let mut nonzero = false;
     for coefficient in coefficients {
@@ -486,9 +480,7 @@ pub fn verify_complex_root_disks_with_meter<M: BudgetMeter + ?Sized>(
         work.input(&disk.re)?;
         work.input(&disk.im)?;
         work.input(&disk.radius)?;
-        if !disk.radius.is_positive()
-            || work.cmp(&disk.radius, tolerance)? == Ordering::Greater
-        {
+        if !disk.radius.is_positive() || work.cmp(&disk.radius, tolerance)? == Ordering::Greater {
             return Err(ComplexRootDiskError::InvalidCertificate(
                 "radius must be positive and at most the requested tolerance",
             ));
@@ -513,8 +505,7 @@ pub fn verify_complex_root_disks_with_meter<M: BudgetMeter + ?Sized>(
         });
     }
     let accepted_tolerance = work.copy(tolerance)?;
-    work.checkpoint()
-        .map_err(|error| work.meter_error(error))?;
+    work.checkpoint().map_err(|error| work.meter_error(error))?;
     Ok(ComplexRootDiskCertificate {
         coefficients: accepted_coefficients,
         disks: accepted_disks,

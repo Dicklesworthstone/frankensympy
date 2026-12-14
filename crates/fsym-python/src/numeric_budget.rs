@@ -222,6 +222,61 @@ pub(crate) fn evaluation_error<E: Error + 'static>(error: E) -> PyErr {
         if let Some(lambert) = current.downcast_ref::<LambertWError>() {
             inconclusive_lambert |= !matches!(lambert, LambertWError::OutsideRealDomain { .. });
         }
+        if let Some(roots) =
+            current.downcast_ref::<fsym_core::complex_root_disks::ComplexRootDiskError>()
+        {
+            use fsym_core::complex_root_disks::ComplexRootDiskError;
+            match roots {
+                ComplexRootDiskError::ResourceLimit(_) => {
+                    return EvaluationBudgetExceeded::new_err(error.to_string());
+                }
+                ComplexRootDiskError::Arithmetic(_) => {
+                    return PyRuntimeError::new_err(error.to_string());
+                }
+                _ => {}
+            }
+        }
+        if let Some(roots) = current
+            .downcast_ref::<fsym_solvers::complex_root_isolation::ComplexRootIsolationError>()
+        {
+            use fsym_solvers::complex_root_isolation::ComplexRootIsolationError;
+            match roots {
+                ComplexRootIsolationError::ResourceLimit(_) => {
+                    return EvaluationBudgetExceeded::new_err(error.to_string());
+                }
+                ComplexRootIsolationError::Inconclusive(_) => {
+                    return PyRuntimeError::new_err(error.to_string());
+                }
+                _ => {}
+            }
+        }
+        if matches!(
+            current.downcast_ref::<fsym_calculus::improper_quadrature::ImproperQuadratureError>(),
+            Some(fsym_calculus::improper_quadrature::ImproperQuadratureError::ResourceLimit(_))
+        ) {
+            return EvaluationBudgetExceeded::new_err(error.to_string());
+        }
+        if let Some(arithmetic) =
+            current.downcast_ref::<fsym_core::arith::RationalArithmeticError>()
+        {
+            use fsym_core::arith::RationalArithmeticError;
+            return match arithmetic {
+                RationalArithmeticError::Meter(MeterError::Cancelled) => {
+                    EvaluationCancelled::new_err(error.to_string())
+                }
+                RationalArithmeticError::Meter(MeterError::Budget(_))
+                | RationalArithmeticError::SizeOverflow => {
+                    EvaluationBudgetExceeded::new_err(error.to_string())
+                }
+                RationalArithmeticError::AllocationFailure => {
+                    PyMemoryError::new_err(error.to_string())
+                }
+                RationalArithmeticError::InvariantViolation(_) => {
+                    PyRuntimeError::new_err(error.to_string())
+                }
+                RationalArithmeticError::DivisionByZero => PyValueError::new_err(error.to_string()),
+            };
+        }
         if let Some(complex) = current.downcast_ref::<fsym_core::MeteredComplexDecimalError>() {
             match complex {
                 fsym_core::MeteredComplexDecimalError::ResourceLimit(_) => {

@@ -115,7 +115,7 @@ pub enum ImproperQuadratureError {
     #[error("{0}")]
     Source(#[from] PolyError),
     #[error("{0}")]
-    Domain(#[from] RationalDefiniteIntegralVerificationError),
+    Domain(#[source] RationalDefiniteIntegralVerificationError),
     #[error("{0}")]
     Compactification(#[from] RationalCompactificationError),
     #[error("{0}")]
@@ -126,6 +126,20 @@ pub enum ImproperQuadratureError {
     Arithmetic(#[from] RationalArithmeticError),
     #[error("{0}")]
     Ball(#[from] BallError),
+}
+
+impl From<RationalDefiniteIntegralVerificationError> for ImproperQuadratureError {
+    fn from(error: RationalDefiniteIntegralVerificationError) -> Self {
+        match error {
+            // The older domain error uses transparent wrappers, so its
+            // Error::source chain alone does not retain a leaf meter error.
+            RationalDefiniteIntegralVerificationError::Meter(error)
+            | RationalDefiniteIntegralVerificationError::Arithmetic(
+                RationalArithmeticError::Meter(error),
+            ) => Self::Meter(error),
+            error => Self::Domain(error),
+        }
+    }
 }
 
 type Result<T> = std::result::Result<T, ImproperQuadratureError>;
@@ -396,6 +410,8 @@ fn variable_power(
     )?;
     Ok(if power == 0 {
         Expr::from_i64(1)
+    } else if power == 1 {
+        Expr::Sym(variable.clone())
     } else {
         Expr::Pow(
             Arc::new(Expr::Sym(variable.clone())),
@@ -425,16 +441,34 @@ fn homogeneous(
             continue;
         }
         work.reserve(6 * size_of::<Expr>() as u64 + 48, 4)?;
-        let scalar = Expr::Rational(work.scalar_copy(coefficient)?);
-        let t_power = variable_power(variable, coefficients.len() - 1 - index, work)?;
-        let affine_power = if index == 0 {
-            Expr::from_i64(1)
-        } else {
-            Expr::Pow(Arc::clone(affine), Arc::new(Expr::from_i64(index as i64)))
-        };
-        terms.push(Expr::Mul(vec![scalar, t_power, affine_power]));
+        let mut factors = Vec::with_capacity(3);
+        if !coefficient.is_one() {
+            factors.push(Expr::Rational(work.scalar_copy(coefficient)?));
+        }
+        let t_degree = coefficients.len() - 1 - index;
+        if t_degree != 0 {
+            factors.push(variable_power(variable, t_degree, work)?);
+        }
+        if index == 1 {
+            reserve_expression(affine, work, 0, &mut 0)?;
+            factors.push(affine.as_ref().clone());
+        } else if index > 1 {
+            factors.push(Expr::Pow(
+                Arc::clone(affine),
+                Arc::new(Expr::from_i64(index as i64)),
+            ));
+        }
+        terms.push(match factors.len() {
+            0 => Expr::from_i64(1),
+            1 => factors.pop().expect("one retained homogeneous factor"),
+            _ => Expr::Mul(factors),
+        });
     }
-    Ok(Expr::Add(terms))
+    Ok(if terms.len() == 1 {
+        terms.pop().expect("one nonzero homogeneous term")
+    } else {
+        Expr::Add(terms)
+    })
 }
 
 fn compactify(
@@ -460,18 +494,36 @@ fn compactify(
         12 * size_of::<Expr>() as u64 + variable.name.len() as u64 + 128,
         10,
     )?;
-    let affine = Arc::new(Expr::Add(vec![
-        Expr::from_i64(tail.direction.sign()),
-        Expr::Mul(vec![Expr::Rational(slope), Expr::Sym(variable.clone())]),
-    ]));
-    let jacobian_power = variable_power(variable, power, work)?;
-    let numerator = homogeneous(numerator, variable, &affine, work)?;
+    let affine = Arc::new(if slope.is_zero() {
+        Expr::from_i64(tail.direction.sign())
+    } else {
+        let linear = if slope.is_one() {
+            Expr::Sym(variable.clone())
+        } else {
+            Expr::Mul(vec![Expr::Rational(slope), Expr::Sym(variable.clone())])
+        };
+        Expr::Add(vec![Expr::from_i64(tail.direction.sign()), linear])
+    });
+    // Omit formal units before interval evaluation. The independent checker
+    // derives exactly which factors are units from the original coefficients;
+    // this does not simplify or remove any original source-domain obligation.
+    let mut factors = Vec::with_capacity(3);
+    if power != 0 {
+        factors.push(variable_power(variable, power, work)?);
+    }
+    if numerator.len() != 1 || !numerator[0].is_one() {
+        factors.push(homogeneous(numerator, variable, &affine, work)?);
+    }
     let denominator = homogeneous(denominator, variable, &affine, work)?;
-    Ok(Expr::Mul(vec![
-        jacobian_power,
-        numerator,
-        Expr::Pow(Arc::new(denominator), Arc::new(Expr::from_i64(-1))),
-    ]))
+    factors.push(Expr::Pow(
+        Arc::new(denominator),
+        Arc::new(Expr::from_i64(-1)),
+    ));
+    Ok(if factors.len() == 1 {
+        factors.pop().expect("retained denominator inverse")
+    } else {
+        Expr::Mul(factors)
+    })
 }
 
 fn part_tolerance(

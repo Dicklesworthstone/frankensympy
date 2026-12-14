@@ -16,12 +16,11 @@ use std::f64::consts::{PI, TAU};
 
 use fsym_budget::{BudgetError, BudgetMeter, Dimension, MeterError};
 use fsym_core::complex_root_disks::{
-    ComplexRootDisk, ComplexRootDiskCertificate, ComplexRootDiskError,
-    MAX_COMPLEX_ROOT_INPUT_BITS, MAX_COMPLEX_ROOT_WORK_BITS,
-    verify_complex_root_disks_with_meter,
+    ComplexRootDisk, ComplexRootDiskCertificate, ComplexRootDiskError, MAX_COMPLEX_ROOT_INPUT_BITS,
+    MAX_COMPLEX_ROOT_WORK_BITS, verify_complex_root_disks_with_meter,
 };
 use fsym_core::{BigInt, BigRational};
-use num_traits::{One, Signed, Zero};
+use num_traits::{Signed, Zero};
 use thiserror::Error;
 
 /// Maximum degree admitted by the candidate generator. The independent
@@ -34,7 +33,9 @@ pub const DEFAULT_COMPLEX_ROOT_ITERATIONS: usize = 128;
 const MAX_COMPUTE: u64 = 200_000_000;
 const MAX_MEMORY: u64 = 512 * 1024 * 1024;
 const SEED_RELATIVE_STEP: f64 = 1.0e-10;
-const DYADIC_GUARD_BITS: u64 = 24;
+// Grid error stays far below a proposed disk radius. These are proposal bits,
+// not a proof margin: only the independent strict inequality can accept them.
+const DYADIC_GUARD_BITS: u64 = 12;
 
 type Result<T> = std::result::Result<T, ComplexRootIsolationError>;
 
@@ -294,6 +295,56 @@ impl<M: BudgetMeter> Work<'_, M> {
         Ok(result)
     }
 
+    /// Keep the full Taylor arithmetic dyadic when its source is dyadic.
+    /// Copying a decimal tolerance into every radius would introduce powers
+    /// of five into otherwise binary denominators and force general GCD work
+    /// at each higher Taylor term. The requested tolerance is still retained
+    /// and checked independently against this smaller exact radius.
+    fn dyadic_radius_limit(&mut self, tolerance: &BigRational) -> Result<BigRational> {
+        let exponent = tolerance.numer().bits() as i64 - tolerance.denom().bits() as i64;
+        let shift = exponent.unsigned_abs();
+        self.charge(shift.div_ceil(32).max(1), 64 + shift.div_ceil(8) * 2)?;
+        let power = BigInt::one() << shift as u32;
+        let mut radius = if exponent >= 0 {
+            BigRational::from_integer(power)
+        } else {
+            BigRational::new(BigInt::one(), power)
+        };
+        if self.cmp(&radius, tolerance)? == Ordering::Greater {
+            radius = self.div(&radius, &BigRational::from(2))?;
+        }
+        if bits(&radius) > MAX_COMPLEX_ROOT_INPUT_BITS {
+            return Err(ComplexRootIsolationError::ResourceLimit(
+                "dyadic radius bits",
+            ));
+        }
+        Ok(radius)
+    }
+
+    fn grid_precision(&mut self, disks: &[ComplexRootDisk]) -> Result<u32> {
+        let mut precision = 32u64;
+        for disk in disks {
+            self.charge(1, 1)?;
+            // The extra two bits cover a subsequent radius halving. Using
+            // each disk's separation bound also preserves very small roots;
+            // a fixed absolute binary64 grid could merge them at zero.
+            precision = precision.max(
+                disk.radius
+                    .denom()
+                    .bits()
+                    .saturating_sub(disk.radius.numer().bits())
+                    + DYADIC_GUARD_BITS
+                    + 2,
+            );
+        }
+        if precision >= MAX_COMPLEX_ROOT_INPUT_BITS {
+            return Err(ComplexRootIsolationError::ResourceLimit(
+                "required dyadic precision",
+            ));
+        }
+        Ok(precision as u32)
+    }
+
     fn disks(
         &mut self,
         centers: &[ExactComplex],
@@ -304,7 +355,11 @@ impl<M: BudgetMeter> Work<'_, M> {
         for (index, center) in centers.iter().enumerate() {
             self.scalar(radius_limit)?;
             let mut radius = radius_limit.clone();
-            for other in centers.iter().skip(index + 1).chain(centers.iter().take(index)) {
+            for other in centers
+                .iter()
+                .skip(index + 1)
+                .chain(centers.iter().take(index))
+            {
                 let dr = self.sub(&center.re, &other.re)?;
                 let di = self.sub(&center.im, &other.im)?;
                 let dr = self.absolute(&dr)?;
@@ -487,11 +542,11 @@ fn float_seeds<M: BudgetMeter>(
     let mut floating = Vec::with_capacity(source.len());
     for coefficient in source {
         let normalized = work.div(coefficient, &scale)?;
-        let value = normalized
-            .metered_to_f64(work.meter)?
-            .ok_or(ComplexRootIsolationError::Inconclusive(
+        let value = normalized.metered_to_f64(work.meter)?.ok_or(
+            ComplexRootIsolationError::Inconclusive(
                 "coefficient conversion exceeds the binary64 seed lane",
-            ))?;
+            ),
+        )?;
         if !value.is_finite() || (!coefficient.is_zero() && value.abs() < f64::MIN_POSITIVE) {
             return Err(ComplexRootIsolationError::Inconclusive(
                 "coefficient scaling loses binary64 seed precision",
@@ -540,8 +595,8 @@ fn float_seeds<M: BudgetMeter>(
             let right_phase = if floating[right.0] < 0.0 { PI } else { 0.0 };
             for index in 0..count {
                 work.charge(32, 16)?;
-                let angle = (left_phase - right_phase + TAU * (index as f64 + 0.125))
-                    / count as f64;
+                let angle =
+                    (left_phase - right_phase + TAU * (index as f64 + 0.125)) / count as f64;
                 roots.push(FloatComplex {
                     re: radius * angle.cos(),
                     im: radius * angle.sin(),
@@ -572,18 +627,17 @@ fn float_seeds<M: BudgetMeter>(
                     }
                     work.charge(32, 16)?;
                     let inverse = FloatComplex::ONE.div(root.sub(other)).ok_or(
-                        ComplexRootIsolationError::Inconclusive(
-                            "floating root proposals collided",
-                        ),
+                        ComplexRootIsolationError::Inconclusive("floating root proposals collided"),
                     )?;
                     repulsion = repulsion.add(inverse);
                 }
                 let denominator = FloatComplex::ONE.sub(correction.mul(repulsion));
-                let step = correction.div(denominator).ok_or(
-                    ComplexRootIsolationError::Inconclusive(
-                        "an Aberth correction is singular or nonfinite",
-                    ),
-                )?;
+                let step =
+                    correction
+                        .div(denominator)
+                        .ok_or(ComplexRootIsolationError::Inconclusive(
+                            "an Aberth correction is singular or nonfinite",
+                        ))?;
                 let candidate = root.sub(step);
                 if !candidate.finite() {
                     return Err(ComplexRootIsolationError::Inconclusive(
@@ -626,14 +680,18 @@ fn admit<M: BudgetMeter>(
         return Err(ComplexRootIsolationError::InvalidIterations);
     }
     if coefficients.len() > MAX_COMPLEX_ROOT_ISOLATION_DEGREE + 1 {
-        return Err(ComplexRootIsolationError::ResourceLimit("polynomial degree"));
+        return Err(ComplexRootIsolationError::ResourceLimit(
+            "polynomial degree",
+        ));
     }
     if coefficients.is_empty() {
         return Err(ComplexRootDiskError::InvalidPolynomial("empty coefficient sequence").into());
     }
     for coefficient in coefficients {
         if bits(coefficient) > MAX_COMPLEX_ROOT_INPUT_BITS {
-            return Err(ComplexRootIsolationError::ResourceLimit("input coefficient bits"));
+            return Err(ComplexRootIsolationError::ResourceLimit(
+                "input coefficient bits",
+            ));
         }
         work.scalar(coefficient)?;
     }
@@ -675,19 +733,41 @@ pub fn propose_complex_root_disks_with_meter<M: BudgetMeter>(
     max_iterations: usize,
     meter: &mut M,
 ) -> Result<Vec<ComplexRootDisk>> {
-    let mut capped = Capped { inner: meter, used: [0; 3] };
+    let mut capped = Capped {
+        inner: meter,
+        used: [0; 3],
+    };
     let mut work = Work { meter: &mut capped };
     admit(coefficients, tolerance, max_iterations, &mut work)?;
     let mut remaining = max_iterations;
     let mut centers = if coefficients.len() == 2 {
         let root = work.div(&coefficients[0], &coefficients[1])?;
         work.scalar(&root)?;
-        vec![ExactComplex { re: -root, im: BigRational::zero() }]
+        vec![ExactComplex {
+            re: -root,
+            im: BigRational::zero(),
+        }]
     } else {
         float_seeds(coefficients, &mut remaining, &mut work)?
     };
-    work.scalar(tolerance)?;
-    let mut radius_limit = tolerance.clone();
+    let mut radius_limit = if coefficients.len() == 2 {
+        // An exact linear root needs neither approximate seeds nor a Taylor
+        // tail, so retain its exact center and the caller's requested radius.
+        work.scalar(tolerance)?;
+        tolerance.clone()
+    } else {
+        let radius = work.dyadic_radius_limit(tolerance)?;
+        let initial_disks = work.disks(&centers, &radius)?;
+        let precision = work.grid_precision(&initial_disks)?;
+        // Binary64 seeds can carry tiny axis residue with hundreds of exact
+        // denominator bits. Round proposals before the first reference check,
+        // rather than paying to expand that noise throughout a Taylor shift.
+        for center in &mut centers {
+            center.re = work.round_dyadic(&center.re, precision)?;
+            center.im = work.round_dyadic(&center.im, precision)?;
+        }
+        radius
+    };
     loop {
         let disks = work.disks(&centers, &radius_limit)?;
         match verify_complex_root_disks_with_meter(coefficients, &disks, tolerance, work.meter) {
@@ -706,21 +786,11 @@ pub fn propose_complex_root_disks_with_meter<M: BudgetMeter>(
         remaining -= 1;
         radius_limit = work.div(&radius_limit, &BigRational::from(2))?;
         if bits(&radius_limit) > MAX_COMPLEX_ROOT_INPUT_BITS {
-            return Err(ComplexRootIsolationError::ResourceLimit("refined radius bits"));
+            return Err(ComplexRootIsolationError::ResourceLimit(
+                "refined radius bits",
+            ));
         }
-        let mut precision = 64u64;
-        for disk in &disks {
-            // Radius will be halved this round; an additional guard bit
-            // accounts for that refinement before rounding the new center.
-            precision = precision.max(
-                disk.radius.denom().bits().saturating_sub(disk.radius.numer().bits())
-                    + DYADIC_GUARD_BITS + 2,
-            );
-        }
-        if precision >= MAX_COMPLEX_ROOT_INPUT_BITS {
-            return Err(ComplexRootIsolationError::ResourceLimit("required dyadic precision"));
-        }
-        let precision = precision as u32;
+        let precision = work.grid_precision(&disks)?;
         for center in &mut centers {
             let (value, derivative) = work.value_derivative(coefficients, center)?;
             let correction = work.complex_div(&value, &derivative)?;
@@ -748,12 +818,8 @@ pub fn metered_isolate_complex_root_disks<G: BudgetMeter, V: BudgetMeter>(
         max_iterations,
         generator_meter,
     )?;
-    let certificate = verify_complex_root_disks_with_meter(
-        coefficients,
-        &disks,
-        tolerance,
-        verifier_meter,
-    )?;
+    let certificate =
+        verify_complex_root_disks_with_meter(coefficients, &disks, tolerance, verifier_meter)?;
     generator_meter.checkpoint()?;
     verifier_meter.checkpoint()?;
     Ok(certificate)

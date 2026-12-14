@@ -3,6 +3,7 @@
 from .. import integrate
 from .certified import IntegralEnclosureReceipt, certified_integral
 from .exact import ExactRationalIntegralReceipt, exact_rational_integral
+from .improper import ImproperIntegralEnclosureReceipt, certified_improper_integral
 from .integrals import Integral
 from .transforms import (
     CosineTransform,
@@ -39,6 +40,8 @@ __all__ = [
     "Integral",
     "IntegralEnclosureReceipt",
     "certified_integral",
+    "ImproperIntegralEnclosureReceipt",
+    "certified_improper_integral",
     "ExactRationalIntegralReceipt",
     "exact_rational_integral",
     "InverseCosineTransform",

@@ -2,11 +2,11 @@
 
 use fsym_budget::{Budget, BudgetLimits, BudgetMeter, Dimension, MeterError, Unbounded};
 use fsym_core::complex_root_disks::{
-    ComplexRootDisk, ComplexRootDiskError, MAX_COMPLEX_ROOT_DEGREE,
-    MAX_COMPLEX_ROOT_INPUT_BITS, verify_complex_root_disks_with_meter,
+    ComplexRootDisk, ComplexRootDiskError, MAX_COMPLEX_ROOT_DEGREE, MAX_COMPLEX_ROOT_INPUT_BITS,
+    verify_complex_root_disks_with_meter,
 };
 use fsym_core::{BigInt, BigRational};
-use num_traits::{One, Zero};
+use num_traits::Zero;
 
 fn q(numerator: i64, denominator: i64) -> BigRational {
     BigRational::new(numerator.into(), denominator.into())
@@ -33,13 +33,9 @@ fn quintic() -> (Vec<BigRational>, Vec<ComplexRootDisk>) {
 fn degree_five_complete_root_set_binds_original_source_and_tolerance() {
     let (coefficients, disks) = quintic();
     let tolerance = q(1, 1000);
-    let receipt = verify_complex_root_disks_with_meter(
-        &coefficients,
-        &disks,
-        &tolerance,
-        &mut Unbounded,
-    )
-    .unwrap();
+    let receipt =
+        verify_complex_root_disks_with_meter(&coefficients, &disks, &tolerance, &mut Unbounded)
+            .unwrap();
     assert_eq!(receipt.coefficients(), coefficients);
     assert_eq!(receipt.disks(), disks);
     assert_eq!(receipt.tolerance(), &tolerance);
@@ -59,13 +55,9 @@ fn irreducible_quintic_accepts_rational_centers_without_exact_root_recognition()
         (354_967, -1_092_477),
     ]
     .map(|(re, im)| disk(re, im, 1_000_000, 100_000));
-    let receipt = verify_complex_root_disks_with_meter(
-        &coefficients,
-        &disks,
-        &q(1, 100_000),
-        &mut Unbounded,
-    )
-    .unwrap();
+    let receipt =
+        verify_complex_root_disks_with_meter(&coefficients, &disks, &q(1, 100_000), &mut Unbounded)
+            .unwrap();
     assert_eq!(receipt.disks().len(), 5);
 }
 
@@ -83,13 +75,9 @@ fn degree_eight_nonaxis_roots_require_full_complex_taylor_arithmetic() {
         (7071, -7071),
     ]
     .map(|(re, im)| disk(re, im, 10_000, 10_000));
-    let receipt = verify_complex_root_disks_with_meter(
-        &coefficients,
-        &disks,
-        &q(1, 10_000),
-        &mut Unbounded,
-    )
-    .unwrap();
+    let receipt =
+        verify_complex_root_disks_with_meter(&coefficients, &disks, &q(1, 10_000), &mut Unbounded)
+            .unwrap();
     assert_eq!(receipt.disks().len(), 8);
 }
 
@@ -101,13 +89,8 @@ fn witness_permutation_and_rational_rescaling_preserve_only_the_scoped_claim() {
         .iter()
         .map(|coefficient| coefficient * q(-2, 7))
         .collect();
-    let receipt = verify_complex_root_disks_with_meter(
-        &scaled,
-        &disks,
-        &q(1, 1000),
-        &mut Unbounded,
-    )
-    .unwrap();
+    let receipt =
+        verify_complex_root_disks_with_meter(&scaled, &disks, &q(1, 1000), &mut Unbounded).unwrap();
     assert_eq!(receipt.coefficients(), scaled);
     assert_eq!(receipt.disks(), disks);
 }
@@ -117,12 +100,7 @@ fn changed_original_coefficients_cannot_reuse_an_accepted_root_list() {
     let (mut coefficients, disks) = quintic();
     coefficients[0] = q(-11, 1);
     assert!(matches!(
-        verify_complex_root_disks_with_meter(
-            &coefficients,
-            &disks,
-            &q(1, 1000),
-            &mut Unbounded,
-        ),
+        verify_complex_root_disks_with_meter(&coefficients, &disks, &q(1, 1000), &mut Unbounded),
         Err(ComplexRootDiskError::InvalidCertificate(_)),
     ));
 }
@@ -142,7 +120,7 @@ fn missing_extra_duplicated_or_shifted_roots_are_refused() {
                 &coefficients,
                 &forged,
                 &q(1, 1000),
-                &mut Unbounded,
+                &mut Unbounded
             ),
             Err(ComplexRootDiskError::InvalidCertificate(_)),
         ));
@@ -160,28 +138,18 @@ fn radius_and_tolerance_are_exact_request_obligations() {
                 &coefficients,
                 &forged,
                 &q(1, 1000),
-                &mut Unbounded,
+                &mut Unbounded
             ),
             Err(ComplexRootDiskError::InvalidCertificate(_)),
         ));
     }
     assert!(matches!(
-        verify_complex_root_disks_with_meter(
-            &coefficients,
-            &disks,
-            &q(1, 1001),
-            &mut Unbounded,
-        ),
+        verify_complex_root_disks_with_meter(&coefficients, &disks, &q(1, 1001), &mut Unbounded),
         Err(ComplexRootDiskError::InvalidCertificate(_)),
     ));
     for tolerance in [q(0, 1), q(-1, 1)] {
         assert_eq!(
-            verify_complex_root_disks_with_meter(
-                &coefficients,
-                &disks,
-                &tolerance,
-                &mut Unbounded,
-            ),
+            verify_complex_root_disks_with_meter(&coefficients, &disks, &tolerance, &mut Unbounded),
             Err(ComplexRootDiskError::InvalidTolerance),
         );
     }
@@ -194,24 +162,14 @@ fn tangent_or_overlapping_disks_cannot_prove_distinct_roots() {
     // but their closed boundaries meet at zero and fail strict disjointness.
     let tangent = [disk(0, 1, 1, 1), disk(0, -1, 1, 1)];
     assert!(matches!(
-        verify_complex_root_disks_with_meter(
-            &coefficients,
-            &tangent,
-            &q(1, 1),
-            &mut Unbounded,
-        ),
+        verify_complex_root_disks_with_meter(&coefficients, &tangent, &q(1, 1), &mut Unbounded),
         Err(ComplexRootDiskError::InvalidCertificate(
             "root disks are not strictly disjoint"
         )),
     ));
     let overlapping = [disk(0, 1, 1, 1), disk(0, 1, 1, 1)];
     assert!(matches!(
-        verify_complex_root_disks_with_meter(
-            &coefficients,
-            &overlapping,
-            &q(1, 1),
-            &mut Unbounded,
-        ),
+        verify_complex_root_disks_with_meter(&coefficients, &overlapping, &q(1, 1), &mut Unbounded),
         Err(ComplexRootDiskError::InvalidCertificate(_)),
     ));
 }
@@ -251,7 +209,7 @@ fn degree_and_rational_height_are_preflighted_before_exact_expansion() {
                 &coefficients,
                 &[disk(1, 0, 1, 100)],
                 &q(1, 100),
-                &mut Unbounded,
+                &mut Unbounded
             ),
             Err(ComplexRootDiskError::ResourceLimit(_)),
         ));
@@ -263,7 +221,7 @@ fn degree_and_rational_height_are_preflighted_before_exact_expansion() {
             &bounded,
             &[oversized_center],
             &q(1, 100),
-            &mut Unbounded,
+            &mut Unbounded
         ),
         Err(ComplexRootDiskError::ResourceLimit(_)),
     ));
@@ -273,7 +231,7 @@ fn degree_and_rational_height_are_preflighted_before_exact_expansion() {
             &bounded,
             &[disk(1, 0, 1, 100)],
             &too_precise,
-            &mut Unbounded,
+            &mut Unbounded
         ),
         Err(ComplexRootDiskError::ResourceLimit(_)),
     ));
@@ -281,29 +239,15 @@ fn degree_and_rational_height_are_preflighted_before_exact_expansion() {
 
 #[test]
 fn zero_constant_and_noncanonical_polynomial_requests_are_explicit() {
-    for coefficients in [
-        vec![],
-        vec![BigRational::zero()],
-        vec![q(0, 1), q(0, 1)],
-    ] {
+    for coefficients in [vec![], vec![BigRational::zero()], vec![q(0, 1), q(0, 1)]] {
         assert_eq!(
-            verify_complex_root_disks_with_meter(
-                &coefficients,
-                &[],
-                &q(1, 100),
-                &mut Unbounded,
-            ),
+            verify_complex_root_disks_with_meter(&coefficients, &[], &q(1, 100), &mut Unbounded),
             Err(ComplexRootDiskError::ZeroPolynomial),
         );
     }
     for coefficients in [vec![q(1, 1)], vec![q(1, 1), q(0, 1)]] {
         assert!(matches!(
-            verify_complex_root_disks_with_meter(
-                &coefficients,
-                &[],
-                &q(1, 100),
-                &mut Unbounded,
-            ),
+            verify_complex_root_disks_with_meter(&coefficients, &[], &q(1, 100), &mut Unbounded),
             Err(ComplexRootDiskError::InvalidPolynomial(_)),
         ));
     }
@@ -349,7 +293,7 @@ fn every_linear_verification_safe_point_including_final_publication_can_cancel()
         assert_eq!(
             run(&mut Cancellation {
                 checkpoints: 0,
-                cancel_at: Some(cancel_at),
+                cancel_at: Some(cancel_at)
             }),
             Err(ComplexRootDiskError::Meter(MeterError::Cancelled)),
             "cancellation at safe point {cancel_at}",
@@ -361,13 +305,8 @@ fn every_linear_verification_safe_point_including_final_publication_can_cancel()
 fn higher_degree_arithmetic_and_pairwise_checks_observe_cancellation() {
     let (coefficients, disks) = quintic();
     let mut baseline = Cancellation::default();
-    verify_complex_root_disks_with_meter(
-        &coefficients,
-        &disks,
-        &q(1, 1000),
-        &mut baseline,
-    )
-    .unwrap();
+    verify_complex_root_disks_with_meter(&coefficients, &disks, &q(1, 1000), &mut baseline)
+        .unwrap();
     for cancel_at in [
         baseline.checkpoints / 4,
         baseline.checkpoints / 2,
@@ -381,7 +320,7 @@ fn higher_degree_arithmetic_and_pairwise_checks_observe_cancellation() {
                 &q(1, 1000),
                 &mut Cancellation {
                     checkpoints: 0,
-                    cancel_at: Some(cancel_at),
+                    cancel_at: Some(cancel_at)
                 },
             ),
             Err(ComplexRootDiskError::Meter(MeterError::Cancelled)),
@@ -396,8 +335,7 @@ fn compute_memory_and_allocation_limits_refuse_without_publishing_a_receipt() {
     let tolerance = q(1, 100);
     let allowance = 1_000_000;
     let mut baseline = Budget::new(BudgetLimits::uniform(allowance, 0));
-    verify_complex_root_disks_with_meter(&coefficients, &disks, &tolerance, &mut baseline)
-        .unwrap();
+    verify_complex_root_disks_with_meter(&coefficients, &disks, &tolerance, &mut baseline).unwrap();
     for dimension in [
         Dimension::ComputeSteps,
         Dimension::MemoryBytes,
@@ -409,24 +347,14 @@ fn compute_memory_and_allocation_limits_refuse_without_publishing_a_receipt() {
         limits.dimensions[dimension.index()] = consumed - 1;
         let mut meter = Budget::new(limits);
         assert!(matches!(
-            verify_complex_root_disks_with_meter(
-                &coefficients,
-                &disks,
-                &tolerance,
-                &mut meter,
-            ),
+            verify_complex_root_disks_with_meter(&coefficients, &disks, &tolerance, &mut meter),
             Err(ComplexRootDiskError::Meter(MeterError::Budget(_))),
         ));
         // The caller retains its spent ledger; another invocation receives no fresh fuel.
         let after_refusal = meter.remaining(dimension);
         assert!(
-            verify_complex_root_disks_with_meter(
-                &coefficients,
-                &disks,
-                &tolerance,
-                &mut meter,
-            )
-            .is_err()
+            verify_complex_root_disks_with_meter(&coefficients, &disks, &tolerance, &mut meter)
+                .is_err()
         );
         assert!(meter.remaining(dimension) <= after_refusal);
     }

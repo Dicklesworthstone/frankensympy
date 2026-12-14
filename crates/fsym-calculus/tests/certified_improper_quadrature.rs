@@ -80,7 +80,7 @@ fn higher_degree_non_elementary_tails_and_whole_line_enclose_independent_pi_valu
             &tolerance,
             options(),
         )
-        .unwrap();
+        .unwrap_or_else(|error| panic!("degree {degree} half line: {error:?}"));
         assert!(half.enclosure().contains(&(&pi.lower() / &divisor)));
         assert!(half.enclosure().contains(&(&pi.upper() / &divisor)));
         let full = certified_improper_integral(
@@ -91,7 +91,7 @@ fn higher_degree_non_elementary_tails_and_whole_line_enclose_independent_pi_valu
             &tolerance,
             options(),
         )
-        .unwrap();
+        .unwrap_or_else(|error| panic!("degree {degree} whole line: {error:?}"));
         assert!(
             full.enclosure()
                 .contains(&(&pi.lower() * q(2, 1) / &divisor))
@@ -291,10 +291,10 @@ fn witness_mutations_cannot_change_source_domain_transform_or_tail_coverage() {
     changed.pieces[0].compactified_source = Expr::from_i64(0);
     assert!(check(&changed).is_err());
     let mut changed = witness.clone();
-    let Expr::Mul(factors) = &mut changed.pieces[0].compactified_source else {
-        panic!("expected Jacobian-weighted product")
-    };
-    factors[0] = power(Expr::Sym(x.clone()), 1);
+    changed.pieces[0].compactified_source = Expr::Mul(vec![
+        power(Expr::Sym(x.clone()), 1),
+        changed.pieces[0].compactified_source.clone(),
+    ]);
     assert!(check(&changed).is_err());
     for partition in [
         vec![q(0, 1)],
@@ -389,9 +389,6 @@ fn has_meter_error(error: &(dyn Error + 'static), expected: MeterError) -> bool 
         if matches!(error, fsym_core::RootBoxError::Meter(value) if *value == expected) {
             return true;
         }
-    }
-    if let Some(error) = error.downcast_ref::<fsym_proof_kernel::rational_definite::RationalDefiniteIntegralVerificationError>() {
-        if matches!(error, fsym_proof_kernel::rational_definite::RationalDefiniteIntegralVerificationError::Meter(value) if *value == expected) { return true; }
     }
     error
         .source()

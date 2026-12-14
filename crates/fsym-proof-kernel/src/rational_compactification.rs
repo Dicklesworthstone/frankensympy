@@ -17,7 +17,7 @@
 use fsym_budget::{BudgetMeter, Dimension, MeterError};
 use fsym_core::arith::RationalArithmeticError;
 use fsym_core::{BigRational, Expr, Symbol};
-use num_traits::{ToPrimitive, Zero};
+use num_traits::{One, Zero};
 use thiserror::Error;
 
 pub const MAX_COMPACTIFICATION_DEGREE: usize = 32;
@@ -137,6 +137,9 @@ fn variable_power(
     if exponent == 0 {
         return integer(expression, 1, meter);
     }
+    if exponent == 1 {
+        return variable(expression, symbol, meter);
+    }
     tick(meter, 1)?;
     let Expr::Pow(base, power) = expression else {
         return Err(invalid("missing homogeneous variable power"));
@@ -157,17 +160,28 @@ fn affine_power(
         return integer(expression, 1, meter);
     }
     tick(meter, 1)?;
-    let Expr::Pow(base, power) = expression else {
-        return Err(invalid("missing homogeneous affine power"));
+    let base = if exponent == 1 {
+        expression
+    } else {
+        let Expr::Pow(base, power) = expression else {
+            return Err(invalid("missing homogeneous affine power"));
+        };
+        integer(power, exponent as i64, meter)?;
+        base.as_ref()
     };
-    integer(power, exponent as i64, meter)?;
-    let Expr::Add(terms) = base.as_ref() else {
+    if slope.is_zero() {
+        return integer(base, direction.sign(), meter);
+    }
+    let Expr::Add(terms) = base else {
         return Err(invalid("invalid compactification affine numerator"));
     };
     if terms.len() != 2 {
         return Err(invalid("invalid compactification affine arity"));
     }
     integer(&terms[0], direction.sign(), meter)?;
+    if slope.is_one() {
+        return variable(&terms[1], symbol, meter);
+    }
     let Expr::Mul(factors) = &terms[1] else {
         return Err(invalid("invalid compactification affine slope"));
     };
@@ -176,6 +190,24 @@ fn affine_power(
     }
     scalar(&factors[0], slope, meter)?;
     variable(&factors[1], symbol, meter)
+}
+
+fn product_parts<'a>(
+    expression: &'a Expr,
+    count: usize,
+    meter: &mut impl BudgetMeter,
+) -> Result<&'a [Expr]> {
+    tick(meter, 1)?;
+    if count == 1 {
+        return Ok(std::slice::from_ref(expression));
+    }
+    let Expr::Mul(factors) = expression else {
+        return Err(invalid("missing nonunit homogeneous product"));
+    };
+    if factors.len() != count {
+        return Err(invalid("nonunit factor coverage mismatch"));
+    }
+    Ok(factors)
 }
 
 fn homogeneous(
@@ -190,12 +222,18 @@ fn homogeneous(
     if coefficients.len() == 1 && coefficients[0].is_zero() {
         return integer(expression, 0, meter);
     }
-    let Expr::Add(terms) = expression else {
-        return Err(invalid("missing homogeneous polynomial sum"));
+    let count = coefficients.iter().filter(|value| !value.is_zero()).count();
+    let terms = if count == 1 {
+        std::slice::from_ref(expression)
+    } else {
+        let Expr::Add(terms) = expression else {
+            return Err(invalid("missing homogeneous polynomial sum"));
+        };
+        if terms.len() != count {
+            return Err(invalid("homogeneous polynomial term coverage mismatch"));
+        }
+        terms.as_slice()
     };
-    if terms.len() != coefficients.iter().filter(|value| !value.is_zero()).count() {
-        return Err(invalid("homogeneous polynomial term coverage mismatch"));
-    }
     let degree = coefficients.len() - 1;
     let mut term_index = 0;
     for (index, coefficient) in coefficients.iter().enumerate() {
@@ -203,15 +241,30 @@ fn homogeneous(
             continue;
         }
         tick(meter, 1)?;
-        let Expr::Mul(factors) = &terms[term_index] else {
-            return Err(invalid("invalid homogeneous term"));
-        };
-        if factors.len() != 3 {
-            return Err(invalid("invalid homogeneous term arity"));
+        let scalar_present = !coefficient.is_one();
+        let variable_present = degree != index;
+        let affine_present = index != 0;
+        let factor_count = usize::from(scalar_present)
+            + usize::from(variable_present)
+            + usize::from(affine_present);
+        if factor_count == 0 {
+            integer(&terms[term_index], 1, meter)?;
+            term_index += 1;
+            continue;
         }
-        scalar(&factors[0], coefficient, meter)?;
-        variable_power(&factors[1], degree - index, symbol, meter)?;
-        affine_power(&factors[2], index, slope, direction, symbol, meter)?;
+        let factors = product_parts(&terms[term_index], factor_count, meter)?;
+        let mut position = 0;
+        if scalar_present {
+            scalar(&factors[position], coefficient, meter)?;
+            position += 1;
+        }
+        if variable_present {
+            variable_power(&factors[position], degree - index, symbol, meter)?;
+            position += 1;
+        }
+        if affine_present {
+            affine_power(&factors[position], index, slope, direction, symbol, meter)?;
+        }
         term_index += 1;
     }
     Ok(())
@@ -252,15 +305,26 @@ pub fn verify_rational_tail_compactification(
     };
     let slope = anchor.metered_sub(&BigRational::from_integer(direction.sign().into()), meter)?;
     tick(meter, 1)?;
-    let Expr::Mul(factors) = transformed else {
-        return Err(invalid("missing Jacobian-weighted rational product"));
-    };
-    if factors.len() != 3 {
-        return Err(invalid("invalid Jacobian-weighted product arity"));
+    let numerator_present = numerator.len() != 1 || !numerator[0].is_one();
+    let factor_count = 1 + usize::from(infinity_power != 0) + usize::from(numerator_present);
+    let factors = product_parts(transformed, factor_count, meter)?;
+    let mut position = 0;
+    if infinity_power != 0 {
+        variable_power(&factors[position], infinity_power, symbol, meter)?;
+        position += 1;
     }
-    variable_power(&factors[0], infinity_power, symbol, meter)?;
-    homogeneous(&factors[1], numerator, &slope, direction, symbol, meter)?;
-    let Expr::Pow(base, power) = &factors[2] else {
+    if numerator_present {
+        homogeneous(
+            &factors[position],
+            numerator,
+            &slope,
+            direction,
+            symbol,
+            meter,
+        )?;
+        position += 1;
+    }
+    let Expr::Pow(base, power) = &factors[position] else {
         return Err(invalid("missing transformed denominator inverse"));
     };
     integer(power, -1, meter)?;
