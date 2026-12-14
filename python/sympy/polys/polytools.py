@@ -26,7 +26,7 @@ from ..core import (
     _wrap,
 )
 # Eagerly retain builtin implementations before the first lazy eval import.
-from . import _calculus, _coefficient_queries, _composition, _evaluation_owners, _interpolation, _reduced
+from . import _arithmetic, _calculus, _coefficient_queries, _composition, _evaluation_owners, _interpolation, _reduced
 
 
 _GENS_ORDER = {
@@ -772,6 +772,9 @@ class Poly(Basic):
             return _finitefield.operation(self, "add", other)
         if _finitefield.is_finite(other):
             return _finitefield.operation(other, "add", self)
+        result = _arithmetic.arithmetic(self, other, operation="add")
+        if result is not NotImplemented:
+            return result
         other_expr = other.as_expr() if isinstance(other, Poly) else other
         return self._like(self.as_expr() + other_expr, other)
 
@@ -783,12 +786,18 @@ class Poly(Basic):
             return _finitefield.operation(self, "sub", other)
         if _finitefield.is_finite(other):
             return _finitefield.operation(other, "sub", self, reverse=True)
+        result = _arithmetic.arithmetic(self, other, operation="sub")
+        if result is not NotImplemented:
+            return result
         other_expr = other.as_expr() if isinstance(other, Poly) else other
         return self._like(self.as_expr() - other_expr, other)
 
     def __rsub__(self, other: Any) -> "Poly":
         if _finitefield.is_finite(self):
             return _finitefield.operation(self, "sub", other, reverse=True)
+        result = _arithmetic.arithmetic(self, other, operation="sub", reverse=True)
+        if result is not NotImplemented:
+            return result
         other_expr = other.as_expr() if isinstance(other, Poly) else other
         return self._like(other_expr - self.as_expr(), other)
 
@@ -797,6 +806,9 @@ class Poly(Basic):
             return _finitefield.operation(self, "mul", other)
         if _finitefield.is_finite(other):
             return _finitefield.operation(other, "mul", self)
+        result = _arithmetic.arithmetic(self, other, operation="mul")
+        if result is not NotImplemented:
+            return result
         other_expr = other.as_expr() if isinstance(other, Poly) else other
         return self._like(self.as_expr() * other_expr, other)
 
@@ -806,6 +818,9 @@ class Poly(Basic):
     def __neg__(self) -> "Poly":
         if _finitefield.is_finite(self):
             return _finitefield.operation(self, "neg")
+        result = _arithmetic.arithmetic(self, operation="neg")
+        if result is not NotImplemented:
+            return result
         return self._like(-self.as_expr())
 
     def __pos__(self) -> "Poly":
@@ -816,6 +831,9 @@ class Poly(Basic):
     def __pow__(self, n: int) -> "Poly":
         if _finitefield.is_finite(self):
             return _finitefield.power(self, n)
+        result = _arithmetic.arithmetic(self, n, operation="pow")
+        if result is not NotImplemented:
+            return result
         if not isinstance(n, int) or n < 0:
             raise ValueError("Polynomial exponent must be a non-negative integer")
         from ..core import expand
@@ -830,9 +848,36 @@ class Poly(Basic):
     def __divmod__(self, other: Any) -> Tuple["Poly", "Poly"]:
         return self.div(other)
 
-    add = __add__
-    sub = __sub__
-    mul = __mul__
+    def add(self, other: Any) -> "Poly":
+        """Add a polynomial, or a scalar in the original coefficient domain."""
+        if _finitefield.is_finite(self) or _finitefield.is_finite(other):
+            return self.__add__(other)
+        result = _arithmetic.arithmetic(self, other, operation="add", ground=True)
+        if result is not NotImplemented:
+            return result
+        other_expr = other.as_expr() if isinstance(other, Poly) else other
+        return self._like(self.as_expr() + other_expr, other)
+
+    def sub(self, other: Any) -> "Poly":
+        """Subtract a polynomial, or a scalar in the original coefficient domain."""
+        if _finitefield.is_finite(self) or _finitefield.is_finite(other):
+            return self.__sub__(other)
+        result = _arithmetic.arithmetic(self, other, operation="sub", ground=True)
+        if result is not NotImplemented:
+            return result
+        other_expr = other.as_expr() if isinstance(other, Poly) else other
+        return self._like(self.as_expr() - other_expr, other)
+
+    def mul(self, other: Any) -> "Poly":
+        """Multiply by a polynomial, or an original-domain scalar."""
+        if _finitefield.is_finite(self) or _finitefield.is_finite(other):
+            return self.__mul__(other)
+        result = _arithmetic.arithmetic(self, other, operation="mul", ground=True)
+        if result is not NotImplemented:
+            return result
+        other_expr = other.as_expr() if isinstance(other, Poly) else other
+        return self._like(self.as_expr() * other_expr, other)
+
     neg = __neg__
     pow = __pow__
 

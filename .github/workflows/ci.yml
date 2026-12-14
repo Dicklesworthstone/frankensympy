@@ -129,7 +129,7 @@ jobs:
         with:
           cache-on-failure: true
       - run: python -m pip install --disable-pip-version-check pytest==8.4.2
-      - name: Polynomial calculus parity against isolated SymPy 1.14.0
+      - name: Polynomial arithmetic and calculus parity against isolated SymPy 1.14.0
         run: |
           python - <<'PY'
           import os
@@ -140,7 +140,10 @@ jobs:
           directory = Path(os.environ["RUNNER_TEMP"]) / "fsym-polynomial-calculus-oracle"
           if directory.exists():
               raise SystemExit(f"Refusing to replace an existing oracle environment: {directory}")
-          test_file = Path("python/tests/test_polynomial_calculus.py").resolve()
+          test_files = [Path(name).resolve() for name in (
+              "python/tests/test_polynomial_calculus.py",
+              "python/tests/test_polynomial_arithmetic.py",
+          )]
           venv.EnvBuilder(with_pip=True).create(directory)
           interpreter = directory / "bin" / "python"
           subprocess.run([
@@ -154,8 +157,8 @@ jobs:
               "assert not hasattr(sympy.Integer(1), '_value'); "
               "raise SystemExit(pytest.main(['-q', '--noconftest', "
               "'--import-mode=importlib', '-k', "
-              "'test_profile or test_oracle_discrepancy', sys.argv[1]]))",
-              str(test_file),
+              "'test_profile or test_oracle_discrepancy'] + sys.argv[1:]))",
+              *(str(test_file) for test_file in test_files),
           ], cwd=directory, check=True)
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as environment:
               environment.write(f"FSYM_ORACLE_PYTHON={interpreter}\n")
@@ -232,6 +235,7 @@ jobs:
               "python/tests/test_congruences.py",
               "python/tests/test_polynomial_interpolation.py",
               "python/tests/test_polynomial_calculus.py",
+              "python/tests/test_polynomial_arithmetic.py",
           ]))
           PY
       - name: Public polynomial matrix and complex-root regressions
