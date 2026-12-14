@@ -268,3 +268,27 @@ def test_changed_extrema_direction_invalidates_captured_sources(
     ):
         with pytest.raises(NotImplementedError, match="(modified|custom or opaque)"):
             operation()
+
+
+@pytest.mark.parametrize("enclose", [s.enclose_residual_system, s.enclose_objective])
+def test_nested_variadic_extrema_reach_direct_source_certification(enclose):
+    x = s.Symbol("extrema_nested_source")
+    source = s.Min(s.Max(x, -3, 0, evaluate=False), 5, 7, evaluate=False)
+    receipt = enclose(source, x, [(2, 2)])
+    if enclose is s.enclose_residual_system:
+        assert receipt.residual_values == ((2, 2),)
+        assert receipt.jacobian == (((1, 1),),)
+    else:
+        assert receipt.value == (2, 2)
+        assert receipt.gradient == ((1, 1),)
+        assert receipt.hessian == (((0, 0),),)
+    with pytest.raises(ValueError):
+        enclose(source, x, [(-1, 1)])
+
+
+@pytest.mark.parametrize("enclose", [s.enclose_residual_system, s.enclose_objective])
+def test_direct_extrema_admission_checks_losing_operand_bindings(enclose):
+    x, unbound = s.symbols("extrema_bound_source extrema_unbound_source")
+    source = s.Max(x, -100, unbound, evaluate=False)
+    with pytest.raises(ValueError, match="unbound"):
+        enclose(source, x, [(1, 2)])

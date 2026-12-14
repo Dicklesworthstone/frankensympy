@@ -1206,6 +1206,14 @@ pub(crate) fn check_certified_sources(sources: &[Expr], variables: &[Symbol]) ->
                     pending.push((&pair[1], true));
                 }
             }
+            Expr::Function(name, arguments)
+                if matches!(name.as_str(), "Min" | "Max") && !arguments.is_empty() =>
+            {
+                // Admit every original operand. The independent checker still
+                // proves the complete domain and any strict winner needed for
+                // derivatives; ingress never selects or discards a branch.
+                pending.extend(arguments.iter().map(|argument| (argument, false)));
+            }
             Expr::Function(name, arguments) if name == "atan2" && arguments.len() == 2 => {
                 pending.extend(arguments.iter().map(|argument| (argument, false)));
             }
