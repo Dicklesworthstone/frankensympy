@@ -274,6 +274,43 @@ def test_independent_checker_rederives_original_coordinate_mapping(monkeypatch):
 
 
 @native_only
+def test_merged_output_coordinates_cannot_change_during_native_verification(monkeypatch):
+    import threading
+    from sympy.polys import _coefficient_queries
+
+    plain = sp.Symbol("output_coordinate")
+    positive = sp.Symbol("output_coordinate", positive=True)
+    unused = sp.Dummy("unused_output_coordinate")
+    left = sp.Poly(plain + 1, plain, unused, domain="QQ")
+    right = sp.Poly(positive + 2, positive, domain="ZZ")
+    project, identify = _coefficient_queries._project, threading.get_ident
+    owner = identify()
+    output_bindings, changed = None, False
+
+    def retain_output_coordinates(source, bindings, *args, **kwargs):
+        nonlocal output_bindings
+        # Each original uses its own ring; only the constructed output carries
+        # the merged three-coordinate ring, including the unused Dummy axis.
+        if len(bindings) == 3:
+            output_bindings = bindings
+        return project(source, bindings, *args, **kwargs)
+
+    def mutate_during_ownership_check():
+        nonlocal changed
+        current = identify()
+        if current == owner and output_bindings is not None and not changed:
+            changed = True
+            output_bindings[0], output_bindings[-1] = output_bindings[-1], output_bindings[0]
+        return current
+
+    monkeypatch.setattr(_coefficient_queries, "_project", retain_output_coordinates)
+    monkeypatch.setattr(threading, "get_ident", mutate_during_ownership_check)
+    with pytest.raises(RuntimeError, match="coordinates mutated"):
+        left + right
+    assert changed
+
+
+@native_only
 def test_native_projection_failure_is_terminal_without_generic_retry(monkeypatch):
     from sympy.polys import _coefficient_queries
 

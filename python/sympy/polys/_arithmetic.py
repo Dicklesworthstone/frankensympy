@@ -510,7 +510,9 @@ def _arithmetic(prepared, other, operation, reverse, ground, session):
     guard()
     work.phase = "verification"
     reference = _reference_sources(original_rows, original_axes, generators, positional, work)
-    bindings = tuple(_symbol_binding(variable) for variable in generators)
+    # The native reader retains and checks the original coordinate list around
+    # ownership callbacks; its PyList boundary also applies to output replay.
+    bindings = [_symbol_binding(variable) for variable in generators]
     guard()
     raw = queries._project(_native_expr(expression), bindings, domain, "lex", session)
     guard()
