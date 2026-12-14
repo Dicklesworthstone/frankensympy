@@ -1,7 +1,11 @@
 //! Direct extrema values and guarded derivatives share original-source domains.
 
-use fsym_budget::{Budget, BudgetLimits, BudgetMeter, Dimension, MeterError};
+use fsym_budget::{Budget, BudgetLimits, BudgetMeter, Dimension, MeterError, Unbounded};
 use fsym_calculus::compile::{CompiledBatch, CompiledExpr, CompiledOp, EvalError};
+use fsym_calculus::program_artifact::{
+    admit_objective_candidate, admit_residual_candidate, decode_objective_candidate,
+    decode_residual_candidate, encode_objective_candidate, encode_residual_candidate,
+};
 use fsym_calculus::sparse_hessian::{ObjectiveEvaluationError, VerifiedObjective};
 use fsym_calculus::sparse_jacobian::compiled_expression_matches;
 use fsym_calculus::verified::{ResidualEvaluationError, VerifiedResidualSystem};
@@ -289,6 +293,59 @@ fn shared_plans_and_exported_derivative_programs_retain_selection() {
     assert_eq!(restored.residuals(), system.residuals());
     assert_eq!(restored.evaluate_sparse(&[3.0]).unwrap().jacobian, [0.0]);
     assert_eq!(restored.evaluate_sparse(&[1.0]).unwrap().jacobian, [2.0]);
+}
+
+#[test]
+fn portable_candidates_preserve_rounding_sensitive_selection_sources() {
+    let variables = [Symbol::new("x")];
+    // The source evaluates additions in its retained order: at x = 1,
+    // (x - 2^54) + 2^54 rounds to zero. Algebraic cleanup would replace
+    // this operand by x and reverse its strict ordering against 1/2.
+    let rounded = Expr::Add(vec![
+        Expr::from_i64(1_i64 << 54),
+        Expr::from_i64(-(1_i64 << 54)),
+        Expr::symbol("x"),
+    ]);
+    for tag in ["Min", "Max"] {
+        let source = function(tag, vec![rounded.clone(), parse("1/2").unwrap()]);
+        let sources = [source.clone()];
+        let system = VerifiedResidualSystem::try_compile(&sources, &variables).unwrap();
+        let bytes = encode_residual_candidate(&system, &mut Unbounded).unwrap();
+        let candidate = decode_residual_candidate(&bytes, &mut Unbounded).unwrap();
+        let simplified = [function(
+            tag,
+            vec![Expr::symbol("x"), parse("1/2").unwrap()],
+        )];
+        assert!(
+            admit_residual_candidate(&simplified, &variables, candidate.clone(), &mut Unbounded,)
+                .is_err()
+        );
+        let restored =
+            admit_residual_candidate(&sources, &variables, candidate, &mut Unbounded).unwrap();
+
+        let objective = VerifiedObjective::try_compile(&source, &variables).unwrap();
+        let bytes = encode_objective_candidate(&objective, &mut Unbounded).unwrap();
+        let candidate = decode_objective_candidate(&bytes, &mut Unbounded).unwrap();
+        let restored_objective =
+            admit_objective_candidate(&source, &variables, candidate, &mut Unbounded).unwrap();
+        for (point, minimum, maximum) in
+            [(1.0, (0.0, 1.0), (0.5, 0.0)), (4.0, (0.5, 0.0), (4.0, 1.0))]
+        {
+            let (value, derivative) = if tag == "Min" { minimum } else { maximum };
+            let evaluated = restored.evaluate_sparse(&[point]).unwrap();
+            assert_eq!(evaluated.residuals, [value]);
+            assert_eq!(evaluated.jacobian, [derivative]);
+            let evaluated = restored_objective.evaluate(&[point]).unwrap();
+            assert_eq!(evaluated.value, value);
+            assert_eq!(evaluated.gradient, [derivative]);
+            assert_eq!(
+                restored_objective
+                    .hessian_vector_product(&[point], &[1.0])
+                    .unwrap(),
+                [0.0]
+            );
+        }
+    }
 }
 
 struct InterruptAt {

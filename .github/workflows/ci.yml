@@ -238,6 +238,8 @@ jobs:
               "python/tests/test_numeric_hybrid_callbacks.py",
               "python/tests/test_integer_roots.py",
               "python/tests/test_minmax_numeric.py",
+              "python/tests/test_extrema_real_solving.py",
+              "python/tests/test_absolute_real_solving.py",
               "python/tests/test_congruences.py",
               "python/tests/test_polynomial_interpolation.py",
               "python/tests/test_polynomial_calculus.py",

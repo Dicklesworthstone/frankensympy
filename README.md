@@ -1254,6 +1254,70 @@ undefined user functions with the same names do not acquire native capability.
 
 ---
 
+## Min/Max numerical programs and exact real constraints (development API)
+
+Closed built-in `Min` and `Max` expressions now reach `compile_numeric`,
+`lambdify` with the math or native backend, checked residual/Jacobian programs,
+and scalar objective/Hessian programs. Nonempty variadic operands and nested
+clamps use direct extrema operations, avoiding overflow from algebraic rewrites:
+
+```python
+from sympy import Max, Min, Symbol, compile_numeric, compile_objective
+
+x = Symbol("x", real=True)
+clamp = Min(Max(x, 0, evaluate=False), 1, evaluate=False)
+value = compile_numeric(x, clamp)
+assert [value(t) for t in (-2, 0, 0.25, 1, 3)] == [0, 0, 0.25, 1, 1]
+
+objective = compile_objective(Max(x, 0, evaluate=False), x)
+assert objective.evaluate(2) == (2.0, [1.0], [[0.0]])
+```
+
+Native value programs accept equal winning operands. Derivative programs require a
+unique strict winner at every original extremum, including nested losing
+operands. Ties between losing operands are harmless when another operand wins
+strictly. This conservative source check survives held zero products, zeroth
+powers, sparse zeros, and zero direction vectors. Every operand retains its
+domain, and native finite evaluation rejects nonfinite values even when another
+operand wins. Public symbolic differentiation is unchanged.
+
+The independent original-source C1/C2 enclosure checkers require a strict
+winner over the complete declared box. Root and stationary-point certificates
+can therefore use smooth extrema branches. Continuous and Lipschitz value
+checkers also support branch switches for global box optimization and proper
+finite integration, without issuing a gradient or Hessian claim at a kink.
+Saved and portable programs preserve exact comparison operands and independently
+check both derivative stages on readmission. Floating-point branch decisions
+do not replace the exact interval checks used by certification.
+
+Exact real `solveset`, `solve_univariate_inequality`, and
+`reduce_inequalities` also admit bounded rational expressions containing
+`Abs`, `Min`, and `Max`:
+
+```python
+from sympy import Eq, Interval, Max, Min, S, Symbol, oo, solveset
+
+x = Symbol("x", real=True)
+assert solveset(Eq(Max(x, 0), 0), x, domain=S.Reals) == Interval(-oo, 0)
+assert solveset(Eq(Min(x, 1), 1), x, domain=S.Reals) == Interval(1, oo)
+```
+
+The exact solver permits at most four distinct case functions sharing at most
+16 complete branch assignments. It assigns ties to the first winning operand,
+checks every comparator against the original ordered sources, and passes each
+complete rational branch to the independent native constraint checker. Original
+poles remain excluded even under losing operands, singleton extrema, or held
+arithmetic identities. Unsupported closed forms retain their original
+`ConditionSet`; exhausted work bounds and failed branches raise rather than
+publishing an incomplete solution set.
+
+These are bounded development features, not a SymPy compatibility-profile or
+campaign certification. The current executable validation and remaining gates
+are recorded in
+[the extrema progress audit](artifacts/audit/2026-12-13-extrema-progress.json).
+
+---
+
 ## Absolute-value numerical programs and smooth certificates (development API)
 
 `compile_residual_system` and `compile_objective` support real `Abs` branches,

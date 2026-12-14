@@ -1,0 +1,123 @@
+{
+  "schema_version": 1,
+  "task": "Checked extrema across compiled numerics, source certification, and exact real constraints",
+  "date": "2026-12-13",
+  "base_commit": "4de9fea25bc0c300ddffef403a2de570e8302de9",
+  "bead": "fra-campaign-jacobian-bundle-ukp",
+  "implementation_commits": [
+    {
+      "sha": "7522a146082143cf7f757bf7a71629ea961f189c",
+      "scope": "Independent Min/Max source ranges, C1/C2 branches, Lipschitz value bounds, optimization and proper quadrature"
+    },
+    {
+      "sha": "a2ac110250eb48ca77df4bbc22459995c8952f71",
+      "scope": "Native variadic extrema, guarded derivatives, independent derivative/bytecode admission, shared plans"
+    },
+    {
+      "sha": "fc8a595446f314ec5cf042c617aa2ba3fc3f7eda",
+      "scope": "Closed Python admission and numeric workflows, semantic direction mutation guards, focused CI selection"
+    }
+  ],
+  "implementation": {
+    "value_programs": "Direct finite variadic Min/Max preserves all operand domains and accepts ties without intermediate sum/difference overflow.",
+    "derivatives": "Strict winning original operands select first and second derivatives. Original comparison forests survive cleanup, sparse zeros and replay; ties at a winning source refuse smooth claims.",
+    "certification": "Independent exact interval evaluators verify all source operands. Strict whole-box winners authorize C1/C2; continuous ranges and Lipschitz slopes authorize only their existing value claims across switches.",
+    "resources": "New reductions and checks use existing cumulative work meters. Cancellation and exhausted budgets remain terminal; no verifier pool is reset or borrowed.",
+    "exact_real_constraints": "The containing follow-up commit extends complete Abs case solving to bounded rational Min/Max equations and inequalities, preserving original poles and independent structural checks of winning guards.",
+    "limits": "Exact constraint solving permits at most four distinct Abs/Min/Max nodes and sixteen complete assignments. Unsupported closed source forms remain conditional; no partial branch result is published.",
+    "compatibility": "Previous bytecode enum positions remain unchanged. New public symbolic derivative formulas, improper quadrature, complex extrema, and general SymPy-profile certification are outside this change."
+  },
+  "validation": {
+    "toolchain": "nightly-2026-08-20 (repository pin)",
+    "environment": "Single Cargo build job; development/test debug information disabled; incremental compilation disabled.",
+    "successful": [
+      {
+        "command": "cargo test --locked -p fsym-core --test minmax_enclosures",
+        "exit_code": 0,
+        "passed": 12,
+        "source_commit": "fc8a595446f314ec5cf042c617aa2ba3fc3f7eda"
+      },
+      {
+        "command": "cargo test --locked -p fsym-calculus --test extrema_programs --config 'profile.test.package.fsym-calculus.codegen-units=512'",
+        "exit_code": 0,
+        "passed": 9,
+        "production_commit": "fc8a595446f314ec5cf042c617aa2ba3fc3f7eda",
+        "test_blob": "b80d3a6d966649234a8de1beaba926c9bbe86d20"
+      },
+      {
+        "command": "Pinned rustfmt --check --edition 2024 --config skip_children=true on all fourteen changed Rust files",
+        "exit_code": 0
+      },
+      {
+        "command": "Pinned rustfmt on the additional portable extrema regression, followed by git diff --check",
+        "exit_code": 0,
+        "test_blob": "b80d3a6d966649234a8de1beaba926c9bbe86d20"
+      },
+      {
+        "command": "python3 -m py_compile python/sympy/utilities/lambdify.py python/sympy/core/_function_capabilities.py python/tests/test_minmax_numeric.py",
+        "exit_code": 0
+      },
+      {
+        "command": "python3 tools/validate_planning.py",
+        "exit_code": 0,
+        "scope": "Three initial feature commits, before the follow-up notes"
+      },
+      {
+        "command": "git diff --check",
+        "exit_code": 0,
+        "scope": "Initial feature commits and the additional portable regression before host loss"
+      }
+    ],
+    "incomplete": [
+      {
+        "command": "cargo fmt --check",
+        "result": "Failed on existing formatting differences in ten untouched files. The changed Rust sources passed the scoped pinned formatter."
+      },
+      {
+        "command": "cargo check --locked --workspace --all-targets",
+        "result": "Stopped when dependency asupersync rustc was killed by signal 9. Changed production libraries reached checking without a source diagnostic; the workspace gate did not finish."
+      },
+      {
+        "command": "cargo test --locked -p fsym-calculus --test extrema_programs",
+        "result": "Initial default-codegen attempt was killed by signal 9. The bounded-memory retry above subsequently passed all nine tests."
+      },
+      {
+        "command": "cargo test --locked -p fsym-calculus --lib extremum --config 'profile.test.package.fsym-calculus.codegen-units=512'",
+        "result": "The library-test rustc process was killed by signal 9 before execution; the four new internal proof tests have no observed passing run."
+      },
+      {
+        "command": "cargo test --locked -p fsym-calculus --test absolute_programs --test piecewise_programs --config 'profile.test.package.fsym-calculus.codegen-units=512'",
+        "result": "Linking piecewise_programs was killed by signal 9; no completed adjacent-suite acceptance is claimed."
+      },
+      {
+        "command": "cargo clippy --locked -p fsym-core -p fsym-simplify -p fsym-calculus --lib -- -D warnings",
+        "result": "Initial invocation triggered missing pinned component setup and exited 137. A direct pinned cargo-clippy retry lost the execution host before a terminal result could be inspected."
+      },
+      {
+        "command": "cargo build --locked -p fsym-python --lib --features extension-module -j1; focused Python pytest modules",
+        "result": "Not executed on the full extension before the host went offline. New Python runtime regressions and exact-solver follow-up remain pending."
+      },
+      {
+        "command": "cargo clippy --workspace --all-targets -- -D warnings; cargo test --workspace",
+        "result": "Not completed after the required metadata check failed and the execution host became unavailable."
+      }
+    ],
+    "independent_review": "Core mathematical source review; independent derivative verifier and portable admission review; Python capability review; exact-solver partition and source-domain review. Review is separate from executable acceptance.",
+    "oracle_only": "Isolated upstream SymPy 1.14.0 checked two numeric derivative fixtures and bounded exact real-solution fixtures. These checks are not execution of FrankenSymPy.",
+    "hosted_CI": "The initial three commits selected new native and Python regressions in G3. The latest observed workflows for fc8a5954 were queued; no green CI claim is made."
+  },
+  "evidence_policy": {
+    "no_claim_profile_or_gate_promotion": true,
+    "campaign_status": "in_progress",
+    "source_receipts": "No campaign closure, compatibility profile claim, performance claim, or complete-workspace acceptance is established by this progress record."
+  },
+  "regressions": {
+    "core_native_executed": 12,
+    "calculus_native_executed": 9,
+    "internal_proof_tests_authored": 4,
+    "python_numeric_functions_authored": 15,
+    "python_exact_solving_functions_authored": 26,
+    "python_runtime_status": "pending_full_extension",
+    "independent_review_fix": "Reject foreign guard containers/comparators and freeze bounded exact snapshots before mathematical checking and native dispatch."
+  }
+}
