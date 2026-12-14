@@ -462,6 +462,11 @@ where
 }
 
 /// Charge bridge-owned native vectors before reserving their storage.
+///
+/// One logical compute step per slot covers bounded reservation/capture setup;
+/// callers still charge element copies and arithmetic separately. The storage
+/// and setup charges form one batch so an insufficient compute, memory or
+/// allocation allowance cannot consume any other dimension before refusal.
 pub(crate) fn evaluation_buffer<T>(
     count: usize,
     meter: &mut impl BudgetMeter,
@@ -472,7 +477,9 @@ pub(crate) fn evaluation_buffer<T>(
         .and_then(|bytes| u64::try_from(bytes).ok())
         .ok_or(EvalError::DimensionOverflow)?;
     if bytes != 0 {
+        let steps = u64::try_from(count).map_err(|_| EvalError::DimensionOverflow)?;
         meter.charge_batch(&[
+            (Dimension::ComputeSteps, steps),
             (Dimension::MemoryBytes, bytes),
             (Dimension::AllocationCount, 1),
         ])?;

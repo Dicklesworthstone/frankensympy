@@ -58,7 +58,7 @@ def test_repeated_enclosures_cannot_reset_the_measured_memory_ledger():
     assert budget.remaining_memory_bytes == 0
 
 
-@pytest.mark.parametrize("limit", ["max_memory_bytes", "max_allocations"])
+@pytest.mark.parametrize("limit", ["max_steps", "max_memory_bytes", "max_allocations"])
 def test_native_exact_input_storage_refuses_an_atomic_zero_allowance(limit):
     x = s.Symbol("certified_budget_input_x")
     native = s.compile_residual_system([x], [x]).native_system

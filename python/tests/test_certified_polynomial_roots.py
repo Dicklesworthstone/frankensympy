@@ -348,6 +348,17 @@ def test_native_input_copy_obeys_each_zero_allowance_atomically(mode, limit):
 
 
 @pytest.mark.parametrize("mode", ["generate", "verify"])
+def test_native_input_copy_refuses_insufficient_positive_compute_atomically(mode):
+    # Capturing the two coefficient slots requires more than one setup step,
+    # even before copying either exact integer into native owned storage.
+    budget = ample_budget(max_steps=1)
+    before = remaining(budget)
+    with pytest.raises(s.EvaluationBudgetExceeded):
+        native_call(mode, budget=budget)
+    assert remaining(budget) == before
+
+
+@pytest.mark.parametrize("mode", ["generate", "verify"])
 def test_precancelled_requests_stop_before_public_source_capture(mode, monkeypatch):
     roots = importlib.import_module("sympy.polys._certified_roots")
     budget = ample_budget()

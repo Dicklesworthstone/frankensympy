@@ -393,6 +393,31 @@ fn nested_lambert_failures_keep_budget_and_cancellation_precedence() {
 }
 
 #[test]
+fn native_buffer_reservations_refuse_insufficient_allowances_atomically() {
+    let costs = [
+        (Dimension::ComputeSteps, 2),
+        (
+            Dimension::MemoryBytes,
+            2 * std::mem::size_of::<BigRational>() as u64,
+        ),
+        (Dimension::AllocationCount, 1),
+    ];
+    for (dimension, required) in costs {
+        // Include a positive but insufficient allowance; refusal must be
+        // atomic for the complete reservation, not only for zero fuel.
+        for available in [0, required - 1] {
+            let mut limits = BudgetLimits::uniform(1_000, 0);
+            limits.dimensions[dimension.index()] = available;
+            let mut budget = Budget::new(limits);
+            let before = budget.snapshot();
+            let error = evaluation_buffer::<BigRational>(2, &mut budget).unwrap_err();
+            assert!(matches!(error, EvalError::Meter(MeterError::Budget(_))));
+            assert_eq!(budget.snapshot(), before);
+        }
+    }
+}
+
+#[test]
 fn native_dimension_overflow_is_terminal_before_allocating_a_buffer() {
     use fsym_budget::Unbounded;
     use fsym_calculus::sparse_hessian::ObjectiveEvaluationError;
