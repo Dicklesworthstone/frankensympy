@@ -26,7 +26,7 @@ from ..core import (
     _wrap,
 )
 # Eagerly retain builtin implementations before the first lazy eval import.
-from . import _arithmetic, _calculus, _coefficient_queries, _composition, _evaluation_owners, _extended_gcd, _interpolation, _normalization, _reduced
+from . import _arithmetic, _calculus, _coefficient_queries, _composition, _evaluation_owners, _extended_gcd, _interpolation, _normalization, _reduced, _scalar_gcdex
 
 
 _GENS_ORDER = {
@@ -1671,7 +1671,7 @@ def lcm(a: Any, b: Any, *gens: Any, **kwargs: Any) -> Any:
 
 
 def _extended_gcd_entry(left, right, generators, options, operation):
-    """Retain the original sources while selecting a univariate QQ/ZZ ring."""
+    """Retain original sources through scalar or univariate QQ/ZZ arithmetic."""
     from .polyerrors import CoercionFailed, GeneratorsError
 
     auto = options.get("auto", options.get("domain") is None)
@@ -1694,12 +1694,6 @@ def _extended_gcd_entry(left, right, generators, options, operation):
     if polys is not None and type(polys) is not bool:
         raise TypeError("polys must be a bool")
     axes = _finitefield._generator_tuple(generators, options)
-    # Keep the existing integer overload distinct from constant polynomials.
-    # Supplying a generator must enter the polynomial quotient ring instead.
-    if (operation == "invert" and not axes and not options
-            and all(_finitefield._exact(value, _finitefield._INTEGER_TYPES)
-                    for value in (left, right))):
-        return Integer(pow(int(left), -1, int(right)))
     _arithmetic._interfaces()
     values = (left, right)
     states = tuple(_coefficient_queries._state(value)[0]
@@ -1746,6 +1740,14 @@ def _extended_gcd_entry(left, right, generators, options, operation):
                 raise ValueError("extended polynomial GCD expression exceeds its text bound")
             sources[index] = _wrap(_native_expr(value))
         original.unchanged()
+    # Ground arithmetic is a separate algebra: explicit generators select
+    # constant polynomials, while scalar calls retain integer/rational gcds.
+    if not axes and not originals:
+        scalar = _scalar_gcdex.scalar_entry(
+            *sources, operation=operation, _originals=(original,),
+        )
+        if scalar is not NotImplemented:
+            return scalar
     inferred = axes
     if not inferred and any(state is None for state in states):
         inferred = tuple(_sort_gens(set(original_axes).union(
@@ -1792,12 +1794,12 @@ def _extended_gcd_entry(left, right, generators, options, operation):
 
 
 def gcdex(f: Any, g: Any, *gens: Any, **kwargs: Any) -> Tuple[Any, Any, Any]:
-    """Return checked coefficients s, t and monic h satisfying s*f + t*g = h."""
+    """Return checked coefficients s, t and canonical h satisfying s*f + t*g = h."""
     return _extended_gcd_entry(f, g, gens, kwargs, "gcdex")
 
 
 def half_gcdex(f: Any, g: Any, *gens: Any, **kwargs: Any) -> Tuple[Any, Any]:
-    """Return a checked Bezout coefficient and monic gcd modulo g."""
+    """Return a checked Bezout coefficient and canonical gcd modulo g."""
     return _extended_gcd_entry(f, g, gens, kwargs, "half_gcdex")
 
 

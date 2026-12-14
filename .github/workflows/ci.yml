@@ -146,6 +146,7 @@ jobs:
               "python/tests/test_polynomial_normalization.py",
               "python/tests/test_polynomial_extended_gcd.py",
               "python/tests/test_polynomial_extended_gcd_entry.py",
+              "python/tests/test_polynomial_scalar_gcdex.py",
           )]
           venv.EnvBuilder(with_pip=True).create(directory)
           interpreter = directory / "bin" / "python"
@@ -260,6 +261,7 @@ jobs:
               "python/tests/test_polynomial_normalization.py",
               "python/tests/test_polynomial_extended_gcd.py",
               "python/tests/test_polynomial_extended_gcd_entry.py",
+              "python/tests/test_polynomial_scalar_gcdex.py",
           ]))
           PY
       - name: Public polynomial matrix and complex-root regressions
