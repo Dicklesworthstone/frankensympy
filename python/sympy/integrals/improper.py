@@ -1,4 +1,4 @@
-"""Certified improper real integrals of exact rational functions."""
+"""Certified rational and exponentially decaying improper real integrals."""
 
 from fractions import Fraction
 
@@ -62,7 +62,8 @@ def _improper_statement(integrand, variable, binding, lower, upper, tolerance, b
     if inexact[0]:
         raise ValueError("certified improper integral source requires exact literals; replace Float with explicit Rational")
     # Closed lowering retains held arithmetic and every original inverse guard.
-    # The native rational-source verifier separately admits its restricted grammar.
+    # Native source verifiers separately admit rational functions and rational
+    # amplitudes multiplied by one exponential of a polynomial.
     source = _preserve_source_function_tags([source])[0]
     _check_evaluation_budget(budget)
     return source, binding, lower, upper, _native_number(tolerance, budget)
@@ -76,9 +77,10 @@ class ImproperIntegralEnclosureReceipt:
     width is at most 'absolute_tolerance'. 'variable' is an immutable native
     SymbolBinding that retains its declared identity.
 
-    Each infinite tail has its own independently checked finite substitution
-    and quadrature partition. 'piece_count' is one for a half-line and two for
-    the whole real line; 'interval_count' counts their combined cells.
+    Rational tails use independently checked finite substitutions. Exponential
+    tails use checked finite prefixes and independently proved absolute tail
+    bounds. 'piece_count' is one for a half-line and two for the whole real
+    line; 'interval_count' counts their combined finite quadrature cells.
     """
 
     __slots__ = ("_receipt",)
@@ -150,7 +152,7 @@ def certified_improper_integral(
     integrand, limits, *, tolerance=Fraction(1, 10000), precision=32,
     max_intervals=512, budget=None,
 ):
-    """Enclose an absolutely convergent rational integral over an infinite interval.
+    """Enclose a supported absolutely convergent integral over an infinite interval.
 
     'limits' is an exact list/tuple (x, a, b) with an exact Symbol or Dummy and
     at least one endpoint equal to oo or -oo. Finite endpoints and tolerance
@@ -160,17 +162,23 @@ def certified_improper_integral(
 
     The source grammar is exact rational coefficients, the declared variable,
     arithmetic and integer powers, with numerator and denominator degrees at
-    most 32. The rational function must decay at least quadratically at each
+    most 32. A rational function must decay at least quadratically at each
     infinite tail, unless it is identically zero on its original domain.
+    Alternatively the source may be R(x)*exp(G(x)), where R has this rational
+    grammar and G is a rational-coefficient polynomial of degree at most eight.
+    Each infinite direction must independently establish polynomial exponential
+    decay, a separated rational denominator and a sufficiently small tail bound.
+    This includes exponential and Gaussian decay with polynomial/rational weights.
     Every finite endpoint and interior point must satisfy that original domain:
     held zero products, cancelled factors and zero powers cannot conceal poles.
     Singular finite endpoints, conditional convergence, Cauchy principal values,
-    unknown parameters and nonrational functions are outside this API's scope.
+    unknown parameters and other nonrational families are outside this scope.
 
-    Each tail is mapped exactly to a finite interval. Independent native checks
-    verify the substitution, endpoint extension, original source restrictions
-    and every quadrature cell. A whole-line integral has two separately verified
-    tails, split at zero. No symbolic primitive or sampled error estimate grants
+    Rational tails are mapped exactly to finite intervals. Exponential tails
+    have finite cutoffs and exact polynomial/exponential majorants beyond them.
+    Independent native checks verify every transformation or tail bound,
+    original source restriction and quadrature cell. A whole-line integral has
+    two separately verified tails, split at zero. No symbolic primitive or sampled error estimate grants
     acceptance. 'tolerance' bounds the full rational enclosure width, so the
     midpoint's absolute error is at most half that tolerance.
 

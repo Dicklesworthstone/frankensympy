@@ -348,9 +348,19 @@ impl<'a, M: BudgetMeter> IntegralEnclosureWorkspace<'a, M> {
             let rectangle = self.work.scale(range.value(), &width)?;
             return self.round_outward(rectangle);
         };
-        let midpoint = self.evaluate(&RealBall::exact(domain.midpoint().clone()))?;
+        // The complete cell already supplied its regularity, slopes and
+        // optional Hessian. The centered bound needs only f(c): traverse the
+        // original point source and all its guards without unused derivatives.
+        self.begin_evaluation()?;
+        let midpoint = evaluate_continuous(
+            self.source,
+            std::slice::from_ref(self.variable),
+            &[RealBall::exact(domain.midpoint().clone())],
+            &mut self.work,
+        )?
+        .value;
         let rectangle = self.work.scale(range.value(), &width)?;
-        let center = self.work.scale(midpoint.value(), &width)?;
+        let center = self.work.scale(&midpoint, &width)?;
         let derivative_radius = RealBall::exact(slope.radius().clone());
         let width_ball = RealBall::exact(width.clone());
         let square = self.work.mul(&width_ball, &width_ball)?;

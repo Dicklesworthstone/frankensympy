@@ -1,7 +1,8 @@
 use fsym_budget::{Budget, BudgetLimits, BudgetMeter, Dimension, MeterError, Unbounded};
 use fsym_calculus::improper_quadrature::{
     ImproperIntegralEndpoint::{Finite, NegativeInfinity, PositiveInfinity},
-    ImproperQuadratureError, certified_improper_integral, metered_certified_improper_integral,
+    ImproperQuadratureError, ImproperQuadratureWitness, RationalImproperQuadratureWitness,
+    certified_improper_integral, metered_certified_improper_integral,
     propose_improper_integral_enclosure, verify_improper_integral_enclosure,
 };
 use fsym_calculus::quadrature::QuadratureOptions;
@@ -23,6 +24,22 @@ fn options() -> QuadratureOptions {
         precision_digits: 16,
         max_intervals: 512,
     }
+}
+
+fn rational_witness(witness: &ImproperQuadratureWitness) -> &RationalImproperQuadratureWitness {
+    let ImproperQuadratureWitness::Rational(witness) = witness else {
+        panic!("rational source must retain the rational proof family");
+    };
+    witness
+}
+
+fn rational_witness_mut(
+    witness: &mut ImproperQuadratureWitness,
+) -> &mut RationalImproperQuadratureWitness {
+    let ImproperQuadratureWitness::Rational(witness) = witness else {
+        panic!("rational source must retain the rational proof family");
+    };
+    witness
 }
 
 #[test]
@@ -104,7 +121,7 @@ fn higher_degree_non_elementary_tails_and_whole_line_enclose_independent_pi_valu
         assert_eq!(full.piece_count(), 2);
         assert_eq!(
             full.interval_count(),
-            full.witness()
+            rational_witness(full.witness())
                 .pieces
                 .iter()
                 .map(|piece| piece.quadrature.partition.len() - 1)
@@ -209,7 +226,7 @@ fn slow_decay_invalid_endpoints_and_unsupported_sources_refuse() {
             Err(ImproperQuadratureError::InvalidRequest(_))
         ));
     }
-    let nonrational = Expr::Function("exp".into(), vec![-Expr::Sym(x.clone())]);
+    let nonrational = Expr::Function("sin".into(), vec![Expr::Sym(x.clone())]);
     assert!(
         certified_improper_integral(
             &nonrational,
@@ -275,25 +292,37 @@ fn witness_mutations_cannot_change_source_domain_transform_or_tail_coverage() {
     };
     assert!(check(&witness).is_ok());
     let mut changed = witness.clone();
-    changed.rational_source.guards.clear();
+    rational_witness_mut(&mut changed)
+        .rational_source
+        .guards
+        .clear();
     assert!(check(&changed).is_err());
     let mut changed = witness.clone();
-    changed.rational_source.fraction.numerator =
-        witness.rational_source.fraction.denominator.clone();
+    rational_witness_mut(&mut changed)
+        .rational_source
+        .fraction
+        .numerator = rational_witness(&witness)
+        .rational_source
+        .fraction
+        .denominator
+        .clone();
     assert!(check(&changed).is_err());
     let mut changed = witness.clone();
-    changed.pieces.clear();
+    rational_witness_mut(&mut changed).pieces.clear();
     assert!(check(&changed).is_err());
     let mut changed = witness.clone();
-    changed.pieces.push(changed.pieces[0].clone());
+    let extra = rational_witness(&changed).pieces[0].clone();
+    rational_witness_mut(&mut changed).pieces.push(extra);
     assert!(check(&changed).is_err());
     let mut changed = witness.clone();
-    changed.pieces[0].compactified_source = Expr::from_i64(0);
+    rational_witness_mut(&mut changed).pieces[0].compactified_source = Expr::from_i64(0);
     assert!(check(&changed).is_err());
     let mut changed = witness.clone();
-    changed.pieces[0].compactified_source = Expr::Mul(vec![
+    rational_witness_mut(&mut changed).pieces[0].compactified_source = Expr::Mul(vec![
         power(Expr::Sym(x.clone()), 1),
-        changed.pieces[0].compactified_source.clone(),
+        rational_witness(&witness).pieces[0]
+            .compactified_source
+            .clone(),
     ]);
     assert!(check(&changed).is_err());
     for partition in [
@@ -303,11 +332,15 @@ fn witness_mutations_cannot_change_source_domain_transform_or_tail_coverage() {
         vec![q(1, 1), q(0, 1)],
     ] {
         let mut changed = witness.clone();
-        changed.pieces[0].quadrature.partition = partition;
+        rational_witness_mut(&mut changed).pieces[0]
+            .quadrature
+            .partition = partition;
         assert!(check(&changed).is_err());
     }
     let mut changed = witness.clone();
-    changed.pieces[0].quadrature.precision_digits = u32::MAX;
+    rational_witness_mut(&mut changed).pieces[0]
+        .quadrature
+        .precision_digits = u32::MAX;
     assert!(check(&changed).is_err());
     assert!(
         verify_improper_integral_enclosure(

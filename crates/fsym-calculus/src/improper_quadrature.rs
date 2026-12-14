@@ -1,4 +1,4 @@
-//! Certified improper quadrature of exact rational sources.
+//! Certified improper quadrature of rational and rational-exponential sources.
 //!
 //! Each infinite tail is mapped exactly onto `[0, 1]`. An independent kernel
 //! checker establishes the substitution and continuous endpoint extension;
@@ -11,6 +11,13 @@
 //! at least quadratic decay at infinity (or a domain-defined zero source).
 //! A whole-line integral is split at zero. Each phase retains one cumulative
 //! caller meter and a 200M-step / 512MiB / 2M-allocation intrinsic envelope.
+//!
+//! Rationally weighted polynomial exponentials instead use finite prefixes
+//! and independently proved absolute tail bounds. Their original amplitude,
+//! exponent and all held guards remain part of the accepted statement.
+
+mod exponential;
+pub use exponential::{ExponentialIntegralPieceWitness, ExponentialQuadratureWitness};
 
 use crate::quadrature::{QuadratureOptions, propose_integral_enclosure};
 use fsym_budget::{BudgetError, BudgetMeter, Dimension, MeterError, Unbounded};
@@ -23,6 +30,7 @@ use fsym_polys::{
     MultivariatePoly, PolyError, RationalSourceCertificate, propose_rational_source,
     verify_rational_source,
 };
+use fsym_proof_kernel::exponential_tail::ExponentialTailError;
 use fsym_proof_kernel::rational_compactification::{
     MAX_COMPACTIFICATION_DEGREE, MAX_COMPACTIFICATION_INPUT_BITS, RationalCompactificationError,
     RationalTailDirection, verify_rational_tail_compactification,
@@ -51,9 +59,17 @@ pub struct ImproperIntegralPieceWitness {
 /// Untrusted, bounded in-process proposal; neither a portable artifact nor an
 /// accepted receipt. Rechecking binds all pieces to the receiver's held source.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ImproperQuadratureWitness {
+pub struct RationalImproperQuadratureWitness {
     pub rational_source: RationalSourceCertificate,
     pub pieces: Vec<ImproperIntegralPieceWitness>,
+}
+
+/// Distinct proof obligations for rational compactification and exponential
+/// tail truncation. Neither variant can be admitted through the other checker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImproperQuadratureWitness {
+    Rational(RationalImproperQuadratureWitness),
+    Exponential(ExponentialQuadratureWitness),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,17 +106,36 @@ impl ImproperIntegralEnclosureReceipt {
         &self.witness
     }
     pub fn piece_count(&self) -> usize {
-        self.witness.pieces.len()
+        match &self.witness {
+            ImproperQuadratureWitness::Rational(witness) => witness.pieces.len(),
+            ImproperQuadratureWitness::Exponential(witness) => witness.pieces.len(),
+        }
     }
+    /// Finite quadrature cells: compactified cells for rational sources, or
+    /// finite-prefix cells for exponential sources. Analytic tails add no cells.
     pub fn interval_count(&self) -> usize {
-        self.witness
-            .pieces
-            .iter()
-            .map(|piece| piece.quadrature.partition.len() - 1)
-            .sum()
+        match &self.witness {
+            ImproperQuadratureWitness::Rational(witness) => witness
+                .pieces
+                .iter()
+                .map(|piece| piece.quadrature.partition.len() - 1)
+                .sum(),
+            ImproperQuadratureWitness::Exponential(witness) => witness
+                .pieces
+                .iter()
+                .map(|piece| piece.quadrature.partition.len() - 1)
+                .sum(),
+        }
     }
     pub fn precision_digits(&self) -> u32 {
-        self.witness.pieces[0].quadrature.precision_digits
+        match &self.witness {
+            ImproperQuadratureWitness::Rational(witness) => {
+                witness.pieces[0].quadrature.precision_digits
+            }
+            ImproperQuadratureWitness::Exponential(witness) => {
+                witness.pieces[0].quadrature.precision_digits
+            }
+        }
     }
 }
 
@@ -110,7 +145,7 @@ pub enum ImproperQuadratureError {
     InvalidRequest(&'static str),
     #[error("invalid improper integral witness: {0}")]
     InvalidWitness(&'static str),
-    #[error("improper rational quadrature resource limit: {0}")]
+    #[error("improper quadrature resource limit: {0}")]
     ResourceLimit(&'static str),
     #[error("{0}")]
     Source(#[from] PolyError),
@@ -119,6 +154,8 @@ pub enum ImproperQuadratureError {
     #[error("{0}")]
     Compactification(#[from] RationalCompactificationError),
     #[error("{0}")]
+    Exponential(#[source] ExponentialTailError),
+    #[error("{0}")]
     Quadrature(#[from] QuadratureError),
     #[error("{0}")]
     Meter(#[from] MeterError),
@@ -126,6 +163,17 @@ pub enum ImproperQuadratureError {
     Arithmetic(#[from] RationalArithmeticError),
     #[error("{0}")]
     Ball(#[from] BallError),
+}
+
+impl From<ExponentialTailError> for ImproperQuadratureError {
+    fn from(error: ExponentialTailError) -> Self {
+        match error {
+            // Preserve operational refusal typing at the public boundary;
+            // unsupported mathematical families remain exponential errors.
+            ExponentialTailError::ResourceLimit(reason) => Self::ResourceLimit(reason),
+            error => Self::Exponential(error),
+        }
+    }
 }
 
 impl From<RationalDefiniteIntegralVerificationError> for ImproperQuadratureError {
@@ -554,6 +602,12 @@ pub fn propose_improper_integral_enclosure(
             "interval cap must be 1 through 1024 per tail",
         ));
     }
+    if exponential::routes_to_exponential(source, &mut work)? {
+        let witness = exponential::propose(
+            source, variable, lower, upper, tolerance, options, &tails, &mut work,
+        )?;
+        return Ok(ImproperQuadratureWitness::Exponential(witness));
+    }
     let rational_source =
         propose_rational_source(source, std::slice::from_ref(variable), &mut work)
             .map_err(|error| work.source_error(error))?;
@@ -591,10 +645,12 @@ pub fn propose_improper_integral_enclosure(
         });
     }
     work.checkpoint()?;
-    Ok(ImproperQuadratureWitness {
-        rational_source,
-        pieces,
-    })
+    Ok(ImproperQuadratureWitness::Rational(
+        RationalImproperQuadratureWitness {
+            rational_source,
+            pieces,
+        },
+    ))
 }
 
 fn reserve_expression(
@@ -694,6 +750,14 @@ pub fn verify_improper_integral_enclosure(
 ) -> Result<ImproperIntegralEnclosureReceipt> {
     let mut work = Work::new(meter);
     let (reversed, tails) = plan(lower, upper, tolerance, &mut work)?;
+    let witness = match witness {
+        ImproperQuadratureWitness::Exponential(witness) => {
+            return exponential::verify(
+                source, variable, lower, upper, tolerance, reversed, &tails, witness, &mut work,
+            );
+        }
+        ImproperQuadratureWitness::Rational(witness) => witness,
+    };
     if witness.pieces.len() != tails.len() {
         return Err(ImproperQuadratureError::InvalidWitness(
             "wrong number of infinite tails",
@@ -790,10 +854,10 @@ pub fn verify_improper_integral_enclosure(
         upper: upper.clone(),
         absolute_tolerance: tolerance.clone(),
         enclosure,
-        witness: ImproperQuadratureWitness {
+        witness: ImproperQuadratureWitness::Rational(RationalImproperQuadratureWitness {
             rational_source: verified_source.certificate().clone(),
             pieces: witness.pieces.clone(),
-        },
+        }),
     };
     work.checkpoint()?;
     Ok(accepted)

@@ -172,10 +172,10 @@ def test_divergent_rational_sources_refuse(kind):
         s.certified_improper_integral(source, (x, 1, s.oo))
 
 
-def test_nonrational_sources_and_undeclared_parameters_refuse():
+def test_unsupported_nonrational_sources_and_undeclared_parameters_refuse():
     x, y = s.symbols("improper_nonrational_x improper_parameter_y")
     with pytest.raises(ValueError):
-        s.certified_improper_integral(s.exp(-x), (x, 0, s.oo))
+        s.certified_improper_integral(s.sin(x)/(1+x*x), (x, 0, s.oo))
     with pytest.raises(ValueError):
         s.certified_improper_integral(1/(1+x*x+y*y), (x, 0, s.oo))
     with pytest.raises(NotImplementedError):

@@ -1289,15 +1289,16 @@ sweeps, with a default of 128. Both public paths share a caller-owned
 `EvaluationBudget` across exact input preparation and native work; cancellation
 and resource exhaustion retain their operational exception types.
 
-## Certified rational improper integrals (development API)
+## Certified rational and exponential improper integrals (development API)
 
 `certified_improper_integral` provides exact error bounds for convergent rational
-integrals over one or both infinite tails, including sources whose primitive is
-outside the existing exact elementary integration lane.
+and rationally weighted exponential integrals over one or both infinite tails,
+including Gaussian integrals and sources whose primitive is outside the
+existing exact elementary integration lane.
 
 ```python
 from fractions import Fraction
-from sympy import Symbol, certified_improper_integral, oo
+from sympy import Symbol, certified_improper_integral, exp, oo
 
 x = Symbol("tail_x", real=True)
 tail = certified_improper_integral(
@@ -1310,18 +1311,36 @@ assert tail.midpoint + tail.error_bound == upper
 
 whole_line = certified_improper_integral(1 / (1 + x*x), (x, -oo, oo))
 assert whole_line.piece_count == 2
+
+gaussian = certified_improper_integral(
+    exp(-x*x), (x, -oo, oo), tolerance=Fraction(1, 1000), precision=16,
+)
+moment = certified_improper_integral(
+    x**2 * exp(-x), (x, 0, oo), tolerance=Fraction(1, 1000), precision=16,
+)
+assert moment.bounds[0] <= 2 <= moment.bounds[1]
 ```
 
-The source must use exact rational coefficients, the single declared variable,
-addition, multiplication and literal integer powers, with numerator and
-denominator degree at most 32. A reciprocal substitution turns each infinite
-tail into a finite interval. A separate proof-kernel checker verifies the exact
-transformation and quadratic-or-faster decay, and the ordinary quadrature
-checker independently encloses every transformed cell. The full enclosure
-width is at most the requested tolerance; the midpoint error is at most half
-that width.
+Rational sources use exact rational coefficients, the single declared
+variable, addition, multiplication and literal integer powers, with numerator
+and denominator degree at most 32. A reciprocal substitution turns each
+infinite rational tail into a finite interval. A separate proof-kernel checker
+verifies the exact transformation and quadratic-or-faster decay, and the
+ordinary quadrature checker independently encloses every transformed cell.
+
+The exponential family has one closed built-in factor `R(x)*exp(G(x))`.
+Its rational amplitude `R` has the same degree bounds, and `G` is a
+rational-coefficient polynomial of degree at most eight. Each infinite
+direction must establish exponential decay. A bounded search proposes a
+finite cutoff, then an independent checker translates the exact source and
+proves a rational bound on the omitted tail using polynomial moments and
+an exponential majorant. The original integrand is independently integrated
+over the finite prefix. The requested tolerance is divided among every
+prefix and tail; its full enclosure width is at most that tolerance, and
+the midpoint error is at most half that width.
 
 Original reciprocal guards are checked before accepting any cancellation.
+This includes guards in both the amplitude and exponent of an exponential source.
 Interior poles and undefined finite endpoints are refused, including poles in
 held zero products or outer zero powers. Whole-line integrals require both tails
 to converge separately. Reversed endpoints negate the enclosure. This API does
@@ -1330,7 +1349,8 @@ integrable finite-endpoint singularities. Its immutable improper receipt is
 distinct from a proper-integral receipt and currently remains in-process.
 
 Precision is bounded at 8 through 128 digits; `max_intervals` is bounded at
-1 through 1024 **per tail**. Preparation, rational source checks, proposal and
+1 through 1024 **per tail** (the finite prefix for an exponential source).
+Preparation, original source checks, cutoff search, proposal and
 independent verification consume the same cumulative `EvaluationBudget`.
 
 ## Min/Max numerical programs and exact real constraints (development API)
