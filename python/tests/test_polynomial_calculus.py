@@ -237,6 +237,45 @@ def test_profile_generic_parameter_coefficients_keep_their_declared_ring(cls):
 
 
 @pytest.mark.parametrize("cls", CLASSES)
+@pytest.mark.parametrize("order", (0, 1, 2))
+def test_profile_gaussian_integer_primitives_promote_before_any_order(cls, order):
+    x = sp.Symbol("gaussian_coordinate")
+    polynomial = cls(sp.I*x + 1, x, domain="ZZ_I")
+    expected = (sp.I*x + 1, sp.I*x**2/2 + x, sp.I*x**3/6 + x**2/2)[order]
+    assert_polynomial(polynomial.integrate((x, order)), cls, expected, (x,), "QQ_I")
+    assert str(polynomial.domain) == "ZZ_I"
+
+
+@pytest.mark.parametrize("cls", CLASSES)
+@pytest.mark.parametrize("order", (0, 1, 2))
+@pytest.mark.parametrize("domain", ("QQ[a]", "ZZ(a)", "ZZ_I", "QQ_I", "EX"))
+def test_profile_generic_derivatives_retain_declared_domains_after_coefficients_vanish(cls, order, domain):
+    x, a = sp.symbols("x a")
+    coefficient = {
+        "QQ[a]": a/2, "ZZ(a)": 1/a, "ZZ_I": sp.I,
+        "QQ_I": sp.I/2, "EX": sp.sqrt(2),
+    }[domain]
+    polynomial = cls(coefficient*x, x, domain=domain)
+    expected = (coefficient*x, coefficient, sp.Integer(0))[order]
+    assert_polynomial(polynomial.diff((x, order)), cls, expected, (x,), domain)
+    assert_polynomial(polynomial, cls, coefficient*x, (x,), domain)
+
+
+@native_only
+@pytest.mark.parametrize("cls", CLASSES)
+@pytest.mark.parametrize("domain", ("ZZ_I", "ZZ[a]"))
+def test_generic_integer_ring_primitive_never_silently_promotes_with_auto_false(cls, domain):
+    x, a = sp.symbols("x a")
+    coefficient = sp.I if domain == "ZZ_I" else a
+    polynomial = cls(coefficient*x, x, domain=domain)
+    # This generic route has no exact coefficient-ring quotient verifier.
+    # Keep its explicit refusal instead of publishing a fractional ring value.
+    with pytest.raises(NotImplementedError, match="auto=False"):
+        polynomial.integrate(x, auto=False)
+    assert_polynomial(polynomial, cls, coefficient*x, (x,), domain)
+
+
+@pytest.mark.parametrize("cls", CLASSES)
 @pytest.mark.parametrize("operation", ("diff", "integrate"))
 def test_profile_list_is_not_a_polynomial_axis_order_specification(cls, operation):
     x = sp.Symbol("list_selector")
@@ -331,6 +370,35 @@ def test_order_atom_is_retained_before_the_first_charge(monkeypatch, operation):
     finally:
         count._value = original
     assert changed
+
+
+@native_only
+@pytest.mark.parametrize("operation", ("diff", "integrate"))
+@pytest.mark.parametrize("singleton", ("Zero", "One", "NegativeOne"))
+def test_forged_singleton_order_is_rejected_before_request_creation(monkeypatch, operation, singleton):
+    from sympy.core import _native
+    from sympy.polys import _calculus
+
+    x = sp.Symbol("singleton_order_coordinate")
+    polynomial = sp.Poly(7*x**4, x, domain="QQ")
+    count = getattr(sp.S, singleton)
+    original = count._value
+    replacement = _native.py_integer(2)
+    entered = []
+
+    def forbidden(**kwargs):
+        entered.append(True)
+        raise AssertionError("forged singleton order reached request creation")
+
+    monkeypatch.setattr(_calculus, "supervised_callback_session", forbidden)
+    try:
+        count._value = replacement
+        with pytest.raises(ValueError, match="singleton"):
+            getattr(polynomial, operation)((x, count))
+    finally:
+        count._value = original
+    assert entered == []
+    assert_polynomial(polynomial, sp.Poly, 7*x**4, (x,), "QQ")
 
 
 @native_only

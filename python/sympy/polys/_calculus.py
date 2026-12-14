@@ -95,8 +95,12 @@ def _specifications(specs):
 
 
 def _admit_controls(original, controls):
+    from ._arithmetic import _admit_numeric_atoms
     from .polytools import _IDEAL_ABSENT
 
+    # Capturing a singleton's current pointer does not establish its fixed
+    # mathematical value. Validate numeric owners before a request can reenter.
+    _admit_numeric_atoms(original)
     atoms = {id(value) for value in controls if type(value) is not int}
     # _Retained has already captured every scalar and container. An Integer
     # or Symbol control must be an actual leaf, not a retained surface tree
@@ -305,8 +309,14 @@ def _legacy(state, orders, integration, auto, work):
             expression = integrate(expression, variable) if integration else diff(expression, variable)
             work.guard()
     domain = state.namespace["_domain"] if state.namespace["_domain_given"] else None
-    if integration and domain is not None and domain.startswith(("ZZ[", "QQ[")):
-        domain = domain[:2] + "(" + domain[3:-1] + ")"
+    if integration:
+        # Promotion precedes every primitive, including a zero-order one.
+        # Gaussian integer coefficients need the Gaussian rational field just
+        # as ZZ coefficients need QQ; publishing I/2 in ZZ_I is a false domain.
+        if domain == "ZZ_I":
+            domain = "QQ_I"
+        elif domain is not None and domain.startswith(("ZZ[", "QQ[")):
+            domain = domain[:2] + "(" + domain[3:-1] + ")"
     from .polytools import _RationalCancelSource
     work.outputs.append(_RationalCancelSource(expression, state.gens))
     work.guard()
