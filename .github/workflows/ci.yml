@@ -153,9 +153,12 @@ jobs:
               "assert sympy.__version__ == '1.14.0'; "
               "assert not hasattr(sympy.Integer(1), '_value'); "
               "raise SystemExit(pytest.main(['-q', '--noconftest', "
-              "'--import-mode=importlib', '-k', 'test_profile', sys.argv[1]]))",
+              "'--import-mode=importlib', '-k', "
+              "'test_profile or test_oracle_discrepancy', sys.argv[1]]))",
               str(test_file),
           ], cwd=directory, check=True)
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as environment:
+              environment.write(f"FSYM_ORACLE_PYTHON={interpreter}\n")
           PY
       - name: Governed integer roots and exact rational arithmetic
         run: cargo test --locked -p fsym-bigint -p fsym-modular -p fsym-rational -j1

@@ -86,10 +86,7 @@ fn interpolation_error(
     }
 }
 
-fn copy_literal(
-    source: &Expr,
-    request: &mut IntegerRequestMeter<'_, '_>,
-) -> PyResult<BigRational> {
+fn copy_literal(source: &Expr, request: &mut IntegerRequestMeter<'_, '_>) -> PyResult<BigRational> {
     let limbs = match source {
         Expr::Integer(value) if value.bits() <= MAX_SOURCE_BITS => value.limb_count(),
         Expr::Rational(value)
@@ -226,7 +223,6 @@ pub fn polynomial_interpolate_native(
     })();
     request.finish(result)
 }
-
 
 fn admit_interpolation_argument(
     source: &Expr,
@@ -387,6 +383,9 @@ pub fn polynomial_interpolation_arguments_native(
 
 pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(polynomial_interpolate_native, module)?)?;
-    module.add_function(wrap_pyfunction!(polynomial_interpolation_arguments_native, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        polynomial_interpolation_arguments_native,
+        module
+    )?)?;
     Ok(())
 }

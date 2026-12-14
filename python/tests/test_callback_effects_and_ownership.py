@@ -43,7 +43,9 @@ from sympy.core import (
     supervised_callback_session,
 )
 
-ORACLE_PYTHON = Path("/home/ubuntu/.venvs/fsym-oracle-sympy-1.14.0/bin/python")
+ORACLE_PYTHON = Path(os.environ.get(
+    "FSYM_ORACLE_PYTHON", "/home/ubuntu/.venvs/fsym-oracle-sympy-1.14.0/bin/python"
+))
 PYTHON_ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -130,10 +132,12 @@ print(json.dumps({
     )
     fsym_data = json.loads(fsym_proc.stdout.strip())
 
-    if ORACLE_PYTHON.exists():
+    if os.environ.get("FSYM_ORACLE_PYTHON") or ORACLE_PYTHON.exists():
         oracle_env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
         oracle_proc = subprocess.run(
-            [str(ORACLE_PYTHON), "-c", script],
+            [str(ORACLE_PYTHON), "-I", "-c",
+             "import sympy; assert sympy.__version__ == '1.14.0'; "
+             "assert not hasattr(sympy.Integer(1), '_value');\n" + script],
             env=oracle_env,
             capture_output=True,
             text=True,

@@ -2,6 +2,8 @@
 
 Profile cases also run unchanged against isolated SymPy 1.14.0. Native-only
 cases exercise retained owners, independent coefficient checks and one request.
+Oracle-discrepancy cases record upstream integer-division loss; they are not
+parity cases or a reason to accept mathematically invalid native primitives.
 """
 
 import pytest
@@ -11,6 +13,7 @@ from sympy.polys.polyerrors import CoercionFailed, ExactQuotientFailed, Polynomi
 
 NATIVE = hasattr(sp.Integer(1), "_value")
 native_only = pytest.mark.skipif(not NATIVE, reason="FrankenSymPy retained polynomial calculus")
+oracle_only = pytest.mark.skipif(NATIVE, reason="Pinned upstream discrepancy, not native parity")
 CLASSES = (sp.Poly, sp.PurePoly)
 
 
@@ -112,10 +115,78 @@ def test_profile_auto_false_keeps_exact_integer_quotients_and_refuses_fractions(
     assert_polynomial(polynomial.integrate(0, auto=False), cls, 2*x**3 + 2*x*y, (x, y), "ZZ")
     assert_polynomial(polynomial.integrate((0, 0), auto=False), cls,
                       6*x**2 + 2*y, (x, y), "ZZ")
+    assert_polynomial(cls(12*x**2 + 2*y, x, y, domain="ZZ").integrate((x, 2), auto=False),
+                      cls, x**4 + x**2*y, (x, y), "ZZ")
     with pytest.raises(ExactQuotientFailed):
-        cls(x + y, x, y, domain="ZZ").integrate(x, auto=False)
+        cls(x, x, domain="ZZ").integrate(x, auto=False)
+    with pytest.raises(ExactQuotientFailed):
+        cls(x + y, x, y, domain="ZZ").integrate(y, auto=False)
     assert_polynomial(cls(x/2, x, y, domain="QQ").integrate(auto=False), cls,
                       x**2/4, (x, y), "QQ")
+
+
+# Open sympy-1.14.0-cpython discrepancy. At upstream source commit
+# 16fa855354eb7bcabd3fe10993841e03b1382692, densetools.dup_integrate uses
+# K.exquo, but dmp_integrate uses dmp_quo_ground for non-innermost axes.
+# densearith.dup_quo_ground then floor-divides ZZ coefficients with //.
+# Preserve both the observed upstream result and the failed primitive identity;
+# matching the result would violate the native exact-calculus contract.
+@oracle_only
+@pytest.mark.parametrize("cls", CLASSES)
+@pytest.mark.parametrize("sign", (1, -1))
+@pytest.mark.parametrize("order", (1, 2))
+def test_oracle_discrepancy_auto_false_floors_outer_axis_integer_coefficients(cls, sign, order):
+    assert sp.__version__ == "1.14.0"
+    x, y = sp.symbols("x y")
+    polynomial = cls(sign*(x + y), x, y, domain="ZZ")
+    expected, residual = {
+        (1, 1): (x*y, -x),
+        (-1, 1): (-x**2 - x*y, -x),
+        (1, 2): (sp.Integer(0), -x - y),
+        (-1, 2): (-x**3 - x**2*y, -5*x - y),
+    }[sign, order]
+    primitive = polynomial.integrate((x, order), auto=False)
+    assert_polynomial(primitive, cls, expected, (x, y), "ZZ")
+    assert sp.expand(primitive.diff((x, order)).as_expr() - polynomial.as_expr()) == residual
+    assert residual != 0
+
+    # Field promotion is the exact control, independent of ZZ floor division.
+    promoted = polynomial.integrate((x, order))
+    assert type(promoted) is cls and promoted.gens == (x, y)
+    assert str(promoted.domain) == "QQ"
+    assert sp.expand(promoted.diff((x, order)).as_expr() - polynomial.as_expr()) == 0
+
+
+@oracle_only
+@pytest.mark.parametrize("cls", CLASSES)
+def test_oracle_discrepancy_auto_false_refusal_depends_on_declared_axis_order(cls):
+    assert sp.__version__ == "1.14.0"
+    x, y = sp.symbols("x y")
+    # Even an unused trailing generator selects the lossy dense recurrence.
+    assert_polynomial(cls(x, x, y, domain="ZZ").integrate(x, auto=False),
+                      cls, sp.Integer(0), (x, y), "ZZ")
+    with pytest.raises(ExactQuotientFailed):
+        cls(x, y, x, domain="ZZ").integrate(x, auto=False)
+
+    polynomial = cls(x*y, x, y, domain="ZZ")
+    lost = polynomial.integrate(x, y, auto=False)
+    assert_polynomial(lost, cls, sp.Integer(0), (x, y), "ZZ")
+    assert sp.expand(lost.diff(x, y).as_expr() - polynomial.as_expr()) == -x*y
+    with pytest.raises(ExactQuotientFailed):
+        polynomial.integrate(y, x, auto=False)
+
+
+@native_only
+@pytest.mark.parametrize("cls", CLASSES)
+@pytest.mark.parametrize("sign", (1, -1))
+@pytest.mark.parametrize("order", (1, 2))
+@pytest.mark.parametrize("position", ("outer", "middle"))
+def test_auto_false_refuses_inexact_integer_primitives_on_outer_and_middle_axes(cls, sign, order, position):
+    x, y, unused = sp.symbols("x y unused")
+    generators = (x, y) if position == "outer" else (unused, x, y)
+    polynomial = cls(sign*(x + y), *generators, domain="ZZ")
+    with pytest.raises(ExactQuotientFailed):
+        polynomial.integrate((x, order), auto=False)
 
 
 @pytest.mark.parametrize("cls", CLASSES)

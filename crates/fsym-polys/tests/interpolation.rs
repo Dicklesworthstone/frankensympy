@@ -69,7 +69,13 @@ fn empty_input_is_conventional_zero_without_a_uniqueness_claim() {
     assert!(!accepted.has_unique_interpolant());
     for forged in [vec![], vec![q(1, 1)], vec![q(0, 1), q(0, 1)]] {
         assert!(matches!(
-            verify(&[], Certificate { coefficients: forged }, &mut Unbounded),
+            verify(
+                &[],
+                Certificate {
+                    coefficients: forged
+                },
+                &mut Unbounded
+            ),
             Err(InterpolationError::Verification(_))
         ));
     }
@@ -83,11 +89,7 @@ fn a_single_observation_and_nonempty_zero_data_are_unique() {
         assert_eq!(accepted.coefficients(), [ordinate]);
         assert!(accepted.has_unique_interpolant());
     }
-    let points = vec![
-        (q(1, 2), q(0, 1)),
-        (q(-7, 5), q(0, 1)),
-        (q(9, 1), q(0, 1)),
-    ];
+    let points = vec![(q(1, 2), q(0, 1)), (q(-7, 5), q(0, 1)), (q(9, 1), q(0, 1))];
     let accepted = interpolate(&points).unwrap();
     assert_eq!(accepted.coefficients(), [q(0, 1)]);
     assert!(accepted.has_unique_interpolant());
@@ -236,7 +238,13 @@ fn dropped_changed_tiny_and_noncanonical_coefficients_are_rejected() {
         noncanonical,
     ] {
         assert!(matches!(
-            verify(&points, Certificate { coefficients: forged }, &mut Unbounded),
+            verify(
+                &points,
+                Certificate {
+                    coefficients: forged
+                },
+                &mut Unbounded
+            ),
             Err(InterpolationError::Verification(_))
         ));
     }
