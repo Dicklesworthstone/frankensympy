@@ -12,7 +12,7 @@
 //! and adds all bounds exactly. A partition proposal never supplies trusted
 //! function values, derivatives, error estimates or totals.
 //!
-//! Continuous Abs compositions may instead supply independently evaluated
+//! Continuous Abs/Min/Max compositions may instead supply independently evaluated
 //! Lipschitz slopes enclosing f' almost everywhere. Absolute continuity
 //! proves the same centered integral bound, including cells crossing a
 //! corner. These cells never supply a Hessian or a C1/C2 claim. Finite
@@ -22,8 +22,8 @@
 //! This remains a proper-integral checker, without an improper-limit claim.
 
 use super::{
-    ABSOLUTE_VALUE_CORNER, Bounded, BoundedRational, RootBoxError, Work, check_ball,
-    check_rational, checked,
+    ABSOLUTE_VALUE_CORNER, Bounded, BoundedRational, MIN_MAX_CORNER, RootBoxError, Work,
+    check_ball, check_rational, checked,
     continuous::{ContinuousEnclosure, evaluate_continuous, is_continuity_only_boundary},
     lipschitz::{LipschitzEnclosure, evaluate_lipschitz},
     objective, validate_inputs,
@@ -256,7 +256,9 @@ impl<'a, M: BudgetMeter> IntegralEnclosureWorkspace<'a, M> {
             &mut self.work,
         ) {
             Ok(jet) => Ok(IntegralCellEnclosure::Smooth(jet)),
-            Err(RootBoxError::Domain(reason)) if reason == ABSOLUTE_VALUE_CORNER => {
+            Err(RootBoxError::Domain(reason))
+                if reason == ABSOLUTE_VALUE_CORNER || reason == MIN_MAX_CORNER =>
+            {
                 // The failed C2 evaluation remains charged. Recheck every
                 // original child and guard before accepting Lipschitz slopes.
                 self.begin_evaluation()?;

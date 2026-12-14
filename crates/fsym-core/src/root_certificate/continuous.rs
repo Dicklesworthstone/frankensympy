@@ -14,7 +14,7 @@
 
 use super::{
     ABSOLUTE_VALUE_CORNER, MAX_ROOT_BOX_DEPTH, MAX_ROOT_BOX_LIMBS, MAX_ROOT_BOX_NODES,
-    RootBoxError, Work, checked,
+    MIN_MAX_CORNER, RootBoxError, Work, checked,
 };
 use crate::{BigRational, Constant, Expr, RealBall, Symbol};
 use fsym_budget::BudgetMeter;
@@ -34,6 +34,7 @@ pub(super) fn is_continuity_only_boundary(error: &RootBoxError) -> bool {
     match error {
         RootBoxError::Domain(reason) => {
             *reason == ABSOLUTE_VALUE_CORNER
+                || *reason == MIN_MAX_CORNER
                 || *reason == super::reciprocal_inverse::CIRCULAR_ENDPOINT
                 || *reason == super::reciprocal_inverse::SECH_ENDPOINT
                 || matches!(
@@ -157,6 +158,19 @@ fn evaluate_inner(
             if name == "Piecewise" {
                 let selected = work.select_stable_piecewise(arguments, variables, domain, depth)?;
                 return evaluate_inner(selected, variables, domain, depth + 2, work);
+            }
+            if matches!(name.as_str(), "Min" | "Max") {
+                let Some((first, rest)) = arguments.split_first() else {
+                    return Err(RootBoxError::Unsupported("Min/Max requires an argument"));
+                };
+                let mut value = evaluate_inner(first, variables, domain, depth + 1, work)?;
+                for argument in rest {
+                    // Min/Max are eager mathematical operators, unlike
+                    // Piecewise: every original argument must be defined.
+                    let next = evaluate_inner(argument, variables, domain, depth + 1, work)?;
+                    value = work.minmax_range(&value, &next, name == "Min")?;
+                }
+                return checked(value);
             }
             if name == "atan2" {
                 let [y, x] = arguments.as_slice() else {
@@ -591,6 +605,7 @@ mod tests {
     fn only_specific_regularity_refusals_allow_a_continuity_attempt() {
         for reason in [
             ABSOLUTE_VALUE_CORNER,
+            MIN_MAX_CORNER,
             "square root is not C1 on this box",
             "objective square root is not C2 on this box",
             "noninteger power base is not strictly positive",

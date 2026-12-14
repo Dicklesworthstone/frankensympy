@@ -11,8 +11,8 @@ use super::lipschitz::{LipschitzEnclosure, evaluate_lipschitz};
 use super::objective::{ObjectiveJet, evaluate_objective};
 use super::{
     ABSOLUTE_VALUE_CORNER, Bounded, BoundedRational, BoxExtremumKind, MAX_ROOT_BOX_PRECISION,
-    MAX_ROOT_BOX_VARIABLES, RootBoxError, Work, binding_bytes, check_ball, check_rational, checked,
-    rational_limbs, validate_inputs,
+    MAX_ROOT_BOX_VARIABLES, MIN_MAX_CORNER, RootBoxError, Work, binding_bytes, check_ball,
+    check_rational, checked, rational_limbs, validate_inputs,
 };
 use crate::{BigRational, Expr, RealBall, Symbol};
 use fsym_budget::{BudgetMeter, Unbounded};
@@ -565,7 +565,9 @@ impl<'a, M: BudgetMeter> BoxOptimizationWorkspace<'a, M> {
         let enclosure =
             match evaluate_objective(self.objective, self.variables, domain, &mut self.work) {
                 Ok(jet) => Ok(CellValueEnclosure::Smooth(jet)),
-                Err(RootBoxError::Domain(reason)) if reason == ABSOLUTE_VALUE_CORNER => {
+                Err(RootBoxError::Domain(reason))
+                    if reason == ABSOLUTE_VALUE_CORNER || reason == MIN_MAX_CORNER =>
+                {
                     // Keep the failed C2 work and recheck every original child
                     // before admitting almost-everywhere slope bounds.
                     self.begin_evaluation()?;

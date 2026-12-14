@@ -403,6 +403,23 @@ fn evaluate_inner(
                 let selected = work.select_stable_piecewise(arguments, variables, domain, depth)?;
                 return evaluate_inner(selected, variables, domain, depth + 2, work);
             }
+            if matches!(name.as_str(), "Min" | "Max") {
+                work.charge(1, (arguments.len() * size_of::<ObjectiveJet>()) as u64, 1)?;
+                let mut branches = Vec::new();
+                branches
+                    .try_reserve_exact(arguments.len())
+                    .map_err(|_| RootBoxError::ResourceLimit("Min/Max branch allocation"))?;
+                for argument in arguments {
+                    branches.push(evaluate_inner(
+                        argument,
+                        variables,
+                        domain,
+                        depth + 1,
+                        work,
+                    )?);
+                }
+                return work.strict_minmax_branch(branches, name == "Min", |jet| &jet.value);
+            }
             if name == "atan2" {
                 let [y, x] = arguments.as_slice() else {
                     return Err(RootBoxError::Unsupported("atan2 requires two arguments"));

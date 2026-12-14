@@ -1,9 +1,9 @@
-//! Private value and coordinate-slope bounds for continuous Abs compositions.
+//! Private value and coordinate-slope bounds for continuous Abs/Min/Max compositions.
 //!
 //! Each admitted coordinate slice is absolutely continuous. `slopes[i]`
 //! encloses its derivative wherever that derivative exists, so integrating
 //! along coordinate segments proves a centered value bound and monotonicity.
-//! At an absolute-value corner this is a Lipschitz slope enclosure, not a C1
+//! At a corner or switching surface this is a Lipschitz slope enclosure, not a C1
 //! derivative, a subgradient certificate, or a Hessian. This distinct type is
 //! consumed by global value-gap optimization, proper-integral bounds and
 //! scalar sign-bracket existence checks. It never constructs `Jet`,
@@ -218,6 +218,48 @@ fn evaluate_inner(
                 // Only the selected value can use the Lipschitz lane.
                 let selected = work.select_stable_piecewise(arguments, variables, domain, depth)?;
                 return evaluate_inner(selected, variables, domain, depth + 2, work);
+            }
+            if matches!(name.as_str(), "Min" | "Max") {
+                let Some((first, rest)) = arguments.split_first() else {
+                    return Err(RootBoxError::Unsupported("Min/Max requires an argument"));
+                };
+                let minimum = name == "Min";
+                let mut result = evaluate_inner(first, variables, domain, depth + 1, work)?;
+                for argument in rest {
+                    let next = evaluate_inner(argument, variables, domain, depth + 1, work)?;
+                    work.arithmetic(&[&result.value, &next.value], &[])?;
+                    // Non-strict dominance is sufficient for value and
+                    // almost-everywhere slope bounds on this closed box.
+                    // It does not assert a smooth extension across its faces.
+                    let keep = if minimum {
+                        result.value.upper() <= next.value.lower()
+                    } else {
+                        result.value.lower() >= next.value.upper()
+                    };
+                    let replace = if minimum {
+                        next.value.upper() <= result.value.lower()
+                    } else {
+                        next.value.lower() >= result.value.upper()
+                    };
+                    if keep {
+                        continue;
+                    }
+                    if replace {
+                        result = next;
+                        continue;
+                    }
+                    let value = work.minmax_range(&result.value, &next.value, minimum)?;
+                    work.charge(1, (dimensions * size_of::<RealBall>()) as u64, 1)?;
+                    let mut slopes = Vec::with_capacity(dimensions);
+                    // Wherever a coordinate derivative exists, it agrees
+                    // with an active operand derivative. The hull therefore
+                    // remains valid through ties without inventing a C1 jet.
+                    for (left, right) in result.slopes.iter().zip(&next.slopes) {
+                        slopes.push(work.interval_hull(left, right)?);
+                    }
+                    result = LipschitzEnclosure { value, slopes }.checked()?;
+                }
+                return result.checked();
             }
             if name == "atan2" {
                 let [y, x] = arguments.as_slice() else {

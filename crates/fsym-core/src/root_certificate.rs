@@ -68,10 +68,11 @@ mod lipschitz;
 mod piecewise;
 mod reciprocal_inverse;
 
-// This precise internal refusal distinguishes an absolute-value corner from
-// every other domain failure. Global value bounds may retry it in the separate
+// These precise internal refusals distinguish nonsmooth corners from other
+// domain failures. Global value bounds may retry them in the separate
 // Lipschitz lane; C1/C2 derivative and Krawczyk verifiers never do so.
 const ABSOLUTE_VALUE_CORNER: &str = "absolute value argument is not strictly separated from zero";
+const MIN_MAX_CORNER: &str = "Min/Max winner is not strictly separated on this box";
 
 pub const MAX_ROOT_BOX_NODES: usize = 16_384;
 pub const MAX_ROOT_BOX_DEPTH: usize = 32;
@@ -822,6 +823,90 @@ impl<'a, M: BudgetMeter> Work<'a, M> {
         self.arithmetic(&[a], &[])?;
         checked(a.inv()?)
     }
+    /// Pointwise min/max is monotone in both arguments. Endpoint-wise
+    /// selection therefore encloses every value, including branch ties,
+    /// without granting any derivative or smoothness property.
+    fn minmax_range(
+        &mut self,
+        a: &RealBall,
+        b: &RealBall,
+        minimum: bool,
+    ) -> Result<RealBall, RootBoxError> {
+        self.arithmetic(&[a, b], &[])?;
+        let (lower, upper) = if minimum {
+            (a.lower().min(b.lower()), a.upper().min(b.upper()))
+        } else {
+            (a.lower().max(b.lower()), a.upper().max(b.upper()))
+        };
+        self.interval_bounds(lower, upper)
+    }
+
+    fn interval_hull(&mut self, a: &RealBall, b: &RealBall) -> Result<RealBall, RootBoxError> {
+        self.arithmetic(&[a, b], &[])?;
+        self.interval_bounds(a.lower().min(b.lower()), a.upper().max(b.upper()))
+    }
+
+    fn interval_bounds(
+        &mut self,
+        lower: BigRational,
+        upper: BigRational,
+    ) -> Result<RealBall, RootBoxError> {
+        self.arithmetic(&[], &[&lower, &upper])?;
+        let two = BigRational::from_integer(2.into());
+        checked(RealBall::new(
+            (&lower + &upper) / &two,
+            (upper - lower) / two,
+        )?)
+    }
+
+    /// All original operands must already have passed their domain checks.
+    /// A single winner strictly separated from every other range remains the
+    /// winner on a neighborhood of the whole box. An intermediate tie among
+    /// losing operands is harmless; a tie at the final extremum is refused.
+    fn strict_minmax_branch<T>(
+        &mut self,
+        branches: Vec<T>,
+        minimum: bool,
+        value: impl Fn(&T) -> &RealBall,
+    ) -> Result<T, RootBoxError> {
+        if branches.is_empty() {
+            return Err(RootBoxError::Unsupported("Min/Max requires an argument"));
+        }
+        let mut winner = 0;
+        for (index, branch) in branches.iter().enumerate().skip(1) {
+            let candidate = value(branch);
+            let incumbent = value(&branches[winner]);
+            self.arithmetic(&[candidate, incumbent], &[])?;
+            let better = if minimum {
+                candidate.upper() < incumbent.upper()
+            } else {
+                candidate.lower() > incumbent.lower()
+            };
+            if better {
+                winner = index;
+            }
+        }
+        for (index, branch) in branches.iter().enumerate() {
+            if index == winner {
+                continue;
+            }
+            let selected = value(&branches[winner]);
+            let other = value(branch);
+            self.arithmetic(&[selected, other], &[])?;
+            let separated = if minimum {
+                selected.upper() < other.lower()
+            } else {
+                selected.lower() > other.upper()
+            };
+            if !separated {
+                return Err(RootBoxError::Domain(MIN_MAX_CORNER));
+            }
+        }
+        branches
+            .into_iter()
+            .nth(winner)
+            .ok_or(RootBoxError::Unsupported("Min/Max requires an argument"))
+    }
     /// Absolute value is affine only after the complete argument enclosure
     /// establishes one strict sign. This local rule does not claim a derivative
     /// at zero, or infer a global sign from a midpoint/sample. The caller first
@@ -1412,6 +1497,19 @@ impl<'a, M: BudgetMeter> Work<'a, M> {
                 if name == "Piecewise" {
                     let selected = self.select_stable_piecewise(args, variables, domain, depth)?;
                     return self.eval(selected, variables, domain, depth + 2);
+                }
+                if matches!(name.as_str(), "Min" | "Max") {
+                    self.charge(1, (args.len() * size_of::<Jet>()) as u64, 1)?;
+                    let mut branches = Vec::new();
+                    branches
+                        .try_reserve_exact(args.len())
+                        .map_err(|_| RootBoxError::ResourceLimit("Min/Max branch allocation"))?;
+                    for argument in args {
+                        // Selection never erases a losing operand's pole or
+                        // other original-source domain obligation.
+                        branches.push(self.eval(argument, variables, domain, depth + 1)?);
+                    }
+                    return self.strict_minmax_branch(branches, name == "Min", |jet| &jet.value);
                 }
                 if name == "atan2" {
                     let [y, x] = args.as_slice() else {
