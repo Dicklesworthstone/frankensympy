@@ -26,7 +26,7 @@ from ..core import (
     _wrap,
 )
 # Eagerly retain builtin implementations before the first lazy eval import.
-from . import _arithmetic, _calculus, _coefficient_queries, _composition, _evaluation_owners, _interpolation, _normalization, _reduced
+from . import _arithmetic, _calculus, _coefficient_queries, _composition, _evaluation_owners, _extended_gcd, _interpolation, _normalization, _reduced
 
 
 _GENS_ORDER = {
@@ -562,11 +562,18 @@ class Poly(Basic):
             raise ExactQuotientFailed("polynomial pseudo-division has a nonzero remainder")
         return quotient
 
-    def invert(self, other: Any) -> "Poly":
-        """Return the multiplicative inverse modulo another polynomial."""
+    def invert(self, other: Any, auto: bool = True) -> "Poly":
+        """Return a checked reduced inverse in the univariate quotient ring."""
+        if type(auto) is not bool:
+            raise TypeError("auto must be a bool")
         if _finitefield.is_finite(self):
             return _finitefield.operation(self, "invert", other)
-        s, _, h = self.gcdex(other)
+        exact = _extended_gcd.extended_gcd(self, other, operation="invert", auto=auto)
+        if exact is not NotImplemented:
+            return exact
+        if not auto:
+            raise NotImplementedError("generic polynomial inversion with auto=False is unsupported")
+        s, _, h = self.gcdex(other, auto=auto)
         if h.is_zero or h.degree() != 0:
             raise NotInvertible("zero divisor")
         return self._like(s.as_expr() / h.as_expr()).rem(other)
@@ -612,13 +619,20 @@ class Poly(Basic):
             return _finitefield.operation(other, "lcm", self)
         return _multivariate_gcd_lcm(self, other, lcm=True, polys=True, _poly_method=True)
 
-    def gcdex(self, other: Any) -> Tuple["Poly", "Poly", "Poly"]:
-        """Extended Euclidean algorithm: returns (s, t, h) such that s*self + t*other = h."""
+    def gcdex(self, other: Any, auto: bool = True) -> Tuple["Poly", "Poly", "Poly"]:
+        """Return verified Bezout coefficients and the monic univariate gcd."""
+        if type(auto) is not bool:
+            raise TypeError("auto must be a bool")
         if _finitefield.is_finite(self):
             return _finitefield.operation(self, "gcdex", other)
         if _finitefield.is_finite(other):
             from .polyerrors import UnificationFailed
             raise UnificationFailed("cannot unify rational and prime-field polynomials")
+        exact = _extended_gcd.extended_gcd(self, other, operation="gcdex", auto=auto)
+        if exact is not NotImplemented:
+            return exact
+        if not auto:
+            raise NotImplementedError("generic polynomial extended GCD with auto=False is unsupported")
         other_poly = other if isinstance(other, Poly) else Poly(other, *self._gens)
         raw_s, raw_t, raw_h = _native.poly_gcdex_native(
             _native_expr(self._expr), _native_expr(other_poly._expr), _symbol_binding(self.gen)
@@ -629,9 +643,17 @@ class Poly(Basic):
             Poly(_lift_native_result(raw_h, self._expr, other_poly._expr, *self._gens), *self._gens),
         )
 
-    def half_gcdex(self, other: Any) -> Tuple["Poly", "Poly"]:
-        """Half extended Euclidean algorithm: returns (s, h) such that s*self == h (mod other)."""
-        s, _, h = self.gcdex(other)
+    def half_gcdex(self, other: Any, auto: bool = True) -> Tuple["Poly", "Poly"]:
+        """Return a checked Bezout coefficient and monic gcd modulo other."""
+        if type(auto) is not bool:
+            raise TypeError("auto must be a bool")
+        if _finitefield.is_finite(self):
+            s, _, h = _finitefield.operation(self, "gcdex", other)
+            return s, h
+        exact = _extended_gcd.extended_gcd(self, other, operation="half_gcdex", auto=auto)
+        if exact is not NotImplemented:
+            return exact
+        s, _, h = self.gcdex(other, auto=auto)
         return s, h
 
     def compose(self, other: Any) -> "Poly":
@@ -1469,21 +1491,7 @@ def LT(f: Any, *gens: Any) -> Any:
 
 def invert(f: Any, g: Any, *gens: Any, **kwargs: Any) -> Any:
     """Inverse of ``f`` modulo ``g`` (integers or univariate polynomials)."""
-    modular = _finitefield.binary_entry(f, g, gens, kwargs, "invert")
-    if modular is not None:
-        return modular
-    if kwargs:
-        raise TypeError("unsupported inverse options outside a prime field")
-    from ..core import Integer as _Integer, sympify as _sympify
-
-    if isinstance(f, (int, _Integer)) and isinstance(g, (int, _Integer)):
-        return _Integer(pow(int(f), -1, int(g)))
-    x = gens[0] if gens else None
-    s_, _t, h = gcdex(f, g, x)
-    h = _sympify(h)
-    if h.free_symbols:
-        raise ValueError("zero divisor: %s is not invertible modulo %s" % (f, g))
-    return cancel(_sympify(s_) / h)
+    return _extended_gcd_entry(f, g, gens, kwargs, "invert")
 
 
 def interpolate(data: Any, x: Any) -> Any:
@@ -1662,25 +1670,135 @@ def lcm(a: Any, b: Any, *gens: Any, **kwargs: Any) -> Any:
     return _multivariate_gcd_lcm(a, b, lcm=True, gens=gens, _poly_method=False, **kwargs)
 
 
-def gcdex(f: Any, g: Any, x: Any = None, **kwargs: Any) -> Tuple[Any, Any, Any]:
-    """Extended Euclidean algorithm: returns (s, t, h) such that s*f + t*g = h = gcd(f, g)."""
-    modular = _finitefield.binary_entry(f, g, (x,) if x is not None else (), kwargs, "gcdex")
+def _extended_gcd_entry(left, right, generators, options, operation):
+    """Retain the original sources while selecting a univariate QQ/ZZ ring."""
+    from .polyerrors import CoercionFailed, GeneratorsError
+
+    auto = options.get("auto", options.get("domain") is None)
+    if type(auto) is not bool:
+        raise TypeError("auto must be a bool")
+    field_options = {name: value for name, value in options.items() if name != "auto"}
+    modular = _finitefield.binary_entry(
+        left, right, generators, field_options,
+        "gcdex" if operation == "half_gcdex" else operation,
+    )
     if modular is not None:
-        return modular
-    if kwargs:
-        raise TypeError("explicit gcdex options currently require a prime field")
-    p_f = Poly(f, x) if x is not None else (f if isinstance(f, Poly) else Poly(f))
-    p_g = Poly(g, x) if x is not None else (g if isinstance(g, Poly) else Poly(g, *p_f._gens))
-    s, t, h = p_f.gcdex(p_g)
-    if isinstance(f, Poly) or isinstance(g, Poly):
-        return s, t, h
-    return s.as_expr(), t.as_expr(), h.as_expr()
+        return (modular[0], modular[2]) if operation == "half_gcdex" else modular
+    unknown = options.keys() - {"auto", "domain", "polys", "gens"}
+    if unknown:
+        raise NotImplementedError("unsupported %s option %r" % (operation, min(unknown)))
+    domain = options.get("domain")
+    if domain is not None and (type(domain) is not str or domain not in ("ZZ", "QQ")):
+        raise NotImplementedError("extended polynomial GCD domain selection supports ZZ and QQ")
+    polys = options.get("polys")
+    if polys is not None and type(polys) is not bool:
+        raise TypeError("polys must be a bool")
+    axes = _finitefield._generator_tuple(generators, options)
+    # Keep the existing integer overload distinct from constant polynomials.
+    # Supplying a generator must enter the polynomial quotient ring instead.
+    if (operation == "invert" and not axes and not options
+            and all(_finitefield._exact(value, _finitefield._INTEGER_TYPES)
+                    for value in (left, right))):
+        return Integer(pow(int(left), -1, int(right)))
+    _arithmetic._interfaces()
+    values = (left, right)
+    states = tuple(_coefficient_queries._state(value)[0]
+                   if _finitefield._exact(value, (Poly, PurePoly)) else None for value in values)
+    originals = tuple(state.polynomial for state in states if state is not None)
+    mixed = (states[0] is None) != (states[1] is None)
+    sources = [state.expression if state is not None else value
+               for value, state in zip(values, states)]
+    return_polys = bool(originals) if polys is None else polys
+    if any(type(value) not in (int, str) and not isinstance(value, Basic) for value in sources):
+        raise TypeError("extended polynomial GCD requires exact expressions or polynomial operands")
+    generic = any(type(value) is not str and not _arithmetic._literal_tree(value) for value in sources)
+    if generic:
+        # This old coefficient route is selected before checked admission.
+        # No exception from the exact route is caught and retried here.
+        for state in states:
+            if (state is not None and state.namespace["_domain_given"]
+                    and state.namespace["_domain"] in ("QQ", "ZZ")
+                    and not _arithmetic._literal_tree(state.expression)):
+                raise CoercionFailed("polynomial source is not in its declared QQ/ZZ domain")
+        constructor = {} if domain is None else {"domain": domain}
+        first = Poly(left, *axes, **constructor) if axes or states[0] is None else left
+        second = Poly(right, *(axes or first.gens), **constructor) if axes or states[1] is None else right
+        result = getattr(first, operation)(second, auto=auto)
+        if return_polys:
+            return result
+        return result.as_expr() if operation == "invert" else tuple(item.as_expr() for item in result)
+
+    original_axes = tuple(variable for state in states if state is not None for variable in state.gens)
+    original = _finitefield._Retained(
+        [*(value for value in sources if type(value) is not str), *original_axes],
+        axes or next((state.gens for state in states if state is not None), ()),
+        tuple(state for state in states if state is not None),
+        _finitefield._generator_containers(generators, options),
+    )
+    _arithmetic._admit_numeric_atoms(original)
+    _coefficient_queries._check_dummies(original)
+    original.unchanged()
+    for index, value in enumerate(sources):
+        if type(value) is int:
+            sources[index] = Integer(value)
+        elif type(value) is str:
+            if len(value) > 65_536:
+                raise ValueError("extended polynomial GCD expression exceeds its text bound")
+            sources[index] = _wrap(_native_expr(value))
+        original.unchanged()
+    inferred = axes
+    if not inferred and any(state is None for state in states):
+        inferred = tuple(_sort_gens(set(original_axes).union(
+            *(source.free_symbols for source in sources)))) or (Symbol("x"),)
+        original.unchanged()
+    operands = []
+    for source, state in zip(sources, states):
+        coordinates = axes or (state.gens if state is not None else inferred)
+        if state is not None and any(variable not in coordinates for variable in state.gens):
+            raise GeneratorsError("checked extended GCD must retain every original polynomial generator")
+        if state is not None and not mixed and coordinates == state.gens and domain is None:
+            operands.append(state.polynomial)
+            continue
+        # Mixed Poly/expression calls infer a common ordinary Poly domain,
+        # while the original declaration is still admitted separately below.
+        inherited = state if not mixed else None
+        polynomial = object.__new__(type(state.polynomial) if inherited is not None else Poly)
+        object.__getattribute__(polynomial, "__dict__").update({
+            "_expr": source, "_gens": coordinates,
+            "_domain": (domain if domain is not None else inherited.namespace["_domain"]
+                        if inherited is not None else "QQ"),
+            "_domain_given": (domain is not None or inherited is not None
+                              and inherited.namespace["_domain_given"]),
+            "_extra_syms": inherited.namespace["_extra_syms"] if inherited is not None else frozenset(),
+        })
+        operands.append(polynomial)
+    original.unchanged()
+    result = _extended_gcd.extended_gcd(
+        *operands, operation=operation, auto=auto,
+        _states=originals, _originals=(original,), _polys=return_polys,
+    )
+    if result is not NotImplemented:
+        return result
+    # Parameter coefficients were selected before checked admission.
+    result = getattr(operands[0], operation)(operands[1], auto=auto)
+    members = (result,) if operation == "invert" else result
+    results = tuple(_finitefield._PolyState(value, require_field=False) for value in members)
+    outputs = tuple(_normalization._EntrySource(item.expression, item.gens, (item,), ()) for item in results)
+    original.unchanged()
+    for output in outputs:
+        output.unchanged()
+    public = members if return_polys else tuple(item.expression for item in results)
+    return public[0] if operation == "invert" else public
 
 
-def half_gcdex(f: Any, g: Any, x: Any = None, **kwargs: Any) -> Tuple[Any, Any]:
-    """Half extended Euclidean algorithm: returns (s, h) such that s*f == h (mod g)."""
-    s, _, h = gcdex(f, g, x, **kwargs)
-    return s, h
+def gcdex(f: Any, g: Any, *gens: Any, **kwargs: Any) -> Tuple[Any, Any, Any]:
+    """Return checked coefficients s, t and monic h satisfying s*f + t*g = h."""
+    return _extended_gcd_entry(f, g, gens, kwargs, "gcdex")
+
+
+def half_gcdex(f: Any, g: Any, *gens: Any, **kwargs: Any) -> Tuple[Any, Any]:
+    """Return a checked Bezout coefficient and monic gcd modulo g."""
+    return _extended_gcd_entry(f, g, gens, kwargs, "half_gcdex")
 
 
 def _elimination_generator_union(left, right):
