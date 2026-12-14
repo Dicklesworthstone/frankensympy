@@ -5186,12 +5186,17 @@ print(json.dumps({
         self.assertEqual(pq, sympy.Poly(x + 1, x))
         self.assertEqual(pr, sympy.Poly(0, x))
 
-        # sturm
+        # sturm defaults to expressions for expression inputs (SymPy 1.14).
         sturm_seq = sympy.sturm(x**3 - 2 * x - 5, x)
-        self.assertEqual(len(sturm_seq), 4)
-        self.assertTrue(all(isinstance(p, sympy.Poly) for p in sturm_seq))
-        self.assertEqual(sturm_seq[0], sympy.Poly(x**3 - 2 * x - 5, x))
-        self.assertEqual(sturm_seq[1], sympy.Poly(3 * x**2 - 2, x))
+        expected_sturm = [x**3 - 2*x - 5, 3*x**2 - 2,
+                          sympy.Rational(4, 3)*x + 5, -sympy.Rational(643, 16)]
+        self.assertEqual(sturm_seq, expected_sturm)
+        self.assertTrue(all(not isinstance(p, sympy.Poly) for p in sturm_seq))
+        polynomial_sturm = sympy.sturm(x**3 - 2 * x - 5, x, polys=True)
+        self.assertEqual(len(polynomial_sturm), 4)
+        self.assertTrue(all(isinstance(p, sympy.Poly) for p in polynomial_sturm))
+        self.assertEqual([p.as_expr() for p in polynomial_sturm], expected_sturm)
+        self.assertTrue(all(str(p.domain) == "QQ" for p in polynomial_sturm))
 
         # compose
         comp_res = sympy.compose(sympy.Poly(x**2 + 1, x), sympy.Poly(2 * x, x))

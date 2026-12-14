@@ -26,7 +26,7 @@ from ..core import (
     _wrap,
 )
 # Eagerly retain builtin implementations before the first lazy eval import.
-from . import _arithmetic, _calculus, _coefficient_queries, _composition, _evaluation_owners, _extended_gcd, _interpolation, _normalization, _reduced, _scalar_gcdex, _subresultants
+from . import _arithmetic, _calculus, _coefficient_queries, _composition, _evaluation_owners, _extended_gcd, _interpolation, _normalization, _reduced, _scalar_gcdex, _sturm, _subresultants
 
 
 _GENS_ORDER = {
@@ -578,10 +578,13 @@ class Poly(Basic):
             raise NotInvertible("zero divisor")
         return self._like(s.as_expr() / h.as_expr()).rem(other)
 
-    def sturm(self) -> List["Poly"]:
+    def sturm(self, auto: bool = True) -> List["Poly"]:
         if _finitefield.is_finite(self):
             return _finitefield.unsupported(self, "Sturm sequences")
-        return sturm(self)
+        result = _sturm.polynomial_sturm(self, auto=auto)
+        if result is NotImplemented:
+            raise NotImplementedError("Sturm sequences require exact rational coefficients")
+        return result
 
     def decompose(self) -> List["Poly"]:
         if _finitefield.is_finite(self):
@@ -5024,28 +5027,91 @@ def exquo(f: Any, g: Any, *gens: Any, **kwargs: Any) -> Any:
     return quotient
 
 
-def sturm(f: Any, *gens: Any, **kwargs: Any) -> List[Poly]:
-    """Compute the Sturm sequence of a polynomial."""
-    p0 = f if isinstance(f, Poly) else Poly(f, *gens, **kwargs)
-    if _finitefield.is_finite(p0):
-        return _finitefield.unsupported(p0, "Sturm sequences")
-    if p0.is_zero:
-        return []
-    p1 = p0.diff()
-    if p1.is_zero:
-        return [p0]
-    seq = [p0, p1]
-    while True:
-        r = seq[-2].rem(seq[-1])
-        if r.is_zero:
-            break
-        p_next = -r
-        seq.append(p_next)
-        if p_next.degree() == 0:
-            break
-    if not isinstance(f, Poly) and not kwargs.get("polys", True):
-        return [p.as_expr() for p in seq]
-    return seq
+def sturm(f: Any, *gens: Any, **kwargs: Any) -> List[Any]:
+    """Return the checked Sturm sequence of the monic square-free part.
+
+    The bounded exact profile supports univariate QQ/ZZ inputs of degree at
+    most 64. Raw expressions return expressions by default; Poly/PurePoly
+    inputs retain their class. Every sequence is checked over QQ before
+    publication, including its square-free reduction and terminal remainder.
+    """
+    from .polyerrors import CoercionFailed, ComputationFailed, GeneratorsError
+
+    unknown = kwargs.keys() - {"auto", "domain", "polys", "gens", "field"}
+    if unknown:
+        raise NotImplementedError("unsupported sturm option %r" % min(unknown))
+    domain = kwargs.get("domain")
+    if domain is not None and (type(domain) is not str or domain not in ("ZZ", "QQ")):
+        raise NotImplementedError("Sturm domain selection supports ZZ and QQ")
+    field = kwargs.get("field")
+    polys = kwargs.get("polys")
+    auto = kwargs.get("auto", domain is None and field is None)
+    if type(auto) is not bool:
+        raise TypeError("auto must be a bool")
+    for name, value in (("field", field), ("polys", polys)):
+        if value is not None and type(value) is not bool:
+            raise TypeError("%s must be a bool" % name)
+    if field is not None and domain is not None:
+        raise ValueError("field and domain cannot both select the coefficient domain")
+    if field:
+        domain = "QQ"
+    if _finitefield.is_finite(f):
+        return _finitefield.unsupported(f, "Sturm sequences")
+    axes = _finitefield._generator_tuple(gens, kwargs)
+    _arithmetic._interfaces()
+    is_poly = _finitefield._exact(f, (Poly, PurePoly))
+    state = _coefficient_queries._state(f)[0] if is_poly else None
+    source = state.expression if state is not None else f
+    if type(source) not in (int, str) and not isinstance(source, Basic):
+        raise TypeError("sturm requires an exact expression or polynomial")
+    if type(source) is not str and not _arithmetic._literal_tree(source):
+        if (state is not None and state.namespace["_domain_given"]
+                and state.namespace["_domain"] in ("QQ", "ZZ")):
+            raise CoercionFailed("polynomial source is not in its declared QQ/ZZ domain")
+        raise NotImplementedError("Sturm sequences require exact rational coefficients")
+    original_axes = state.gens if state is not None else ()
+    original = _finitefield._Retained(
+        [*(() if type(source) is str else (source,)), *original_axes],
+        axes or original_axes, (state,) if state is not None else (),
+        _finitefield._generator_containers(gens, kwargs),
+    )
+    _arithmetic._admit_numeric_atoms(original)
+    _coefficient_queries._check_dummies(original)
+    original.unchanged()
+    if type(source) is int:
+        source = Integer(source)
+    elif type(source) is str:
+        if len(source) > 65_536:
+            raise ValueError("Sturm expression exceeds its text bound")
+        source = _wrap(_native_expr(source))
+    original.unchanged()
+    if not axes:
+        axes = original_axes or tuple(_sort_gens(source.free_symbols))
+        original.unchanged()
+        if not axes:
+            raise ComputationFailed("sturm failed without generators")
+    if state is not None and any(variable not in axes for variable in original_axes):
+        raise GeneratorsError("Sturm sequences must retain every original polynomial generator")
+    if state is not None and axes == original_axes and domain is None:
+        polynomial = f
+    else:
+        polynomial = object.__new__(type(f) if is_poly else Poly)
+        object.__getattribute__(polynomial, "__dict__").update({
+            "_expr": source, "_gens": axes,
+            "_domain": (domain if domain is not None else state.namespace["_domain"]
+                        if state is not None else "QQ"),
+            "_domain_given": (domain is not None or state is not None
+                              and state.namespace["_domain_given"]),
+            "_extra_syms": state.namespace["_extra_syms"] if state is not None else frozenset(),
+        })
+    original.unchanged()
+    result = _sturm.polynomial_sturm(
+        polynomial, auto=auto, _states=(f,) if state is not None else (),
+        _originals=(original,), _polys=is_poly if polys is None else polys,
+    )
+    if result is NotImplemented:
+        raise NotImplementedError("Sturm sequences require exact rational coefficients")
+    return result
 
 
 def compose(f: Any, g: Any, *gens: Any, **kwargs: Any) -> Any:
