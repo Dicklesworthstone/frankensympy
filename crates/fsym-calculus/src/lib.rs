@@ -13,6 +13,7 @@ pub mod fourier;
 pub mod geometric_sum;
 pub mod gruntz;
 pub mod hermite;
+pub mod improper_quadrature;
 pub mod integrate;
 mod numeric_derivative;
 pub mod parametric_cover;

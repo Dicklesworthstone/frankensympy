@@ -1032,3 +1032,29 @@ pub fn metered_rational_source(
     verifier_meter.checkpoint().map_err(refused)?;
     Ok(accepted)
 }
+
+/// Propose an exact rational source reduction without granting evidence.
+///
+/// This bounded constructor preserves every original inverse guard. A caller
+/// must independently invoke [`verify_rational_source`] before treating the
+/// returned fraction or its domain as established. Separating these phases
+/// allows larger certified calculations to retain distinct generator and
+/// verifier budgets without substituting an unbounded intermediate checker.
+pub fn propose_rational_source(
+    source: &Expr,
+    variables: &[Symbol],
+    generator_meter: &mut impl BudgetMeter,
+) -> Result<RationalSourceCertificate, PolyError> {
+    let mut generator = PolynomialWork::new(generator_meter);
+    preflight_sources(
+        std::slice::from_ref(source),
+        variables,
+        MAX_VARIABLES,
+        true,
+        &mut generator,
+    )?;
+    let mut guards = Vec::new();
+    let fraction = propose_fraction(source, variables, &mut guards, &mut generator)?;
+    generator.tick(1)?;
+    Ok(RationalSourceCertificate { fraction, guards })
+}

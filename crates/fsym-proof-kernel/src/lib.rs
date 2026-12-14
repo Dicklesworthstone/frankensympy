@@ -29,6 +29,7 @@ pub mod kernel;
 pub mod linear_system;
 pub mod merge;
 pub mod mutation;
+pub mod rational_compactification;
 pub mod rational_definite;
 pub mod rational_inertia;
 pub mod rational_integral;
