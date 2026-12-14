@@ -715,6 +715,16 @@ impl Jet {
     }
 }
 
+// Quadrature alone opts in. The cache belongs to one live work envelope and
+// never enters a portable receipt or a resumable root/optimization checkpoint.
+const MAX_EXP_ENDPOINT_CACHE: usize = 512;
+
+struct ExpEndpoint {
+    argument: BigRational,
+    precision: u32,
+    value: RealBall,
+}
+
 struct Work<'a, M> {
     meter: &'a mut M,
     nodes: usize,
@@ -722,6 +732,7 @@ struct Work<'a, M> {
     steps: u64,
     allocation_bytes: u64,
     source_bytes: u64,
+    exp_endpoints: Option<Vec<ExpEndpoint>>,
 }
 
 impl<'a, M: BudgetMeter> Work<'a, M> {
@@ -733,6 +744,7 @@ impl<'a, M: BudgetMeter> Work<'a, M> {
             steps: 0,
             allocation_bytes: 0,
             source_bytes: 0,
+            exp_endpoints: None,
         };
         // This is a conservative reservation for the bounded elementary ball
         // kernels. Their fixed internal envelopes remain in force; no claim
@@ -1027,6 +1039,82 @@ impl<'a, M: BudgetMeter> Work<'a, M> {
     fn exp(&mut self, a: &RealBall) -> Result<RealBall, RootBoxError> {
         self.elementary(a)?;
         interval_exp(a, self)
+    }
+
+    /// Reuse only a checked numerical exp(q), never a source or domain claim.
+    /// All original expression walks run before reaching this primitive.
+    fn exp_endpoint(&mut self, argument: &BigRational) -> Result<RealBall, RootBoxError> {
+        if self.exp_endpoints.is_none() {
+            self.reserve_exp_endpoint(argument)?;
+            return checked(RealBall::exact(argument.clone()).exp(self.precision)?);
+        }
+        self.step()?;
+        check_rational(argument)?;
+        let argument_limbs = rational_limbs(argument);
+        let length = self.exp_endpoints.as_ref().expect("enabled cache").len();
+        for index in 0..length {
+            let entry_limbs = rational_limbs(
+                &self.exp_endpoints.as_ref().expect("enabled cache")[index].argument,
+            );
+            // Canonical rational equality compares numerator/denominator
+            // limbs directly, with no cross multiplication or allocation.
+            self.charge(2 * (argument_limbs + entry_limbs + 1), 0, 0)?;
+            let entry = &self.exp_endpoints.as_ref().expect("enabled cache")[index];
+            if entry.precision == self.precision && &entry.argument == argument {
+                let limbs =
+                    rational_limbs(entry.value.midpoint()) + rational_limbs(entry.value.radius());
+                self.charge(
+                    4 * (limbs + 1),
+                    std::mem::size_of::<RealBall>() as u64 + 16 * limbs,
+                    4,
+                )?;
+                let value = self.exp_endpoints.as_ref().expect("enabled cache")[index]
+                    .value
+                    .clone();
+                self.step()?;
+                return Ok(value);
+            }
+        }
+        self.reserve_exp_endpoint(argument)?;
+        let value = checked(RealBall::exact(argument.clone()).exp(self.precision)?)?;
+        // Capacity exhaustion changes only reuse: ordinary evaluation stays
+        // charged to this same envelope. No failed operation is retried.
+        if length < MAX_EXP_ENDPOINT_CACHE {
+            if self
+                .exp_endpoints
+                .as_ref()
+                .expect("enabled cache")
+                .capacity()
+                == 0
+            {
+                self.charge(
+                    1,
+                    MAX_EXP_ENDPOINT_CACHE as u64
+                        * (std::mem::size_of::<ExpEndpoint>() as u64 + 16),
+                    1,
+                )?;
+                self.exp_endpoints
+                    .as_mut()
+                    .expect("enabled cache")
+                    .try_reserve_exact(MAX_EXP_ENDPOINT_CACHE)
+                    .map_err(|_| {
+                        RootBoxError::ResourceLimit("exponential endpoint cache allocation")
+                    })?;
+            }
+            let limbs =
+                argument_limbs + rational_limbs(value.midpoint()) + rational_limbs(value.radius());
+            self.charge(8 * (limbs + 1), 16 * limbs, 6)?;
+            self.exp_endpoints
+                .as_mut()
+                .expect("enabled cache")
+                .push(ExpEndpoint {
+                    argument: argument.clone(),
+                    precision: self.precision,
+                    value: value.clone(),
+                });
+        }
+        self.step()?;
+        Ok(value)
     }
     /// Direct reciprocal circular rules. The denominator enclosure must
     /// exclude zero on the whole box before either value or slope is formed.
@@ -1628,17 +1716,17 @@ fn interval_exp(
     argument: &RealBall,
     work: &mut Work<'_, impl BudgetMeter>,
 ) -> Result<RealBall, RootBoxError> {
-    let digits = work.precision;
     if argument.radius().is_zero() {
-        work.reserve_exp_endpoint(argument.midpoint())?;
-        return checked(argument.exp(digits)?);
+        return work.exp_endpoint(argument.midpoint());
     }
     let lower = argument.lower();
-    work.reserve_exp_endpoint(&lower)?;
-    let lower = RealBall::exact(lower).exp(digits)?.lower();
+    let lower = work.exp_endpoint(&lower)?;
+    work.arithmetic(&[&lower], &[])?;
+    let lower = lower.lower();
     let upper = argument.upper();
-    work.reserve_exp_endpoint(&upper)?;
-    let upper = RealBall::exact(upper).exp(digits)?.upper();
+    let upper = work.exp_endpoint(&upper)?;
+    work.arithmetic(&[&upper], &[])?;
+    let upper = upper.upper();
     work.arithmetic(&[], &[&lower, &upper])?;
     let two = BigRational::from_integer(2.into());
     checked(RealBall::new(

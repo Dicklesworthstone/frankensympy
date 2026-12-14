@@ -414,6 +414,7 @@ impl BoxOptimizationPrepared {
                 steps: self.counters.steps,
                 allocation_bytes: self.counters.allocation_bytes,
                 source_bytes: self.counters.source_bytes,
+                exp_endpoints: None,
             },
             evaluations: self.counters.evaluations,
         };

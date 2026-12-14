@@ -225,6 +225,10 @@ impl<'a, M: BudgetMeter> IntegralEnclosureWorkspace<'a, M> {
             &[RealBall::from_i64(0)],
             &mut work,
         )?;
+        // Adjacent cells and bisections revisit exact exponential endpoints.
+        // Reuse their certified numeric balls while every source/guard walk
+        // and all lookup, retention and output-copy work remain metered.
+        work.exp_endpoints = Some(Vec::new());
         // Covers the bounded generator stack, accepted partition and the
         // checker's partition copy before any of those are allocated.
         work.charge(1, 8 * 1024 * 1024, MAX_QUADRATURE_INTERVALS as u64 * 8)?;
